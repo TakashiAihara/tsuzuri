@@ -1,3 +1,4 @@
+import { collectorConfigSchema } from "@tsuzuri/collector";
 import { z } from "zod";
 
 /**
@@ -13,37 +14,19 @@ const configSchema = z.object({
   HOST: z.string().default("127.0.0.1"),
   PORT: z.coerce.number().int().positive().default(8787),
 
-  /** Identifies the crawler to site owners, with a way to reach the project. */
-  USER_AGENT: z.string().default("tsuzuri/0.1 (+https://github.com/TakashiAihara/tsuzuri)"),
-
-  /** Per-request timeout for fetching a feed. */
-  FETCH_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
+  ...collectorConfigSchema.shape,
 
   /**
-   * Minimum gap between requests to the same host. Politeness, not tuning:
-   * a couple of hundred subscriptions can otherwise hammer one publisher that
-   * hosts many of them.
+   * Whether this daemon fetches.
+   *
+   * Off when `tsuzuri collect` does it instead, from cron or on another host.
+   * Exactly one collector may write to a storage: two would overwrite each
+   * other's fetch state and refetch everything.
    */
-  HOST_MIN_INTERVAL_MS: z.coerce.number().int().nonnegative().default(1_000),
-
-  /** How many feeds to fetch at once. */
-  FETCH_CONCURRENCY: z.coerce.number().int().positive().default(20),
+  COLLECTOR_ENABLED: z.stringbool().default(true),
 
   /** Default polling interval for a new subscription. */
   DEFAULT_FETCH_INTERVAL_SECONDS: z.coerce.number().int().min(60).default(3600),
-
-  /** Consecutive failures before a source is marked degraded. */
-  DEGRADE_AFTER_FAILURES: z.coerce.number().int().positive().default(5),
-
-  /**
-   * Allow subscriptions that resolve to loopback or private addresses.
-   *
-   * Off by default: a subscription URL tells this daemon where to send a
-   * request, and the MCP server puts that within reach of an agent reading
-   * untrusted articles. On for people who genuinely subscribe to something on
-   * their own network, which is a real self-hosting case.
-   */
-  FETCH_ALLOW_PRIVATE_TARGETS: z.stringbool().default(false),
 
   /**
    * Embeddings. Off by default, and there is deliberately no default model:

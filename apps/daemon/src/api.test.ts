@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createCollector } from "@tsuzuri/collector";
 import { createDatabase, DEFAULT_USER_ID, migrate } from "@tsuzuri/db";
 import { fileStorage } from "@tsuzuri/store";
 
 import { createApi } from "./api.ts";
-import { createCollector } from "./collect/collector.ts";
 import { loadConfig } from "./config.ts";
 import { createClusteringService } from "./enrich/clustering.ts";
 import { createEmbeddingService } from "./enrich/embeddings.ts";

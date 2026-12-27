@@ -25,13 +25,13 @@ import {
   tagsResponseSchema,
   translateResponseSchema,
 } from "@tsuzuri/api";
+import { createCollector } from "@tsuzuri/collector";
 import { ChatError, type ChatProvider, type ChatRequest } from "@tsuzuri/core";
 import { createDatabase, DEFAULT_USER_ID, migrate } from "@tsuzuri/db";
 import { fileStorage, type Storage } from "@tsuzuri/store";
 import type { z } from "zod";
 
 import { createApi } from "./api.ts";
-import { createCollector } from "./collect/collector.ts";
 import { loadConfig } from "./config.ts";
 import { createClusteringService } from "./enrich/clustering.ts";
 import { createEmbeddingService } from "./enrich/embeddings.ts";

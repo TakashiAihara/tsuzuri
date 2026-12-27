@@ -1,6 +1,6 @@
 # Parquet store: collector → object storage → viewer
 
-Status: steps 1, 2 and 3a are built; 3b onward is plan. The open decisions listed at the end were settled on 2026-11-08.
+Status: steps 1 to 3 are built; step 4 onward is plan. The open decisions listed at the end were settled on 2026-11-08.
 
 ## Summary
 
@@ -55,7 +55,7 @@ flowchart LR
   PG --> W[embed / score / cluster / enrich workers]
 ```
 
-- Exactly one collector writes a given storage. `_state/collector.json` is overwritten by each run, so two collectors overlapping would each overwrite the other's ETags and recent ids and the next run would refetch everything. Step 3, which makes a standalone `tsuzuri collect` possible, also adds the daemon setting that turns the built-in collector off; its name is decided in that step.
+- Exactly one collector writes a given storage. `_state/collector.json` is overwritten by each run, so two collectors overlapping would each overwrite the other's ETags and recent ids and the next run would refetch everything. `tsuzuri collect` (step 3) is a collector of its own, so the daemon next to it runs with `COLLECTOR_ENABLED=false`.
 - The collector never reads or writes PostgreSQL. It reads the subscription list and its own fetch state from storage, so it can run inside the daemon (default, the existing 30-second scheduler) or alone from cron on another host.
 - The loader is the only writer of ingested rows into PostgreSQL. It records which storage objects it has loaded, in PostgreSQL; truncating that table makes it load everything again.
 - The viewer writes user actions (subscribe, unsubscribe, read, star) to PostgreSQL immediately so the UI reacts, and appends the same action as an event. The event in storage is the record; the PostgreSQL row is a cache of it.
@@ -144,7 +144,9 @@ Built in two PRs. 3a makes the events the record; 3b lets the collector run with
 3b:
 
 - `tsuzuri collect --due` runs the collector standalone. It folds the subscription list from storage itself, so it needs neither the daemon nor PostgreSQL.
-- The daemon setting that turns the built-in collector off. With it off nothing in the daemon flushes, so the loader runs on a timer instead of after each flush.
+- The collector moves out of the daemon into `packages/collector`, which does not depend on `packages/db`: the CLI can run it without reaching past the API into the daemon, and "the collector never touches PostgreSQL" holds by construction. The daemon and `tsuzuri collect` read the same settings from one schema.
+- `COLLECTOR_ENABLED=false` turns the built-in collector off. Nothing in that daemon fetches: `POST /ingest/run` answers 409 and `_state` is neither seeded nor written. No flush there says that something is new either, so the loader looks every five minutes, as often as a collector in the daemon would have flushed.
+- The daemon has to have started once on this step, with its collector on, before a standalone collector takes over: that first start records the subscriptions made before it and, on an installation older than step 2, seeds `_state` with their ETags and backoff. Without the seed every feed is fetched once more. A storage that holds no subscription event at all is an error for `tsuzuri collect`, because in cron a wrong path would otherwise look like a quiet day.
 
 ### 4. Read and star as events
 

@@ -13,8 +13,8 @@ import {
   writeParquet,
 } from "@tsuzuri/store";
 
-import type { Fetcher } from "../ingest/fetcher.ts";
-import { registry } from "../ingest/registry.ts";
+import type { Fetcher } from "./fetcher.ts";
+import { registry } from "./registry.ts";
 
 /** A subscription as the caller passes it in: what fetching it takes. */
 export type CollectorSubscription = {

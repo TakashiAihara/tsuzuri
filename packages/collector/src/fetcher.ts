@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 import { checkFetchTarget } from "./fetch-target.ts";
 
 /**
@@ -35,24 +37,32 @@ export class BlockedTargetError extends Error {
 export type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
 export function createFetcher(options: FetcherOptions): Fetcher {
-  /** Per-host promise chain, each link delayed to keep requests spaced out. */
-  const hostQueues = new Map<string, Promise<void>>();
+  /** Per host: when the last request went out, and the end of the line behind it. */
+  const hosts = new Map<string, { lastAt: number; line: Promise<void> }>();
 
-  async function waitForTurn(host: string): Promise<void> {
+  /**
+   * Resolves when a request to the host may go out, one caller at a time.
+   *
+   * A caller that is given up on while it waits steps out without using its
+   * turn. Nothing is left running once nobody waits, which would keep a
+   * finished `tsuzuri collect` alive.
+   */
+  async function waitForTurn(host: string, signal: AbortSignal): Promise<void> {
     if (options.hostMinIntervalMs <= 0) return;
 
-    const previous = hostQueues.get(host) ?? Promise.resolve();
-    let release: () => void = () => {};
-    const current = new Promise<void>((resolve) => {
-      release = resolve;
+    const state = hosts.get(host) ?? {
+      lastAt: Number.NEGATIVE_INFINITY,
+      line: Promise.resolve(),
+    };
+    hosts.set(host, state);
+    const turn = state.line.then(async () => {
+      // Not Date.now(): a clock set back would hold the host for that long.
+      const wait = state.lastAt + options.hostMinIntervalMs - performance.now();
+      if (wait > 0) await sleep(wait, undefined, { signal }).catch(() => {});
+      if (!signal.aborted) state.lastAt = performance.now();
     });
-    hostQueues.set(
-      host,
-      previous.then(() => current),
-    );
-
-    await previous;
-    setTimeout(release, options.hostMinIntervalMs);
+    state.line = turn;
+    await turn;
   }
 
   const checkTarget =
@@ -90,7 +100,7 @@ export function createFetcher(options: FetcherOptions): Fetcher {
       const allowed = await checkTarget(target);
       if (!allowed.ok) throw new BlockedTargetError(target, allowed.reason ?? "not permitted");
 
-      await waitForTurn(new URL(target).host);
+      await waitForTurn(new URL(target).host, signal);
       const response = await fetch(target, { ...init, headers, signal, redirect: "manual" });
 
       const location = response.headers.get("location");

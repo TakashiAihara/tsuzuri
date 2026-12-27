@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { doctorStorageSchema } from "@tsuzuri/api";
+import { collectOnce, collectorConfigSchema, type Fetcher } from "@tsuzuri/collector";
 import { sha256 } from "@tsuzuri/core";
 import { createDatabase, migrate } from "@tsuzuri/db";
 import { fileStorage, type Storage } from "@tsuzuri/store";
@@ -14,7 +15,6 @@ import { createClusteringService } from "./enrich/clustering.ts";
 import { createEmbeddingService } from "./enrich/embeddings.ts";
 import { createEnrichmentService } from "./enrich/enrichment.ts";
 import { createInterestService } from "./enrich/interest.ts";
-import type { Fetcher } from "./ingest/fetcher.ts";
 import { createIngestion } from "./ingestion.ts";
 
 /**
@@ -155,7 +155,7 @@ describeIfDb("ingest through the collector and the loader", () => {
 
   // flushIntervalMs 0 makes every tick flush what an earlier tick left
   // pending, which is what the scheduler does every five minutes.
-  function build(flushIntervalMs?: number) {
+  function build(flushIntervalMs?: number, over: Partial<typeof config> = {}) {
     const ingestion = createIngestion({
       sql: handle.sql,
       storage,
@@ -170,7 +170,7 @@ describeIfDb("ingest through the collector and the loader", () => {
     return createApi({
       db: handle.db,
       sql: handle.sql,
-      config,
+      config: { ...config, ...over },
       ...services,
       subscriptions: ingestion.subscriptions,
       collector: ingestion.collector,
@@ -511,6 +511,40 @@ describeIfDb("ingest through the collector and the loader", () => {
 
       const after = await post("/ingest/run?all=true");
       expect(after.status).toBe(200);
+    });
+  });
+
+  describe("with the collector running elsewhere", () => {
+    test("a load picks up what it wrote, for a subscription made here", async () => {
+      app = build(undefined, { COLLECTOR_ENABLED: false });
+      const id = await subscribe(FEED);
+
+      const { results } = await collectOnce({
+        storage,
+        fetcher,
+        config: collectorConfigSchema.parse({}),
+      });
+      expect(results).toMatchObject([{ id, status: "fetched", written: 3 }]);
+      expect(await listed()).toEqual([]);
+
+      await loads.load();
+      expect(await listed()).toHaveLength(3);
+      const { sources } = await json<{ sources: { lastSuccessAt: string | null }[] }>(
+        await get("/sources"),
+      );
+      expect(sources[0]?.lastSuccessAt).not.toBeNull();
+    });
+
+    test("POST /ingest/run is refused and touches nothing the collector owns", async () => {
+      app = build(undefined, { COLLECTOR_ENABLED: false });
+      await subscribe(FEED);
+
+      const response = await post("/ingest/run?all=true");
+
+      expect(response.status).toBe(409);
+      expect((await json<{ error: string }>(response)).error).toContain("tsuzuri collect");
+      expect(fetched).toEqual([]);
+      expect(await storage.list("_state/")).toEqual([]);
     });
   });
 

@@ -5,6 +5,16 @@ import { loadConfig } from "./config.ts";
 const base = { DATABASE_URL: "postgres://localhost/tsuzuri" };
 
 describe("loadConfig", () => {
+  test("the daemon fetches unless told that something else does", () => {
+    expect(loadConfig(base).COLLECTOR_ENABLED).toBe(true);
+    expect(loadConfig({ ...base, COLLECTOR_ENABLED: "false" }).COLLECTOR_ENABLED).toBe(false);
+  });
+
+  test("the collector's settings are the daemon's too", () => {
+    const config = loadConfig({ ...base, FETCH_CONCURRENCY: "3" });
+    expect(config).toMatchObject({ FETCH_CONCURRENCY: 3, DEGRADE_AFTER_FAILURES: 5 });
+  });
+
   test("embeddings are off by default, with no model chosen for anyone", () => {
     const config = loadConfig(base);
     expect(config.EMBEDDING_PROVIDER).toBe("none");

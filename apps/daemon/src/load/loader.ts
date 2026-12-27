@@ -1,3 +1,4 @@
+import { parseState } from "@tsuzuri/collector";
 import { sha256 } from "@tsuzuri/core";
 import {
   applyItemObject,
@@ -10,7 +11,6 @@ import {
 import { ITEM_SCHEMA_VERSION, readParquet, type Storage } from "@tsuzuri/store";
 import type postgres from "postgres";
 
-import { parseState } from "../collect/collector.ts";
 import { toSearchText } from "./search-text.ts";
 
 /**

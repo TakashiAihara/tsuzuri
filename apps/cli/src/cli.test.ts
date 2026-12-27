@@ -1,4 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { SubscriptionEvent } from "@tsuzuri/core";
+import { appendSubscriptionEvents, fileStorage } from "@tsuzuri/store";
 
 /**
  * The CLI, run as a process against a stub daemon.
@@ -99,9 +104,12 @@ afterAll(() => {
   daemon.stop(true);
 });
 
-async function run(args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
+async function run(
+  args: string[],
+  env: Record<string, string> = {},
+): Promise<{ stdout: string; stderr: string; code: number }> {
   const proc = Bun.spawn(["bun", "run", `${import.meta.dir}/index.ts`, ...args], {
-    env: { ...process.env, TSUZURI_ENDPOINT: `http://127.0.0.1:${daemon.port}` },
+    env: { ...process.env, TSUZURI_ENDPOINT: `http://127.0.0.1:${daemon.port}`, ...env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -599,5 +607,150 @@ describe("feed", () => {
     const { stderr, code } = await run(["feed", "rm", "nope"]);
     expect(stderr).toContain("request failed (404)");
     expect(code).toBe(1);
+  });
+});
+
+describe("collect", () => {
+  let hanging = 0;
+  const feed = Bun.serve({
+    port: 0,
+    idleTimeout: 0,
+    fetch: (request) => {
+      if (request.url.endsWith("/hangs")) {
+        hanging += 1;
+        return new Promise<Response>(() => {});
+      }
+      return new Response(
+        `<?xml version="1.0"?><rss version="2.0"><channel><title>F</title><item><title>Post</title>
+         <link>https://a.example/1</link></item></channel></rss>`,
+        { headers: { "content-type": "application/rss+xml" } },
+      );
+    },
+  });
+  afterAll(() => feed.stop(true));
+
+  const recordedAt = new Date("2026-12-01T00:00:00Z");
+  const subscribed = (id: string, path: string): SubscriptionEvent => ({
+    eventId: id,
+    at: recordedAt,
+    kind: "subscribe",
+    subscription: {
+      id,
+      userId: "00000000-0000-0000-0000-000000000001",
+      kind: "feed",
+      url: `http://127.0.0.1:${feed.port}${path}`,
+      config: {},
+      title: null,
+      siteUrl: null,
+      fetchIntervalSeconds: 3600,
+      disabled: false,
+      labels: [],
+      createdAt: recordedAt,
+    },
+  });
+
+  test("fetches into storage without asking the daemon", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tsuzuri-cli-collect-"));
+    try {
+      const storage = fileStorage(dir);
+      await appendSubscriptionEvents(storage, [subscribed(source.id, "/feed.xml")]);
+      const env = { TSUZURI_STORAGE: `file://${dir}`, FETCH_ALLOW_PRIVATE_TARGETS: "true" };
+      const before = requests.length;
+
+      const first = await run(["collect", "--due"], env);
+      expect(first.stderr).toContain("fetched 1 of 1 subscriptions, 1 new items, 0 failed");
+      expect(first.code).toBe(0);
+      expect(await storage.list("items/")).toHaveLength(1);
+
+      expect((await run(["collect"], env)).stderr).toContain("fetched 0 of 1");
+      const all = await run(["--json", "collect", "--all"], env);
+      expect(JSON.parse(all.stdout)).toMatchObject({ subscriptions: 1, results: [{ written: 0 }] });
+      expect(requests.length).toBe(before);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("told to stop, it writes what it has, says so and exits at once", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tsuzuri-cli-collect-"));
+    try {
+      const storage = fileStorage(dir);
+      const hangs = "22222222-2222-4222-8222-222222222222";
+      await appendSubscriptionEvents(storage, [
+        subscribed(source.id, "/feed.xml"),
+        subscribed(hangs, "/hangs"),
+      ]);
+      const proc = Bun.spawn(["bun", "run", `${import.meta.dir}/index.ts`, "collect"], {
+        env: {
+          ...process.env,
+          TSUZURI_STORAGE: `file://${dir}`,
+          FETCH_ALLOW_PRIVATE_TARGETS: "true",
+          // The second feed waits this long for its turn, and nothing after.
+          HOST_MIN_INTERVAL_MS: "500",
+          FETCH_CONCURRENCY: "1",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      for (let i = 0; i < 1500 && hanging === 0; i += 1) await Bun.sleep(10);
+      expect(hanging).toBe(1);
+
+      const stoppedAt = Date.now();
+      proc.kill("SIGTERM");
+      const stderr = await new Response(proc.stderr).text();
+
+      expect(await proc.exited).toBe(143);
+      expect(Date.now() - stoppedAt).toBeLessThan(5000);
+      expect(stderr).toContain("stopped early");
+      expect(stderr).not.toContain("did not answer");
+      expect(stderr).toContain("fetched 1 of 2 subscriptions, 1 new items, 0 failed");
+      expect(await storage.list("items/")).toHaveLength(1);
+      const state = new TextDecoder().decode(
+        (await storage.get("_state/collector.json")) as Uint8Array,
+      );
+      expect(state).toContain(source.id);
+      expect(state).not.toContain(hangs);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("exits when it is done, not when the next request to the host would be due", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tsuzuri-cli-collect-"));
+    try {
+      await appendSubscriptionEvents(fileStorage(dir), [subscribed(source.id, "/feed.xml")]);
+      const startedAt = Date.now();
+      const { code } = await run(["collect"], {
+        TSUZURI_STORAGE: `file://${dir}`,
+        FETCH_ALLOW_PRIVATE_TARGETS: "true",
+        HOST_MIN_INTERVAL_MS: "60000",
+      });
+      expect(code).toBe(0);
+      expect(Date.now() - startedAt).toBeLessThan(20_000);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("a storage with no subscriptions in it is a failure, not a quiet run", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tsuzuri-cli-collect-"));
+    try {
+      const { stderr, code } = await run(["collect"], { TSUZURI_STORAGE: `file://${dir}` });
+      expect(stderr).toContain(dir);
+      expect(code).toBe(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses to run without a storage, rather than write where nobody reads", async () => {
+    const { stderr, code } = await run(["collect"], { TSUZURI_STORAGE: "" });
+    expect(stderr).toContain("TSUZURI_STORAGE is not set");
+    expect(code).toBe(1);
+  });
+
+  test("--due and --all together are refused", async () => {
+    const { code } = await run(["collect", "--due", "--all"], { TSUZURI_STORAGE: "" });
+    expect(code).toBe(2);
   });
 });
