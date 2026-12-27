@@ -1,8 +1,7 @@
-import { searchTerms } from "@tsuzuri/core";
+import { normalizeLabel, type OpmlOutline, searchTerms } from "@tsuzuri/core";
 import {
   clusterMemberIds,
   clusters,
-  clustersOfSource,
   type Database,
   DEFAULT_USER_ID,
   hybridSearch,
@@ -10,17 +9,16 @@ import {
   itemSources,
   itemState,
   items,
-  refreshCluster,
   sources,
   type TagStatus,
 } from "@tsuzuri/db";
-import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import type postgres from "postgres";
 import { z } from "zod";
 
 import type { createCollector } from "./collect/collector.ts";
-import { toSubscription } from "./collect/subscriptions.ts";
+import { toCollectorSubscription } from "./collect/subscriptions.ts";
 import type { Config } from "./config.ts";
 import type { ClusteringService } from "./enrich/clustering.ts";
 import type { EmbeddingService } from "./enrich/embeddings.ts";
@@ -29,8 +27,9 @@ import { InterestPreconditionError, type InterestService } from "./enrich/intere
 import { checkFetchTarget } from "./ingest/fetch-target.ts";
 
 import type { LoadRunner } from "./load/runner.ts";
-import { parseOpml } from "./opml.ts";
+import { parseOpml, renderOpml } from "./opml.ts";
 import { parseSince } from "./search-params.ts";
+import { SubscriptionStorageError, type Subscriptions } from "./subscriptions.ts";
 
 /**
  * The daemon's JSON API.
@@ -50,16 +49,52 @@ export type ApiDeps = {
   interest: InterestService;
   clustering: ClusteringService;
   enrichment: EnrichmentService;
+  subscriptions: Subscriptions;
   collector: ReturnType<typeof createCollector>;
   loads: LoadRunner;
 };
 
+/** Text PostgreSQL can hold: without U+0000 and without half a character. */
+const storableText = z
+  .string()
+  .refine((value) => value.isWellFormed() && !value.includes("\u0000"), "not storable as text");
+const labelSchema = storableText.refine((name) => normalizeLabel(name) !== null, "a blank label");
+
+/** The largest value of the integer column it goes into. */
+const MAX_FETCH_INTERVAL_SECONDS = 2_147_483_647;
+
+/** Its bytes have to fit an entry of the unique index they are in. */
+const MAX_URL_BYTES = 2048;
+const urlSchema = z
+  .url()
+  .and(storableText)
+  .refine((url) => Buffer.byteLength(url) <= MAX_URL_BYTES, "too long");
+
 const addSourceSchema = z.object({
-  url: z.url(),
-  title: z.string().optional(),
+  url: urlSchema,
+  title: storableText.optional(),
   kind: z.enum(["feed", "external", "rule", "plugin"]).default("feed"),
-  fetchIntervalSeconds: z.number().int().min(60).optional(),
+  fetchIntervalSeconds: z.number().int().min(60).max(MAX_FETCH_INTERVAL_SECONDS).optional(),
+  labels: z.array(labelSchema).default([]),
 });
+
+const patchSourceSchema = z
+  .strictObject({
+    disabled: z.boolean().optional(),
+    labels: z
+      .strictObject({
+        add: z.array(labelSchema).optional(),
+        remove: z.array(labelSchema).optional(),
+      })
+      .optional(),
+  })
+  // Strict, and not empty: a misspelt field would otherwise answer 200 and
+  // change nothing.
+  .refine(
+    ({ disabled, labels }) =>
+      disabled !== undefined || Boolean(labels?.add?.length || labels?.remove?.length),
+    "nothing to change",
+  );
 
 /**
  * Shortest abbreviation accepted for an item id.
@@ -90,18 +125,32 @@ const listItemsSchema = z.object({
 export function createApi(deps: ApiDeps) {
   // Aliased: `sql` in this file is Drizzle's template tag, imported above.
   const { db, sql: rawSql, config, embeddings, interest, clustering, enrichment } = deps;
-  const { collector, loads } = deps;
+  const { subscriptions, collector, loads } = deps;
   const app = new Hono();
+
+  // Clients parse every answer as JSON, errors included.
+  app.onError((error, c) => {
+    console.error(`${c.req.method} ${c.req.path} failed:`, error);
+    // Storage did not answer, which says nothing about the request.
+    const status = error instanceof SubscriptionStorageError ? 503 : 500;
+    return c.json({ error: error.message }, status);
+  });
 
   app.get("/health", (c) => c.json({ ok: true }));
 
   app.get("/sources", async (c) => {
-    const rows = await db.select().from(sources).orderBy(sources.createdAt);
+    const rows = await db.select().from(sources).orderBy(asc(sources.createdAt), asc(sources.id));
     return c.json({ sources: rows });
   });
 
+  /** The row a subscription change just wrote, which is what a client is shown. */
+  async function sourceRow(id: string) {
+    const [row] = await db.select().from(sources).where(eq(sources.id, id));
+    return row;
+  }
+
   app.post("/sources", async (c) => {
-    const parsed = addSourceSchema.safeParse(await c.req.json());
+    const parsed = addSourceSchema.safeParse(await c.req.json().catch(() => undefined));
     if (!parsed.success) return c.json({ error: z.treeifyError(parsed.error) }, 400);
 
     // Subscribing is an instruction to fetch, and this endpoint is reachable
@@ -111,66 +160,74 @@ export function createApi(deps: ApiDeps) {
     });
     if (!allowed.ok) return c.json({ error: `refusing to subscribe: ${allowed.reason}` }, 400);
 
-    const [row] = await db
-      .insert(sources)
-      .values({
-        userId: DEFAULT_USER_ID,
-        kind: parsed.data.kind,
-        url: parsed.data.url,
-        title: parsed.data.title ?? null,
-        fetchIntervalSeconds:
-          parsed.data.fetchIntervalSeconds ?? config.DEFAULT_FETCH_INTERVAL_SECONDS,
-      })
-      .onConflictDoNothing()
-      .returning();
+    const { url, kind, title, labels, fetchIntervalSeconds } = parsed.data;
+    const subscription = await subscriptions.subscribe({
+      url,
+      kind,
+      title: title ?? null,
+      siteUrl: null,
+      fetchIntervalSeconds: fetchIntervalSeconds ?? config.DEFAULT_FETCH_INTERVAL_SECONDS,
+      labels,
+    });
+    if (!subscription) return c.json({ error: "already subscribed" }, 409);
+    return c.json({ source: await sourceRow(subscription.id) }, 201);
+  });
 
-    if (!row) return c.json({ error: "already subscribed" }, 409);
-    return c.json({ source: row }, 201);
+  /** Stop or restart fetching a subscription, or change its labels. */
+  app.patch("/sources/:id", async (c) => {
+    const parsed = patchSourceSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: z.treeifyError(parsed.error) }, 400);
+    const sourceId = c.req.param("id").toLowerCase();
+    if (!(await subscriptions.update(sourceId, parsed.data))) {
+      return c.json({ error: "not found" }, 404);
+    }
+    return c.json({ source: await sourceRow(sourceId) });
   });
 
   app.delete("/sources/:id", async (c) => {
-    const sourceId = c.req.param("id");
-    if (!z.uuid().safeParse(sourceId).success) return c.json({ error: "not found" }, 404);
-    // The clusters this subscription's items belong to are refreshed in the
-    // same transaction as the deletion. A representative carried only by this
-    // subscription can no longer be listed, and the collapsed timeline shows a
-    // story through its representative alone -- so without the refresh the
-    // whole story, reports from feeds still followed included, would vanish.
-    const deleted = await rawSql.begin(async (tx) => {
-      const affected = await clustersOfSource(tx, sourceId);
-      const rows = await tx`DELETE FROM sources WHERE id = ${sourceId}::uuid RETURNING id`;
-      for (const clusterId of affected) await refreshCluster(tx, clusterId);
-      return rows.length;
-    });
-    if (deleted === 0) return c.json({ error: "not found" }, 404);
-    return c.json({ deleted });
+    if (!(await subscriptions.unsubscribe(c.req.param("id").toLowerCase()))) {
+      return c.json({ error: "not found" }, 404);
+    }
+    return c.json({ deleted: 1 });
   });
 
   app.post("/sources/import-opml", async (c) => {
-    const outlines = parseOpml(await c.req.text());
-    if (outlines.length === 0) return c.json({ imported: 0, skipped: 0, sources: [] });
-
-    const inserted = await db
-      .insert(sources)
-      .values(
-        outlines.map((outline) => ({
-          userId: DEFAULT_USER_ID,
-          kind: "feed" as const,
-          url: outline.xmlUrl,
-          title: outline.title,
-          siteUrl: outline.htmlUrl,
-          fetchIntervalSeconds: config.DEFAULT_FETCH_INTERVAL_SECONDS,
-        })),
-      )
-      .onConflictDoNothing()
-      .returning({ id: sources.id, url: sources.url });
-
+    const xml = await c.req.text();
+    let outlines: OpmlOutline[];
+    try {
+      outlines = parseOpml(xml);
+    } catch (error) {
+      return c.json({ error: `not readable as OPML: ${(error as Error).message}` }, 400);
+    }
+    // Left out rather than failing the file: the rest of it is still good, and
+    // recorded, such an address would fail on every fetch from then on.
+    const [usable, rejected] = [true, false].map((wanted) =>
+      outlines.filter(({ xmlUrl }) => urlSchema.safeParse(xmlUrl).success === wanted),
+    ) as [OpmlOutline[], OpmlOutline[]];
+    const result = await subscriptions.importFeeds(
+      usable.map((outline) => ({
+        kind: "feed" as const,
+        url: outline.xmlUrl,
+        title: outline.title,
+        siteUrl: outline.htmlUrl,
+        fetchIntervalSeconds: config.DEFAULT_FETCH_INTERVAL_SECONDS,
+        labels: outline.labels,
+      })),
+    );
     return c.json({
-      imported: inserted.length,
-      skipped: outlines.length - inserted.length,
-      sources: inserted,
+      imported: result.imported.length,
+      skipped: result.skipped,
+      relabelled: result.relabelled,
+      rejected: rejected.map((outline) => outline.xmlUrl),
+      sources: result.imported.map(({ id, url }) => ({ id, url })),
     });
   });
+
+  app.get("/sources/export-opml", async (c) =>
+    c.body(renderOpml(await subscriptions.list()), 200, {
+      "content-type": "text/x-opml; charset=utf-8",
+    }),
+  );
 
   /**
    * Poll subscriptions now.
@@ -182,14 +239,14 @@ export function createApi(deps: ApiDeps) {
   app.post("/ingest/run", async (c) => {
     const all = c.req.query("all") === "true";
 
-    // Every row goes in: which subscriptions are due is the collector's call,
-    // so cutting the list short here could leave a due one out.
-    const rows = await db.select().from(sources);
+    // The whole list goes in: which subscriptions are due is the collector's
+    // call, so cutting it short here could leave a due one out.
+    const list = (await subscriptions.list()).map(toCollectorSubscription);
     // Loads queued before this request (startup catch-up, an earlier flush,
     // a rebuild) are not its own, so the count starts once they finish. The
     // tick starts first, so fetching does not wait behind them.
     const earlier = loads.settled();
-    const ticking = collector.tick(rows.map(toSubscription), { force: all });
+    const ticking = collector.tick(list, { force: all });
     // A tick that rejects while this waits must not be an unhandled
     // rejection; `await ticking` below still throws it.
     ticking.catch(() => undefined);
@@ -220,7 +277,8 @@ export function createApi(deps: ApiDeps) {
   });
 
   /**
-   * Re-apply every object in storage to PostgreSQL.
+   * Re-apply everything in storage to PostgreSQL: the subscription list from
+   * its events, then every object of items.
    *
    * Items are not deleted first: item_state is not in storage yet, so removing
    * items would cascade it away.

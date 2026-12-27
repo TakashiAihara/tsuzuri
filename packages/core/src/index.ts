@@ -49,6 +49,7 @@ export {
   seedFrom,
   sphericalKMeans,
 } from "./kmeans.ts";
+export { changeLabels, type LabelChange, normalizeLabel, normalizeLabels } from "./label.ts";
 export { type NormalizeOptions, normalizeItem } from "./normalize.ts";
 export {
   BODY_TRANSLATION_PROMPT_VERSION,
@@ -76,6 +77,12 @@ export {
   type Source,
   type SourceContext,
 } from "./source.ts";
+export {
+  foldSubscriptions,
+  latestSubscriptionEvents,
+  type Subscription,
+  type SubscriptionEvent,
+} from "./subscription.ts";
 export {
   type FetchResult,
   type NormalizedItem,

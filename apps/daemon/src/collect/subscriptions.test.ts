@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SourceRow } from "@tsuzuri/db";
 
-import { toSeedEntries } from "./subscriptions.ts";
+import { toCollectorSubscription, toSeedEntries } from "./subscriptions.ts";
 
 const row = (extra: Partial<SourceRow>): SourceRow => ({
   id: "11111111-1111-1111-1111-111111111111",
@@ -12,6 +12,7 @@ const row = (extra: Partial<SourceRow>): SourceRow => ({
   siteUrl: null,
   config: {},
   status: "active",
+  labels: [],
   etag: "e1",
   lastModified: "Mon, 02 Nov 2026 00:00:00 GMT",
   contentHash: "h1",
@@ -24,6 +25,34 @@ const row = (extra: Partial<SourceRow>): SourceRow => ({
   createdAt: new Date("2026-11-01T00:00:00.000Z"),
   updatedAt: new Date("2026-11-01T00:00:00.000Z"),
   ...extra,
+});
+
+describe("toCollectorSubscription", () => {
+  const subscription = {
+    id: "11111111-1111-1111-1111-111111111111",
+    userId: "u",
+    kind: "feed" as const,
+    url: "https://a.example/feed.xml",
+    config: { depth: 2 },
+    title: "A",
+    siteUrl: null,
+    fetchIntervalSeconds: 900,
+    disabled: false,
+    labels: ["news"],
+    createdAt: new Date("2026-11-01T00:00:00.000Z"),
+  };
+
+  test("carries what fetching takes, and the person's choice as the status", () => {
+    expect(toCollectorSubscription(subscription)).toEqual({
+      id: subscription.id,
+      kind: "feed",
+      url: subscription.url,
+      config: { depth: 2 },
+      fetchIntervalSeconds: 900,
+      status: "active",
+    });
+    expect(toCollectorSubscription({ ...subscription, disabled: true }).status).toBe("disabled");
+  });
 });
 
 describe("toSeedEntries", () => {

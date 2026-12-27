@@ -4,7 +4,7 @@ import { storageFromEnv } from "@tsuzuri/store";
 
 import { createApi } from "./api.ts";
 import { seedState } from "./collect/collector.ts";
-import { toSeedEntries, toSubscription } from "./collect/subscriptions.ts";
+import { toCollectorSubscription, toSeedEntries } from "./collect/subscriptions.ts";
 import { loadConfig } from "./config.ts";
 import { createClusteringService } from "./enrich/clustering.ts";
 import { createEmbeddingService } from "./enrich/embeddings.ts";
@@ -33,7 +33,7 @@ console.error(`storage: ${process.env.TSUZURI_STORAGE ?? "file://./data"} (cwd $
 // Aborted on shutdown, so in-flight fetches end at once; an aborted fetch
 // leaves its subscription's state untouched and it is fetched next start.
 const shutdown = new AbortController();
-const { collector, loads } = createIngestion({
+const { subscriptions, collector, loads } = createIngestion({
   sql,
   storage,
   fetcher,
@@ -50,6 +50,16 @@ async function loadAndLog(): Promise<boolean> {
     console.error("load failed:", error);
     return false;
   }
+}
+
+// Reads the subscription list from storage, records the ones that so far exist
+// only in PostgreSQL, and brings `sources` in line. Reading and searching work
+// without it, so a storage that is down does not stop the daemon: everything
+// that needs the list reads it again.
+try {
+  await subscriptions.list();
+} catch (error) {
+  console.error("subscriptions could not be read from storage:", error);
 }
 
 // Switching from direct ingest: without this every feed is refetched with no
@@ -74,8 +84,7 @@ let inFlight: Promise<void> = Promise.resolve();
 
 async function tick(): Promise<void> {
   try {
-    const rows = await db.select().from(sources);
-    await collector.tick(rows.map(toSubscription));
+    await collector.tick((await subscriptions.list()).map(toCollectorSubscription));
   } catch (error) {
     console.error("scheduler tick failed:", error);
   }
@@ -161,6 +170,7 @@ const app = createApi({
   interest,
   clustering,
   enrichment,
+  subscriptions,
   collector,
   loads,
 });

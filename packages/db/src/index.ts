@@ -127,3 +127,4 @@ export {
   type SearchResult,
   textScores,
 } from "./search.ts";
+export { type DroppedSource, projectSubscriptions } from "./subscriptions.ts";

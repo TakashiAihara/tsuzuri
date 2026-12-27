@@ -1,6 +1,9 @@
 import type { SourceStatus } from "@tsuzuri/core";
 import type postgres from "postgres";
 
+import { jsonb } from "./json.ts";
+import { lockSourceWrites } from "./subscriptions.ts";
+
 /**
  * The loader's SQL half: the loaded_objects ledger and the per-object apply.
  *
@@ -169,7 +172,9 @@ export async function syncSourceFetchState(
   }));
   if (records.length === 0) return 0;
 
-  const updated = await sql<{ id: string }[]>`
+  const updated = await sql.begin(async (tx) => {
+    await lockSourceWrites(tx);
+    return tx<{ id: string }[]>`
     UPDATE sources s
     SET etag = v.etag,
         last_modified = v.last_modified,
@@ -181,7 +186,7 @@ export async function syncSourceFetchState(
         last_error = v.last_error,
         status = CASE WHEN s.status = 'disabled' THEN s.status ELSE v.status END,
         updated_at = now()
-    FROM jsonb_to_recordset(${jsonb(sql, records)}::jsonb)
+    FROM jsonb_to_recordset(${jsonb(tx, records)}::jsonb)
       AS v(
         id text, etag text, last_modified text, content_hash text,
         next_fetch_at timestamptz, last_fetched_at timestamptz,
@@ -191,16 +196,8 @@ export async function syncSourceFetchState(
     WHERE s.id::text = v.id
     RETURNING s.id
   `;
+  });
   return updated.length;
-}
-
-// sql.json() is not safe on a drizzle()-wrapped client: drizzle replaces the
-// jsonb serializer with an identity passthrough, so a Parameter typed jsonb
-// would put a raw array on the wire and the driver would crash writing it.
-// Sending the JSON text as a text parameter (oid 25) and letting ::jsonb
-// parse it server-side works on patched and unpatched clients alike.
-function jsonb(sql: postgres.Sql | postgres.TransactionSql, value: unknown) {
-  return sql.typed(JSON.stringify(value), 25);
 }
 
 // jsonb_to_recordset takes the columns by name, so the record keys are the

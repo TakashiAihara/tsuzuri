@@ -79,5 +79,7 @@ export const opmlOutlineSchema = z.object({
   title: z.string().nullable(),
   xmlUrl: z.string(),
   htmlUrl: z.string().nullable(),
+  /** The names of the folders the feed sat in, at any depth. */
+  labels: z.array(z.string()),
 });
 export type OpmlOutline = z.infer<typeof opmlOutlineSchema>;
