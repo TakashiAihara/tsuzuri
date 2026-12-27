@@ -17,6 +17,6 @@ export {
   type TickResult,
 } from "./collector.ts";
 export { type CollectorConfig, collectorConfigSchema } from "./config.ts";
-export { checkFetchTarget } from "./fetch-target.ts";
+export { checkFetchTarget, checkLiteralTarget } from "./fetch-target.ts";
 export { BlockedTargetError, createFetcher, type Fetcher, type FetcherOptions } from "./fetcher.ts";
 export { toCollectorSubscription } from "./subscriptions.ts";

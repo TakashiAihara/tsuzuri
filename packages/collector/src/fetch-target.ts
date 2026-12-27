@@ -130,10 +130,14 @@ export type CheckFetchTargetOptions = {
   allowPrivate?: boolean;
 };
 
-export async function checkFetchTarget(
+/**
+ * As much of the check as the URL alone settles, without asking a resolver:
+ * the scheme, and an address written out in place of a name.
+ */
+export function checkLiteralTarget(
   input: string,
-  options: CheckFetchTargetOptions = {},
-): Promise<UrlAcceptance | UrlRejection> {
+  options: Pick<CheckFetchTargetOptions, "allowPrivate"> = {},
+): (UrlAcceptance & { hostname: string; literal: boolean }) | UrlRejection {
   let url: URL;
   try {
     url = new URL(input);
@@ -145,23 +149,28 @@ export async function checkFetchTarget(
     return { ok: false, reason: `${url.protocol} is not a feed; use http or https` };
   }
 
-  const allowPrivate = options.allowPrivate ?? false;
-
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
+  const ipv6 = hostname.includes(":");
+  const literal = ipv6 || /^\d+\.\d+\.\d+\.\d+$/.test(hostname);
+  if (literal && isBlockedAddress(hostname, ipv6 ? 6 : 4, options.allowPrivate ?? false)) {
+    return { ok: false, reason: `${hostname} is not a permitted address` };
+  }
+  return { ok: true, hostname, literal };
+}
+
+export async function checkFetchTarget(
+  input: string,
+  options: CheckFetchTargetOptions = {},
+): Promise<UrlAcceptance | UrlRejection> {
+  const checked = checkLiteralTarget(input, options);
+  if (!checked.ok) return checked;
+  // A literal address needs no lookup, and asking for one would fail.
+  if (checked.literal) return { ok: true };
+
+  const { hostname } = checked;
+  const allowPrivate = options.allowPrivate ?? false;
   const resolve =
     options.resolve ?? ((name: string) => lookup(name, { all: true, verbatim: true }));
-
-  // A literal address needs no lookup, and asking for one would fail.
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(hostname)) {
-    return isBlockedIpv4(hostname, allowPrivate)
-      ? { ok: false, reason: `${hostname} is not a permitted address` }
-      : { ok: true };
-  }
-  if (hostname.includes(":")) {
-    return isBlockedIpv6(hostname, allowPrivate)
-      ? { ok: false, reason: `${hostname} is not a permitted address` }
-      : { ok: true };
-  }
 
   let addresses: { address: string; family: number }[];
   try {
