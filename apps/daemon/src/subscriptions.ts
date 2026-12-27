@@ -243,9 +243,11 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
    * Storage first, so a client is never shown a change that a rebuild would
    * undo. Nothing is open in PostgreSQL while it is written: a slow storage
    * must not hold up loads.
+   *
+   * Called with no changes as well: an answer that things are so already is
+   * only true if a write still on its way cannot make them different.
    */
   const commit = async (ledger: Ledger, wanted: Change[]): Promise<void> => {
-    if (wanted.length === 0) return;
     const changes = [...wanted, ...settled(ledger, wanted)];
     const [first, ...rest] = toEvents(changes, ledger);
     if (!first) return;
@@ -291,7 +293,10 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
     subscribe: (draft: NewSubscription): Promise<Subscription | null> =>
       enqueue(async () => {
         const ledger = await open();
-        if (find(ledger, draft.url)) return null;
+        if (find(ledger, draft.url)) {
+          await commit(ledger, []);
+          return null;
+        }
         const subscription = create(draft);
         await commit(ledger, [{ kind: "subscribe", subscription }]);
         return subscription;
@@ -302,19 +307,20 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
       enqueue(async () => {
         const ledger = await open();
         const current = ledger.live.find((subscription) => subscription.id === id);
-        if (!current) return false;
+        if (!current) {
+          await commit(ledger, []);
+          return false;
+        }
         const subscription: Subscription = {
           ...current,
           disabled: change.disabled ?? current.disabled,
           labels: changeLabels(current.labels, change.labels ?? {}),
         };
         // Asking for what is already so is not a change to record.
-        if (
-          subscription.disabled !== current.disabled ||
-          !sameLabels(subscription.labels, current.labels)
-        ) {
-          await commit(ledger, [{ kind: "update_subscription", subscription }]);
-        }
+        const same =
+          subscription.disabled === current.disabled &&
+          sameLabels(subscription.labels, current.labels);
+        await commit(ledger, same ? [] : [{ kind: "update_subscription", subscription }]);
         return true;
       }),
 
@@ -323,7 +329,10 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
       enqueue(async () => {
         const ledger = await open();
         const subscription = ledger.live.find((candidate) => candidate.id === id);
-        if (!subscription) return false;
+        if (!subscription) {
+          await commit(ledger, []);
+          return false;
+        }
         // The same feed can be recorded twice; see foldSubscriptions. Only one
         // of them shows, and leaving it must not bring out the other.
         const changes: Change[] = [];
