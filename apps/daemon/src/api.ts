@@ -24,7 +24,7 @@ import type { ClusteringService } from "./enrich/clustering.ts";
 import type { EmbeddingService } from "./enrich/embeddings.ts";
 import { EnrichmentPreconditionError, type EnrichmentService } from "./enrich/enrichment.ts";
 import { InterestPreconditionError, type InterestService } from "./enrich/interest.ts";
-import { checkFetchTarget } from "./ingest/fetch-target.ts";
+import { checkFetchTarget, checkLiteralTarget } from "./ingest/fetch-target.ts";
 
 import type { LoadRunner } from "./load/runner.ts";
 import { parseOpml, renderOpml } from "./opml.ts";
@@ -76,6 +76,14 @@ const addSourceSchema = z.object({
   kind: z.enum(["feed", "external", "rule", "plugin"]).default("feed"),
   fetchIntervalSeconds: z.number().int().min(60).max(MAX_FETCH_INTERVAL_SECONDS).optional(),
   labels: z.array(labelSchema).default([]),
+});
+
+/** The same for what comes out of an OPML file. */
+const outlineSchema = z.object({
+  xmlUrl: urlSchema,
+  title: storableText.nullable(),
+  htmlUrl: storableText.nullable(),
+  labels: z.array(labelSchema),
 });
 
 const patchSourceSchema = z
@@ -200,10 +208,17 @@ export function createApi(deps: ApiDeps) {
       return c.json({ error: `not readable as OPML: ${(error as Error).message}` }, 400);
     }
     // Left out rather than failing the file: the rest of it is still good, and
-    // recorded, such an address would fail on every fetch from then on.
-    const [usable, rejected] = [true, false].map((wanted) =>
-      outlines.filter(({ xmlUrl }) => urlSchema.safeParse(xmlUrl).success === wanted),
-    ) as [OpmlOutline[], OpmlOutline[]];
+    // recorded, such an address would fail on every fetch from then on. Names
+    // are not looked up, unlike in POST /sources: a resolver that is down for a
+    // minute must not drop feeds from the list, and every fetch checks again.
+    const usable: OpmlOutline[] = [];
+    const rejected: OpmlOutline[] = [];
+    for (const outline of outlines) {
+      const allowed =
+        outlineSchema.safeParse(outline).success &&
+        checkLiteralTarget(outline.xmlUrl, { allowPrivate: config.FETCH_ALLOW_PRIVATE_TARGETS }).ok;
+      (allowed ? usable : rejected).push(outline);
+    }
     const result = await subscriptions.importFeeds(
       usable.map((outline) => ({
         kind: "feed" as const,

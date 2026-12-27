@@ -217,7 +217,7 @@ feed
       `imported ${result.imported}, skipped ${result.skipped} already subscribed` +
         (result.relabelled > 0 ? ` (${result.relabelled} gained labels)` : ""),
     );
-    for (const url of result.rejected) log(`  not a feed URL, left out: ${url}`);
+    for (const url of result.rejected) log(`  not usable, left out: ${url}`);
   });
 
 feed

@@ -832,6 +832,31 @@ describeIfDb("ingest through the collector and the loader", () => {
       expect((await sourcesShown()).map((source) => source.url)).toEqual([FEED]);
     });
 
+    test("so is an address no fetch would accept, and a name that cannot be stored", async () => {
+      // Not resolvable, which is no reason to leave a feed out.
+      const gone = "https://gone.invalid/feed.xml";
+      const response = await importOpml(`<opml><body>
+        <outline text="A" xmlUrl="${gone}"/>
+        <outline text="B" xmlUrl="ftp://example.com/feed.xml"/>
+        <outline text="C" xmlUrl="http://169.254.169.254/feed.xml"/>
+        <outline text="D\u0000" xmlUrl="https://d.example/feed.xml"/>
+        <outline text="E" htmlUrl="https://e.example/\u0000" xmlUrl="https://e.example/feed.xml"/>
+        <outline text="Folder\u0000"><outline text="F" xmlUrl="https://f.example/feed.xml"/></outline>
+      </body></opml>`);
+      expect(response.status).toBe(200);
+      expect(await json<unknown>(response)).toMatchObject({
+        imported: 1,
+        rejected: [
+          "ftp://example.com/feed.xml",
+          "http://169.254.169.254/feed.xml",
+          "https://d.example/feed.xml",
+          "https://e.example/feed.xml",
+          "https://f.example/feed.xml",
+        ],
+      });
+      expect((await sourcesShown()).map((source) => source.url)).toEqual([gone]);
+    });
+
     test("an id is accepted in upper case, as PostgreSQL does", async () => {
       const id = (await subscribe(FEED)).toUpperCase();
       expect((await send("PATCH", `/sources/${id}`, { disabled: true })).status).toBe(200);

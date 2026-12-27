@@ -582,7 +582,7 @@ describe("feed", () => {
     };
     const { stderr } = await run(["feed", "import", file]);
     expect(stderr).toContain("imported 3, skipped 5 already subscribed (2 gained labels)");
-    expect(stderr).toContain("not a feed URL, left out: nonsense");
+    expect(stderr).toContain("not usable, left out: nonsense");
     importResponse = { imported: 3, skipped: 5, relabelled: 0, rejected: [], sources: [] };
     expect((await run(["feed", "import", file])).stderr.trim()).toBe(
       "imported 3, skipped 5 already subscribed",
