@@ -1,17 +1,16 @@
+import { createFetcher, seedState, toCollectorSubscription } from "@tsuzuri/collector";
 import { createChatProvider } from "@tsuzuri/core";
 import { createDatabase, migrate, sources } from "@tsuzuri/db";
 import { storageFromEnv } from "@tsuzuri/store";
 
 import { createApi } from "./api.ts";
-import { seedState } from "./collect/collector.ts";
-import { toCollectorSubscription, toSeedEntries } from "./collect/subscriptions.ts";
 import { loadConfig } from "./config.ts";
 import { createClusteringService } from "./enrich/clustering.ts";
 import { createEmbeddingService } from "./enrich/embeddings.ts";
 import { createEnrichmentService } from "./enrich/enrichment.ts";
 import { createInterestService } from "./enrich/interest.ts";
-import { createFetcher } from "./ingest/fetcher.ts";
 import { createIngestion } from "./ingestion.ts";
+import { toSeedEntries } from "./seed.ts";
 
 const config = loadConfig();
 const { db, sql, close } = createDatabase({ url: config.DATABASE_URL });
@@ -63,12 +62,16 @@ try {
 }
 
 // Switching from direct ingest: without this every feed is refetched with no
-// validators.
-try {
-  const seeded = await seedState(storage, toSeedEntries(await db.select().from(sources)));
-  if (seeded) console.error("seeded _state/collector.json from the sources table");
-} catch (error) {
-  console.error("collector state could not be seeded:", error);
+// validators. The state has one writer, so not when that is another collector.
+if (config.COLLECTOR_ENABLED) {
+  try {
+    const seeded = await seedState(storage, toSeedEntries(await db.select().from(sources)));
+    if (seeded) console.error("seeded _state/collector.json from the sources table");
+  } catch (error) {
+    console.error("collector state could not be seeded:", error);
+  }
+} else {
+  console.error("not fetching (COLLECTOR_ENABLED=false); loading what tsuzuri collect writes");
 }
 
 /**
@@ -95,6 +98,20 @@ async function scheduler(): Promise<void> {
     inFlight = tick();
     await inFlight;
     await Bun.sleep(SCHEDULER_TICK_MS);
+  }
+}
+
+/**
+ * With the collector running elsewhere no flush here says that something new
+ * is in storage, so the daemon looks. As often as a collector writes at most,
+ * since each look costs a listing.
+ */
+const LOAD_INTERVAL_MS = 300_000;
+
+async function loadPeriodically(): Promise<void> {
+  while (!stopping) {
+    await Bun.sleep(LOAD_INTERVAL_MS);
+    if (!stopping) await loadAndLog();
   }
 }
 
@@ -181,7 +198,7 @@ console.error(`tsuzuri daemon listening on http://${config.HOST}:${config.PORT}`
 // /health answers during a long backlog; the runner orders it before any
 // load a flush queues.
 void loadAndLog();
-void scheduler();
+void (config.COLLECTOR_ENABLED ? scheduler() : loadPeriodically());
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, async () => {
@@ -203,7 +220,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       // again. A flush that wrote has already queued its load.
       let flushed = null;
       try {
-        flushed = await collector.flush();
+        if (config.COLLECTOR_ENABLED) flushed = await collector.flush();
       } catch (error) {
         console.error("final flush failed:", error);
         code = 1;

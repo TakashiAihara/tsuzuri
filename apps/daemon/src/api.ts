@@ -1,3 +1,9 @@
+import {
+  checkFetchTarget,
+  checkLiteralTarget,
+  type createCollector,
+  toCollectorSubscription,
+} from "@tsuzuri/collector";
 import { normalizeLabel, type OpmlOutline, searchTerms } from "@tsuzuri/core";
 import {
   clusterMemberIds,
@@ -17,14 +23,11 @@ import { type Context, Hono } from "hono";
 import type postgres from "postgres";
 import { z } from "zod";
 
-import type { createCollector } from "./collect/collector.ts";
-import { toCollectorSubscription } from "./collect/subscriptions.ts";
 import type { Config } from "./config.ts";
 import type { ClusteringService } from "./enrich/clustering.ts";
 import type { EmbeddingService } from "./enrich/embeddings.ts";
 import { EnrichmentPreconditionError, type EnrichmentService } from "./enrich/enrichment.ts";
 import { InterestPreconditionError, type InterestService } from "./enrich/interest.ts";
-import { checkFetchTarget, checkLiteralTarget } from "./ingest/fetch-target.ts";
 
 import type { LoadRunner } from "./load/runner.ts";
 import { parseOpml, renderOpml } from "./opml.ts";
@@ -255,6 +258,12 @@ export function createApi(deps: ApiDeps) {
    * are due is the collector's call, from its own state in storage.
    */
   app.post("/ingest/run", async (c) => {
+    if (!config.COLLECTOR_ENABLED) {
+      return c.json(
+        { error: "this daemon does not fetch (COLLECTOR_ENABLED=false): run tsuzuri collect" },
+        409,
+      );
+    }
     const all = c.req.query("all") === "true";
 
     // The whole list goes in: which subscriptions are due is the collector's
@@ -827,6 +836,9 @@ export function createApi(deps: ApiDeps) {
       storage: loads.last(),
       counts,
       features: {
+        collector: config.COLLECTOR_ENABLED
+          ? { enabled: true }
+          : { enabled: false, reason: "COLLECTOR_ENABLED=false: tsuzuri collect fetches instead" },
         embeddings: {
           enabled: embeddingStatus.state === "ready",
           ...embeddingStatus,

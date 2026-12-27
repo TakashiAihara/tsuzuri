@@ -75,15 +75,35 @@ All settings are environment variables. Only `DATABASE_URL` is required.
 | `HOST` | `127.0.0.1` | Daemon bind address |
 | `PORT` | `8787` | Daemon port |
 | `USER_AGENT` | `tsuzuri/0.1 (+…)` | Sent on every request so site owners can identify the crawler |
-| `FETCH_TIMEOUT_MS` | `20000` | Per-request timeout |
+| `FETCH_TIMEOUT_MS` | `20000` | Per-request timeout, not counting the wait for `HOST_MIN_INTERVAL_MS` |
 | `HOST_MIN_INTERVAL_MS` | `1000` | Minimum gap between requests to the same host |
 | `FETCH_CONCURRENCY` | `20` | Feeds fetched at once |
 | `DEFAULT_FETCH_INTERVAL_SECONDS` | `3600` | Polling interval for new subscriptions |
+| `COLLECTOR_ENABLED` | `true` | Whether the daemon fetches. Set to `false` when `tsuzuri collect` does it instead |
 | `DEGRADE_AFTER_FAILURES` | `5` | Consecutive failures before a source is marked degraded |
 | `FETCH_ALLOW_PRIVATE_TARGETS` | `false` | Allow subscriptions on your own network (loopback and private ranges). Link-local stays blocked |
 | `SEARCH_MAX_DISTANCE` | `0.6` | Cosine distance beyond which a vector match is not a result |
 
 The CLI reads `TSUZURI_ENDPOINT` (default `http://127.0.0.1:8787`), so it works against a daemon on another machine.
+
+### Fetching without the daemon
+
+The daemon fetches on its own. To fetch from cron, or from another host that shares the storage, turn that off and run the collector by itself:
+
+```bash
+export TSUZURI_STORAGE=s3://my-bucket      # the same for both
+
+COLLECTOR_ENABLED=false bun run apps/daemon/src/index.ts   # loads and serves, never fetches
+tsuzuri collect --due                                      # fetches what is due, then exits
+```
+
+`tsuzuri collect` needs neither PostgreSQL nor the daemon: it reads your subscriptions from storage and writes articles back to it, and the daemon picks them up within five minutes. It has no default for `TSUZURI_STORAGE`, and takes the same fetch settings as the daemon from the table above.
+
+Run it every few minutes rather than once an hour. `--due` keeps every feed to its own interval, and a feed that is due just after a run waits for the next one. An installation from before this version starts once with the collector on first, which hands its subscriptions and fetch state over to storage.
+
+It exits with an error when the storage holds no subscriptions at all, since that is usually the wrong path. A feed that fails is reported and does not make the run fail. Interrupted, it writes what it has fetched and leaves the rest due.
+
+Only one collector may write to a storage at a time. Two overwrite each other's fetch state and fetch the same articles again, so do not leave the daemon's on, and do not let one cron run start while the last is still going (`flock` does it).
 
 ### Search
 

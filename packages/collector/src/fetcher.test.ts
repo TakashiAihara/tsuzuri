@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { BlockedTargetError, createFetcher } from "./fetcher.ts";
 
@@ -58,6 +59,55 @@ describe("createFetcher", () => {
   test("identifies itself", async () => {
     const response = await fetcher()(`${base}/agent`);
     expect(await response.text()).toBe("tsuzuri-test/0");
+  });
+
+  test("keeps the distance between requests to one host, and only that one", async () => {
+    const at: number[] = [];
+    routes["/spaced"] = () => {
+      at.push(performance.now());
+      return new Response("ok");
+    };
+    const spaced = fetcher({ hostMinIntervalMs: 100 });
+    const startedAt = performance.now();
+    await Promise.all([
+      ...Array.from({ length: 4 }, () => spaced(`${base}/spaced`)),
+      spaced(`${base.replace("127.0.0.1", "localhost")}/feed`).then(() => {
+        expect(performance.now() - startedAt).toBeLessThan(250);
+      }),
+    ]);
+    expect(at).toHaveLength(4);
+    // The server sees them a little closer or further apart than they left.
+    expect((at[3] as number) - (at[0] as number)).toBeGreaterThanOrEqual(280);
+  });
+
+  test("requests given up on while they wait for their turn do not hold up the next", async () => {
+    const spaced = fetcher({ hostMinIntervalMs: 300 });
+    const stop = new AbortController();
+    const startedAt = Date.now();
+    await spaced(`${base}/feed`);
+    const abandoned = Array.from({ length: 10 }, () =>
+      spaced(`${base}/feed`, { signal: stop.signal }).catch(() => "given up"),
+    );
+    stop.abort();
+
+    expect((await spaced(`${base}/feed`)).status).toBe(200);
+
+    expect(await Promise.all(abandoned)).toEqual(Array(10).fill("given up"));
+    // The distance to the first request, and not to ten that were never made.
+    const took = Date.now() - startedAt;
+    expect(took).toBeGreaterThanOrEqual(290);
+    expect(took).toBeLessThan(1500);
+  });
+
+  test("the wait for a turn does not count against the timeout", async () => {
+    const spaced = fetcher({ hostMinIntervalMs: 60, timeoutMs: 100 });
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, () => spaced(`${base}/feed`).then((response) => response.status)),
+    );
+    expect(responses).toEqual(Array(5).fill(200));
+
+    routes["/hang"] = () => sleep(1_000).then(() => new Response("late"));
+    await expect(spaced(`${base}/hang`)).rejects.toThrow("timed out");
   });
 
   test("refuses a target the check rejects, before making the request", async () => {

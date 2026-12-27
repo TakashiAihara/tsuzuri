@@ -1,9 +1,8 @@
+import { createCollector, type Fetcher } from "@tsuzuri/collector";
 import type { Storage } from "@tsuzuri/store";
 import type postgres from "postgres";
 
-import { createCollector } from "./collect/collector.ts";
 import type { Config } from "./config.ts";
-import type { Fetcher } from "./ingest/fetcher.ts";
 import { createLoader } from "./load/loader.ts";
 import { createLoadRunner } from "./load/runner.ts";
 import { createSubscriptions } from "./subscriptions.ts";

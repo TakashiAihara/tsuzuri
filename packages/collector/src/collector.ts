@@ -13,8 +13,9 @@ import {
   writeParquet,
 } from "@tsuzuri/store";
 
-import type { Fetcher } from "../ingest/fetcher.ts";
-import { registry } from "../ingest/registry.ts";
+import { createDeadline } from "./deadline.ts";
+import type { Fetcher } from "./fetcher.ts";
+import { registry } from "./registry.ts";
 
 /** A subscription as the caller passes it in: what fetching it takes. */
 export type CollectorSubscription = {
@@ -85,7 +86,10 @@ export type CollectorDeps = {
   flushIntervalMs?: number;
   /** At most this many fetches are in flight within one tick. */
   concurrency?: number;
-  /** Per-fetch abort deadline, always combined with deps.signal. */
+  /**
+   * Per-fetch abort deadline, always combined with deps.signal. The fetcher
+   * holds it while a request waits for its turn at a host.
+   */
   fetchTimeoutMs?: number;
   signal?: AbortSignal;
   /**
@@ -334,7 +338,8 @@ export function createCollector(deps: CollectorDeps) {
     }
 
     // The timeout always applies; deps.signal can only abort earlier.
-    const timeout = AbortSignal.timeout(fetchTimeoutMs);
+    const deadline = createDeadline(fetchTimeoutMs);
+    const timeout = deadline.signal;
     const signal = deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout;
     const fetchPromise = (async (): Promise<FetchSettled> => {
       try {
@@ -346,7 +351,7 @@ export function createCollector(deps: CollectorDeps) {
             lastModified: prev.lastModified,
             contentHash: prev.contentHash,
           },
-          fetch: deps.fetcher,
+          fetch: (url, init) => deps.fetcher(url, { ...init, deadline }),
           signal,
         });
         return { kind: "done", result };

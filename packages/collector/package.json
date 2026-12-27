@@ -1,0 +1,16 @@
+{
+  "name": "@tsuzuri/collector",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@extractus/feed-extractor": "^8.0.3",
+    "@tsuzuri/core": "workspace:*",
+    "@tsuzuri/store": "workspace:*",
+    "zod": "^4.4.3"
+  }
+}

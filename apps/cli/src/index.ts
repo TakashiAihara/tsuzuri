@@ -26,7 +26,8 @@ import { Command } from "commander";
  *
  * It deliberately holds no database connection: the daemon is the only writer,
  * and keeping the CLI over HTTP means it works the same whether the daemon runs
- * on this machine or elsewhere.
+ * on this machine or elsewhere. `collect` is the exception, and holds none
+ * either: it is the collector, run on its own against storage.
  *
  * Convention throughout: data goes to stdout (machine readable with --json),
  * everything else goes to stderr, so output can be piped without filtering.
@@ -241,6 +242,75 @@ program
     log(`polled ${result.polled}, new items ${result.inserted}, failed ${result.failed}`);
     if (result.stoppedAt) {
       log(`loading stopped at ${result.stoppedAt.key}: ${result.stoppedAt.error}`);
+    }
+  });
+
+/** How long an interrupted `collect` may take to write what it has. */
+const STOP_DEADLINE_MS = 10_000;
+
+program
+  .command("collect")
+  .description("fetch into storage without the daemon, e.g. from cron (see COLLECTOR_ENABLED)")
+  .option("--due", "fetch the subscriptions that are due (the default)")
+  .option("--all", "ignore schedules and fetch everything")
+  .action(async (opts: { due?: boolean; all?: boolean }) => {
+    if (opts.due && opts.all) {
+      log("--due and --all ask for different things; pass one of them");
+      process.exit(2);
+    }
+    // The one command that is not a client of the daemon, so the only one that
+    // needs any of this.
+    const { collectOnce, collectorConfigSchema } = await import("@tsuzuri/collector");
+    const { storageFromEnv } = await import("@tsuzuri/store");
+
+    // The first signal ends the fetches in flight and writes what is done. A
+    // second one, or a storage that does not answer, ends the process: a run
+    // that hangs would hold up every one after it.
+    const stop = new AbortController();
+    let interruptedCode = 0;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    for (const [signal, code] of [
+      ["SIGINT", 130],
+      ["SIGTERM", 143],
+    ] as const) {
+      process.on(signal, () => {
+        if (stop.signal.aborted) process.exit(code);
+        interruptedCode = code;
+        stop.abort();
+        deadline = setTimeout(() => {
+          log("storage did not answer in time; what was fetched may not be written");
+          process.exit(code);
+        }, STOP_DEADLINE_MS);
+      });
+    }
+    try {
+      const config = collectorConfigSchema.safeParse(process.env);
+      if (!config.success) {
+        const issues = config.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`);
+        throw new Error(`invalid configuration: ${issues.join("; ")}`);
+      }
+      const result = await collectOnce({
+        // No default: a cron job that lost its environment would otherwise
+        // write to a directory nobody reads.
+        storage: storageFromEnv(process.env, { requireExplicit: true }),
+        config: config.data,
+        all: Boolean(opts.all),
+        signal: stop.signal,
+      });
+      clearTimeout(deadline);
+      if (result.interrupted) process.exitCode = interruptedCode;
+      if (globals().json) return printJson(result);
+      if (result.interrupted) log("stopped early; what was not fetched stays due");
+      const failed = result.results.filter((entry) => entry.status === "failed");
+      const written = result.results.reduce((sum, entry) => sum + entry.written, 0);
+      log(
+        `fetched ${result.results.length} of ${result.subscriptions} subscriptions, ` +
+          `${written} new items, ${failed.length} failed`,
+      );
+      for (const entry of failed) log(`  ${entry.id}: ${entry.error}`);
+    } catch (error) {
+      log(`collect failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
     }
   });
 

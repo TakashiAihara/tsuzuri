@@ -14,6 +14,7 @@ import {
   type SubscriptionResult,
   seedState,
 } from "./collector.ts";
+import type { Fetcher } from "./fetcher.ts";
 
 const T0 = new Date("2026-11-08T12:34:56.000Z");
 const STATE_KEY = "_state/collector.json";
@@ -198,7 +199,12 @@ describe("state loading (behaviour 1)", () => {
     });
     const harness = fakeSources({ "https://a.example/feed.xml": fetched([]) });
     const signal = new AbortController().signal;
-    await make(harness, { signal }).tick([sub("a", { config: { depth: 2 } })]);
+    const requested: unknown[] = [];
+    const recording: Fetcher = async (url, init) => {
+      requested.push([url, init?.method]);
+      return new Response("");
+    };
+    await make(harness, { signal, fetcher: recording }).tick([sub("a", { config: { depth: 2 } })]);
     const ctx = harness.calls[0];
     expect(ctx?.url).toBe("https://a.example/feed.xml");
     expect(ctx?.config).toEqual({ depth: 2 });
@@ -207,7 +213,9 @@ describe("state loading (behaviour 1)", () => {
       lastModified: "Sat, 01 Aug 2026 00:00:00 GMT",
       contentHash: "h0",
     });
-    expect(ctx?.fetch).toBe(fetcher);
+    // The injected client, with what the source asks of it.
+    await ctx?.fetch("https://a.example/feed.xml", { method: "HEAD" });
+    expect(requested).toEqual([["https://a.example/feed.xml", "HEAD"]]);
     expect(ctx?.signal.aborted).toBe(false);
   });
 

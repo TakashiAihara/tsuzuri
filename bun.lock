@@ -18,7 +18,9 @@
       },
       "dependencies": {
         "@tsuzuri/api": "workspace:*",
+        "@tsuzuri/collector": "workspace:*",
         "@tsuzuri/core": "workspace:*",
+        "@tsuzuri/store": "workspace:*",
         "commander": "^15.0.0",
       },
     },
@@ -26,8 +28,8 @@
       "name": "@tsuzuri/daemon",
       "version": "0.0.0",
       "dependencies": {
-        "@extractus/feed-extractor": "^8.0.3",
         "@tsuzuri/api": "workspace:*",
+        "@tsuzuri/collector": "workspace:*",
         "@tsuzuri/core": "workspace:*",
         "@tsuzuri/db": "workspace:*",
         "@tsuzuri/store": "workspace:*",
@@ -60,6 +62,16 @@
       "name": "@tsuzuri/api",
       "version": "0.0.0",
       "dependencies": {
+        "zod": "^4.4.3",
+      },
+    },
+    "packages/collector": {
+      "name": "@tsuzuri/collector",
+      "version": "0.0.0",
+      "dependencies": {
+        "@extractus/feed-extractor": "^8.0.3",
+        "@tsuzuri/core": "workspace:*",
+        "@tsuzuri/store": "workspace:*",
         "zod": "^4.4.3",
       },
     },
@@ -124,6 +136,8 @@
     "@tsuzuri/api": ["@tsuzuri/api@workspace:packages/api"],
 
     "@tsuzuri/cli": ["@tsuzuri/cli@workspace:apps/cli"],
+
+    "@tsuzuri/collector": ["@tsuzuri/collector@workspace:packages/collector"],
 
     "@tsuzuri/core": ["@tsuzuri/core@workspace:packages/core"],
 

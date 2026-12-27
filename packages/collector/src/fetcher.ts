@@ -1,3 +1,6 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { createDeadline, type Deadline } from "./deadline.ts";
 import { checkFetchTarget } from "./fetch-target.ts";
 
 /**
@@ -11,6 +14,7 @@ import { checkFetchTarget } from "./fetch-target.ts";
 
 export type FetcherOptions = {
   userAgent: string;
+  /** For the requests themselves; waiting for a host's turn is not counted. */
   timeoutMs: number;
   /** Minimum gap between two requests to the same host. */
   hostMinIntervalMs: number;
@@ -32,27 +36,40 @@ export class BlockedTargetError extends Error {
   }
 }
 
-export type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
+export type FetcherInit = RequestInit & {
+  /** The caller's own time limit, held while the request waits for its turn. */
+  deadline?: Deadline;
+};
+
+export type Fetcher = (url: string, init?: FetcherInit) => Promise<Response>;
 
 export function createFetcher(options: FetcherOptions): Fetcher {
-  /** Per-host promise chain, each link delayed to keep requests spaced out. */
-  const hostQueues = new Map<string, Promise<void>>();
+  /** Per host: when the last request went out, and the end of the line behind it. */
+  const hosts = new Map<string, { lastAt: number; line: Promise<void> }>();
 
-  async function waitForTurn(host: string): Promise<void> {
+  /**
+   * Resolves when a request to the host may go out, one caller at a time.
+   *
+   * A caller that is given up on while it waits steps out without using its
+   * turn. Nothing is left running once nobody waits, which would keep a
+   * finished `tsuzuri collect` alive.
+   */
+  async function waitForTurn(host: string, signal: AbortSignal): Promise<void> {
     if (options.hostMinIntervalMs <= 0) return;
 
-    const previous = hostQueues.get(host) ?? Promise.resolve();
-    let release: () => void = () => {};
-    const current = new Promise<void>((resolve) => {
-      release = resolve;
+    const state = hosts.get(host) ?? {
+      lastAt: Number.NEGATIVE_INFINITY,
+      line: Promise.resolve(),
+    };
+    hosts.set(host, state);
+    const turn = state.line.then(async () => {
+      // Not Date.now(): a clock set back would hold the host for that long.
+      const wait = state.lastAt + options.hostMinIntervalMs - performance.now();
+      if (wait > 0) await sleep(wait, undefined, { signal }).catch(() => {});
+      if (!signal.aborted) state.lastAt = performance.now();
     });
-    hostQueues.set(
-      host,
-      previous.then(() => current),
-    );
-
-    await previous;
-    setTimeout(release, options.hostMinIntervalMs);
+    state.line = turn;
+    await turn;
   }
 
   const checkTarget =
@@ -62,8 +79,8 @@ export function createFetcher(options: FetcherOptions): Fetcher {
 
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
 
-  return async function fetcher(url, init) {
-    const headers = new Headers(init?.headers);
+  return async function fetcher(url, { deadline: outer, ...init } = {}) {
+    const headers = new Headers(init.headers);
     headers.set("user-agent", options.userAgent);
     // Feeds are usually gzip-friendly XML and often large.
     if (!headers.has("accept")) {
@@ -75,8 +92,9 @@ export function createFetcher(options: FetcherOptions): Fetcher {
 
     // Combine our timeout with any caller signal so a shutdown still aborts.
     // One budget for the whole redirect chain, not per hop.
-    const timeout = AbortSignal.timeout(options.timeoutMs);
-    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    const own = createDeadline(options.timeoutMs);
+    const signal = init.signal ? AbortSignal.any([init.signal, own.signal]) : own.signal;
+    const deadlines = outer ? [own, outer] : [own];
 
     /**
      * Redirects are followed here rather than by fetch, because every hop is a
@@ -90,7 +108,12 @@ export function createFetcher(options: FetcherOptions): Fetcher {
       const allowed = await checkTarget(target);
       if (!allowed.ok) throw new BlockedTargetError(target, allowed.reason ?? "not permitted");
 
-      await waitForTurn(new URL(target).host);
+      for (const deadline of deadlines) deadline.hold();
+      try {
+        await waitForTurn(new URL(target).host, signal);
+      } finally {
+        for (const deadline of deadlines) deadline.resume();
+      }
       const response = await fetch(target, { ...init, headers, signal, redirect: "manual" });
 
       const location = response.headers.get("location");

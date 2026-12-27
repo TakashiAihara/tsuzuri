@@ -5,8 +5,8 @@
   "type": "module",
   "license": "MIT",
   "dependencies": {
-    "@extractus/feed-extractor": "^8.0.3",
     "@tsuzuri/api": "workspace:*",
+    "@tsuzuri/collector": "workspace:*",
     "@tsuzuri/core": "workspace:*",
     "@tsuzuri/db": "workspace:*",
     "@tsuzuri/store": "workspace:*",

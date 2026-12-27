@@ -1,22 +1,5 @@
-import type { Subscription } from "@tsuzuri/core";
+import type { SubscriptionFetchState } from "@tsuzuri/collector";
 import type { SourceRow } from "@tsuzuri/db";
-
-import type { CollectorSubscription, SubscriptionFetchState } from "./collector.ts";
-
-/**
- * What the collector needs of a subscription. The person's choice is the only
- * status it is told; every other one is its own, from its state in storage.
- */
-export function toCollectorSubscription(subscription: Subscription): CollectorSubscription {
-  return {
-    id: subscription.id,
-    kind: subscription.kind,
-    url: subscription.url,
-    config: subscription.config,
-    fetchIntervalSeconds: subscription.fetchIntervalSeconds,
-    status: subscription.disabled ? "disabled" : "active",
-  };
-}
 
 /**
  * The fetch state a sources row already holds, for seeding a collector that
