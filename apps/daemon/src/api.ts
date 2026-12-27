@@ -19,7 +19,7 @@ import {
   type TagStatus,
 } from "@tsuzuri/db";
 import { and, asc, desc, eq, isNull, or, sql } from "drizzle-orm";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import type postgres from "postgres";
 import { z } from "zod";
 
@@ -154,10 +154,13 @@ export function createApi(deps: ApiDeps) {
     return c.json({ sources: rows });
   });
 
-  /** The row a subscription change just wrote, which is what a client is shown. */
-  async function sourceRow(id: string) {
-    const [row] = await db.select().from(sources).where(eq(sources.id, id));
-    return row;
+  /**
+   * Answers a change with the row it wrote. Another request may have removed
+   * the subscription since, and then there is nothing to show.
+   */
+  async function answerWithSource(c: Context, id: string, status: 200 | 201) {
+    const [source] = await db.select().from(sources).where(eq(sources.id, id));
+    return source ? c.json({ source }, status) : c.json({ error: "not found" }, 404);
   }
 
   app.post("/sources", async (c) => {
@@ -181,7 +184,7 @@ export function createApi(deps: ApiDeps) {
       labels,
     });
     if (!subscription) return c.json({ error: "already subscribed" }, 409);
-    return c.json({ source: await sourceRow(subscription.id) }, 201);
+    return answerWithSource(c, subscription.id, 201);
   });
 
   /** Stop or restart fetching a subscription, or change its labels. */
@@ -192,7 +195,7 @@ export function createApi(deps: ApiDeps) {
     if (!(await subscriptions.update(sourceId, parsed.data))) {
       return c.json({ error: "not found" }, 404);
     }
-    return c.json({ source: await sourceRow(sourceId) });
+    return answerWithSource(c, sourceId, 200);
   });
 
   app.delete("/sources/:id", async (c) => {
