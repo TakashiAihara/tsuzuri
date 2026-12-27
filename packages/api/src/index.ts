@@ -39,6 +39,8 @@ export const sourceSchema = z.strictObject({
   siteUrl: z.string().nullable(),
   config: z.record(z.string(), z.unknown()),
   status: sourceStatusSchema,
+  /** Names the person files this subscription under. Not article tags. */
+  labels: z.array(z.string()),
   etag: z.string().nullable(),
   lastModified: z.string().nullable(),
   contentHash: z.string().nullable(),
@@ -52,6 +54,20 @@ export const sourceSchema = z.strictObject({
   updatedAt: z.string(),
 });
 export type Source = z.infer<typeof sourceSchema>;
+
+/**
+ * A change to a subscription, as PATCH /sources/:id takes it. What is left out
+ * stays as it is.
+ */
+export type SourcePatch = {
+  /** true stops fetching it and keeps its items; false starts it again. */
+  disabled?: boolean;
+  /**
+   * Names to add and to remove, not the new set, so that two clients changing
+   * one subscription do not undo each other.
+   */
+  labels?: { add?: string[]; remove?: string[] };
+};
 
 /** An item in a listing: no body, because listings are read in bulk. */
 export const itemSummarySchema = z.strictObject({
@@ -298,9 +314,15 @@ export const itemStateResponseSchema = z.strictObject({ state: itemStateSchema }
 
 export const importOpmlResponseSchema = z.strictObject({
   imported: z.number(),
+  /** Feeds already subscribed to, the relabelled ones included. */
   skipped: z.number(),
+  /** Feeds already subscribed to that gained a label from this file. */
+  relabelled: z.number(),
+  /** Addresses in the file that are not usable as a feed URL. */
+  rejected: z.array(z.string()),
   sources: z.array(z.strictObject({ id: z.string(), url: z.string() })),
 });
+export type ImportOpmlResponse = z.infer<typeof importOpmlResponseSchema>;
 
 /** An object the loader stopped at; it and every later key stay pending. */
 const loadStoppedAtSchema = z.strictObject({ key: z.string(), error: z.string() });

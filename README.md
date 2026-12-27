@@ -48,7 +48,10 @@ In another shell:
 alias tsuzuri="bun run apps/cli/src/index.ts"
 
 tsuzuri feed add https://news.ycombinator.com/rss
-tsuzuri feed import subscriptions.opml   # from Inoreader, Feedly, …
+tsuzuri feed import subscriptions.opml   # from Inoreader, Feedly, …; folders become labels
+tsuzuri feed label <id> news tech         # file a feed under labels; --remove takes them off
+tsuzuri feed disable <id>                 # stop fetching it, keep its articles; enable to resume
+tsuzuri feed export > subscriptions.opml  # labels become folders
 tsuzuri fetch --all
 tsuzuri read
 tsuzuri search "機械学習"                   # works without any AI configured
@@ -68,7 +71,7 @@ All settings are environment variables. Only `DATABASE_URL` is required.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `DATABASE_URL` | — | PostgreSQL connection string |
-| `TSUZURI_STORAGE` | `file://./data` | Where fetched items are kept: `file://<dir>` or `s3://<bucket>` (credentials from the `AWS_*` variables). PostgreSQL is rebuilt from it with `tsuzuri rebuild` |
+| `TSUZURI_STORAGE` | `file://./data` | Where fetched items and your subscriptions are kept: `file://<dir>` or `s3://<bucket>` (credentials from the `AWS_*` variables). PostgreSQL is rebuilt from it with `tsuzuri rebuild` |
 | `HOST` | `127.0.0.1` | Daemon bind address |
 | `PORT` | `8787` | Daemon port |
 | `USER_AGENT` | `tsuzuri/0.1 (+…)` | Sent on every request so site owners can identify the crawler |

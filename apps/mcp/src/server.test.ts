@@ -279,6 +279,7 @@ describe("list_sources", () => {
             title: "A",
             siteUrl: null,
             status: "degraded",
+            labels: ["news"],
             consecutiveFailures: 6,
             lastSuccessAt: null,
             lastError: "timeout",
@@ -288,7 +289,7 @@ describe("list_sources", () => {
     const client = await connect();
     const result = await client.callTool({ name: "list_sources", arguments: {} });
     expect(result.structuredContent).toMatchObject({
-      sources: [{ status: "degraded", consecutiveFailures: 6 }],
+      sources: [{ status: "degraded", labels: ["news"], consecutiveFailures: 6 }],
     });
   });
 });
@@ -365,6 +366,7 @@ describe("add_source", () => {
             title: null,
             siteUrl: null,
             status: "active",
+            labels: [],
             consecutiveFailures: 0,
             lastSuccessAt: null,
             lastError: null,

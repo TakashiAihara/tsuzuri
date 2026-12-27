@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import type {
   EmbeddingStatus,
   EnrichRunResponse,
+  ImportOpmlResponse,
   IngestRunResponse,
   Item,
   ItemEnrichment,
@@ -12,6 +13,7 @@ import type {
   ScoringState,
   SearchResponse,
   Source,
+  SourcePatch,
   Tag,
   TagStatusResponse,
   TranslateResponse,
@@ -50,6 +52,16 @@ async function call<T>(
   path: string,
   init?: RequestInit & { raw?: string },
 ): Promise<T> {
+  const text = await callText(options, path, init);
+  return (text ? JSON.parse(text) : {}) as T;
+}
+
+/** The body of a successful answer. Any other one is reported and ends the process. */
+async function callText(
+  options: GlobalOptions,
+  path: string,
+  init?: RequestInit & { raw?: string },
+): Promise<string> {
   let response: Response;
   try {
     response = await fetch(`${options.endpoint}${path}`, {
@@ -68,12 +80,11 @@ async function call<T>(
   }
 
   const text = await response.text();
-  const parsed = text ? JSON.parse(text) : {};
   if (!response.ok) {
-    log(`request failed (${response.status}): ${JSON.stringify(parsed)}`);
+    log(`request failed (${response.status}): ${text}`);
     process.exit(1);
   }
-  return parsed as T;
+  return text;
 }
 
 function printJson(value: unknown): void {
@@ -102,8 +113,19 @@ feed
   .command("add <url>")
   .description("subscribe to a feed")
   .option("--title <title>", "override the title")
-  .action(async (url: string, opts: { title?: string }) => {
-    const body = JSON.stringify({ url, ...(opts.title ? { title: opts.title } : {}) });
+  // One name per flag rather than a variadic option, which would take the URL
+  // for a label when the flag comes first.
+  .option(
+    "--label <label>",
+    "file it under this label; repeat for several",
+    (label: string, labels: string[] | undefined) => [...(labels ?? []), label],
+  )
+  .action(async (url: string, opts: { title?: string; label?: string[] }) => {
+    const body = JSON.stringify({
+      url,
+      ...(opts.title ? { title: opts.title } : {}),
+      ...(opts.label ? { labels: opts.label } : {}),
+    });
     const result = await call<{ source: Source }>(globals(), "/sources", {
       method: "POST",
       raw: body,
@@ -126,7 +148,10 @@ feed
           ? "ok"
           : `${source.status}(${source.consecutiveFailures})`;
       const last = source.lastSuccessAt ? formatAge(source.lastSuccessAt) : "never";
-      out(`${source.id}  ${health.padEnd(12)} ${last.padEnd(6)} ${source.title ?? source.url}`);
+      const labels = source.labels.map((label) => `  [${label}]`).join("");
+      out(
+        `${source.id}  ${health.padEnd(12)} ${last.padEnd(6)} ${source.title ?? source.url}${labels}`,
+      );
     }
   });
 
@@ -138,18 +163,68 @@ feed
     log(`removed ${id}`);
   });
 
+async function patchSource(id: string, patch: SourcePatch): Promise<Source> {
+  const { source } = await call<{ source: Source }>(
+    globals(),
+    `/sources/${encodeURIComponent(id)}`,
+    { method: "PATCH", raw: JSON.stringify(patch) },
+  );
+  return source;
+}
+
+feed
+  .command("disable <id>")
+  .description("stop fetching a subscription, keeping it and its items")
+  .action(async (id: string) => {
+    const source = await patchSource(id, { disabled: true });
+    if (globals().json) return printJson({ source });
+    log(`disabled ${source.title ?? source.url}`);
+  });
+
+feed
+  .command("enable <id>")
+  .description("fetch a disabled subscription again")
+  .action(async (id: string) => {
+    const source = await patchSource(id, { disabled: false });
+    if (globals().json) return printJson({ source });
+    log(`enabled ${source.title ?? source.url}`);
+  });
+
+feed
+  .command("label <id> <labels...>")
+  .description("file a subscription under these labels as well")
+  .option("--remove", "take these labels off instead")
+  .action(async (id: string, labels: string[], opts: { remove?: boolean }) => {
+    const source = await patchSource(id, {
+      labels: opts.remove ? { remove: labels } : { add: labels },
+    });
+    if (globals().json) return printJson({ source });
+    log(`${source.title ?? source.url}: ${source.labels.join(", ") || "no labels"}`);
+  });
+
 feed
   .command("import <file>")
-  .description("import subscriptions from an OPML export")
+  .description("import subscriptions from an OPML export; folders become labels")
   .action(async (file: string) => {
     const xml = await readFile(file, "utf8");
-    const result = await call<{ imported: number; skipped: number }>(
-      globals(),
-      "/sources/import-opml",
-      { method: "POST", raw: xml, headers: { "content-type": "text/xml" } },
-    );
+    const result = await call<ImportOpmlResponse>(globals(), "/sources/import-opml", {
+      method: "POST",
+      raw: xml,
+      headers: { "content-type": "text/xml" },
+    });
     if (globals().json) return printJson(result);
-    log(`imported ${result.imported}, skipped ${result.skipped} already subscribed`);
+    log(
+      `imported ${result.imported}, skipped ${result.skipped} already subscribed` +
+        (result.relabelled > 0 ? ` (${result.relabelled} gained labels)` : ""),
+    );
+    for (const url of result.rejected) log(`  not usable, left out: ${url}`);
+  });
+
+feed
+  .command("export")
+  .description("write subscriptions to stdout as OPML; labels become folders")
+  .action(async () => {
+    process.stdout.write(await callText(globals(), "/sources/export-opml"));
   });
 
 program
@@ -171,7 +246,7 @@ program
 
 program
   .command("rebuild")
-  .description("re-apply every object in storage to PostgreSQL")
+  .description("rebuild subscriptions and items in PostgreSQL from storage")
   .action(async () => {
     const result = await call<RebuildResponse>(globals(), "/rebuild", { method: "POST" });
     if (globals().json) return printJson(result);

@@ -6,6 +6,7 @@ import type { Config } from "./config.ts";
 import type { Fetcher } from "./ingest/fetcher.ts";
 import { createLoader } from "./load/loader.ts";
 import { createLoadRunner } from "./load/runner.ts";
+import { createSubscriptions } from "./subscriptions.ts";
 
 export type IngestionDeps = {
   sql: postgres.Sql;
@@ -19,9 +20,9 @@ export type IngestionDeps = {
 };
 
 /**
- * The collector and the loader as the daemon runs them: every flush that had
- * something to write (an empty one does not call onFlush) is followed by a
- * load, on the runner's one chain. The tests build the same
+ * The subscription list, the collector and the loader as the daemon runs them:
+ * every flush that had something to write (an empty one does not call onFlush)
+ * is followed by a load, on the runner's one chain. The tests build the same
  * thing, so what they check is the daemon's wiring and not a copy of it.
  */
 export function createIngestion(deps: IngestionDeps) {
@@ -30,7 +31,24 @@ export function createIngestion(deps: IngestionDeps) {
     storage: deps.storage,
     log: (message) => deps.log(`load: ${message}`),
   });
-  const loads = createLoadRunner(loader);
+  const subscriptions = createSubscriptions({
+    sql: deps.sql,
+    storage: deps.storage,
+    log: (message) => deps.log(`subscriptions: ${message}`),
+  });
+  // A row's link to its subscription is made when its object loads and not
+  // again, so `sources` has to hold the list before anything does.
+  const loads = createLoadRunner({
+    loadPending: async () => {
+      await subscriptions.list();
+      return loader.loadPending();
+    },
+    reload: async () => {
+      await subscriptions.rebuild();
+      return loader.reload();
+    },
+    syncSourceState: () => loader.syncSourceState(),
+  });
 
   const collector = createCollector({
     storage: deps.storage,
@@ -52,5 +70,5 @@ export function createIngestion(deps: IngestionDeps) {
     },
   });
 
-  return { collector, loads };
+  return { subscriptions, collector, loads };
 }

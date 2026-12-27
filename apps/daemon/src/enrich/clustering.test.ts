@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDatabase, DEFAULT_USER_ID, migrate } from "@tsuzuri/db";
@@ -9,6 +10,7 @@ import { createCollector } from "../collect/collector.ts";
 import { loadConfig } from "../config.ts";
 import { createLoader } from "../load/loader.ts";
 import { createLoadRunner } from "../load/runner.ts";
+import { createSubscriptions } from "../subscriptions.ts";
 import { createClusteringService } from "./clustering.ts";
 import { createEmbeddingService } from "./embeddings.ts";
 import { createEnrichmentService } from "./enrichment.ts";
@@ -38,6 +40,7 @@ const ALONE = id("bbbb0001");
 describeIfDb("clustering", () => {
   let handle: ReturnType<typeof createDatabase>;
   let app: ReturnType<typeof createApi>;
+  let storageDir: string | undefined;
   let clustering: ReturnType<typeof createClusteringService>;
   let wireFeed: string;
   let outletFeed: string;
@@ -112,8 +115,9 @@ describeIfDb("clustering", () => {
     await embeddings.start();
     const interest = createInterestService({ sql: handle.sql, config, embeddings });
     clustering = createClusteringService({ sql: handle.sql, config, embeddings });
-    // Nothing here ticks or loads, so this storage is never touched.
-    const storage = fileStorage(join(tmpdir(), "tsuzuri-unused-storage"));
+    // Unsubscribing records an event, so the storage is this suite's own.
+    storageDir = await mkdtemp(join(tmpdir(), "tsuzuri-clustering-"));
+    const storage = fileStorage(storageDir);
     const enrichment = createEnrichmentService({
       sql: handle.sql,
       config,
@@ -128,6 +132,7 @@ describeIfDb("clustering", () => {
       interest,
       clustering,
       enrichment,
+      subscriptions: createSubscriptions({ sql: handle.sql, storage, log: () => {} }),
       collector: createCollector({ storage, fetcher: fetch, degradeAfterFailures: 3 }),
       loads: createLoadRunner(createLoader({ sql: handle.sql, storage, log: () => {} })),
     });
@@ -135,6 +140,7 @@ describeIfDb("clustering", () => {
 
   afterAll(async () => {
     await handle?.close();
+    if (storageDir) await rm(storageDir, { recursive: true, force: true });
   });
 
   test("a pass puts syndicated copy in one cluster and leaves the unrelated story alone", async () => {

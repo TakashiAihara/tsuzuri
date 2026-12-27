@@ -1,6 +1,6 @@
 # Parquet store: collector → object storage → viewer
 
-Status: plan, not built. The open decisions listed at the end were settled on 2026-11-08.
+Status: steps 1, 2 and 3a are built; 3b onward is plan. The open decisions listed at the end were settled on 2026-11-08.
 
 ## Summary
 
@@ -86,10 +86,12 @@ The Parquet columns are the existing `items` columns that ingest writes (`id`, `
 
 ### Events
 
-- One event table, with a `kind` column: `subscribe`, `unsubscribe`, `update_subscription`, `read`, `unread`, `star`, `unstar`, `skip`, `unskip`, `approve_tag`, `reject_tag`. Columns: `event_id`, `kind`, `user_id`, `at`, `item_id` (item events), `source_id`, `tag` (tag events) and a JSON `payload`. A subscription's `source_id` is generated once, when it is created, and every later event for it carries the same id, so folding recreates `sources` with the ids that `items.source_id` already refers to. Subscription events' payload: url, kind, config, title, site_url, fetch_interval_seconds — every column a subscription can be created or updated with today).
+- One event table, with a `kind` column: `subscribe`, `unsubscribe`, `update_subscription`, `read`, `unread`, `star`, `unstar`, `skip`, `unskip`, `approve_tag`, `reject_tag`. Columns: `event_id`, `kind`, `user_id`, `at`, `item_id` (item events), `source_id`, `tag` (tag events), a JSON `payload` and `schema_version`. A subscription's `source_id` is generated once, when it is created, and every later event for it carries the same id, so folding recreates `sources` with the ids that `items.source_id` already refers to.
+- The payload of `subscribe` and `update_subscription` is the whole subscription as it is after the change: `url`, `kind`, `config`, `title`, `site_url`, `fetch_interval_seconds`, `disabled`, `labels`, `created_at`. That is everything a person decides about it, and nothing the collector finds out. Whole rather than the difference, so that the last event is all there is to know about a subscription and folding needs no merge rules. `config` is opaque to everything but the implementation of `kind`, so a new kind of subscription changes neither the event nor the fold. `unsubscribe` has no payload.
 - Subscriptions are events too, rather than one JSON object rewritten on change. A rewritten object needs a conditional write (`If-Match`) to stop the CLI and the Web UI from overwriting each other; appending events needs no coordination and reuses the item-state machinery. Whether the providers and Bun's client support conditional writes was not checked, because this choice does not depend on it.
-- Current state is folded per state, not per item: the last of `read`/`unread` sets `read_at`, the last of `star`/`unstar` sets `starred_at`, and the last of `skip`/`unskip` sets `skipped_at`, matching the separate columns of `item_state` (`saved_at` exists but nothing writes it yet; its events are added with whatever first does). Subscriptions fold to the last event per subscription, and an `unsubscribe` removes the subscription from the result, as `DELETE /sources/:id` removes the row today; subscribing to the same URL again creates a new subscription with a new id, so `UNIQUE (user_id, url)` holds after a rebuild. Tags fold to the last decision per tag. "Last" is by `at`, ties broken by `event_id`. Only the viewer daemon writes events (one per storage, like the collector), so `at` comes from one clock. Daily compaction writes a snapshot of current state and drops the events it covers, so a rebuild reads one snapshot plus the days since.
-- The viewer buffers events and flushes them at most once a minute, only when there are any, and on shutdown. CLI, MCP and Web UI never write events themselves; they call the daemon API, which is the single writer. The buffer is spooled to a local file first, so a process crash or restart loses nothing that was acknowledged to the user. Without the spool, the PostgreSQL row would show an item as read until the next rebuild silently unread it.
+- Current state is folded per state, not per item: the last of `read`/`unread` sets `read_at`, the last of `star`/`unstar` sets `starred_at`, and the last of `skip`/`unskip` sets `skipped_at`, matching the separate columns of `item_state` (`saved_at` exists but nothing writes it yet; its events are added with whatever first does). Subscriptions fold to the last event per subscription, and an `unsubscribe` removes the subscription from the result, as `DELETE /sources/:id` removes the row today; subscribing to the same URL again creates a new subscription with a new id, so `UNIQUE (user_id, url)` holds after a rebuild. Tags fold to the last decision per tag. "Last" is by `at`, ties broken by `event_id`. Only the viewer daemon writes events (one per storage, like the collector), so `at` comes from one clock; and since that clock can step back, the daemon never gives a subscription event an `at` at or before the newest one recorded. Daily compaction writes a snapshot of current state and drops the events it covers, so a rebuild reads one snapshot plus the days since.
+- Subscription events are not buffered: the request that changes a subscription writes its event before it answers. They are rare, and losing one costs a feed rather than a read mark.
+- The viewer buffers item-state events and flushes them at most once a minute, only when there are any, and on shutdown. CLI, MCP and Web UI never write events themselves; they call the daemon API, which is the single writer. The buffer is spooled to a local file first, so a process crash or restart loses nothing that was acknowledged to the user. Without the spool, the PostgreSQL row would show an item as read until the next rebuild silently unread it.
 - Losing the host's disk inside the flush window does lose up to a minute of actions. This is accepted: writing to storage before answering would put an object-storage round trip and one tiny object behind every click, and what is at risk is read and star marks, not articles.
 
 ## Steps
@@ -121,14 +123,28 @@ flowchart LR
 - New loader worker: lists objects it has not loaded, and for each object inserts its items and item_sources and marks the object loaded in one transaction. Marking it loaded before the rows commit would skip that object's items for good after a crash; loading twice is harmless (row-level idempotency above), so nothing is gained by the other order. Runs after each flush.
 - New `tsuzuri rebuild`: clears the loaded-objects table and applies every object again. In this step it does not delete items first: deleting `items` would cascade into `item_state`, which storage does not have yet.
 - New `docs/parquet-schema.md`: the item schema, `schema_version` 1.
-- Migration `0007` adds the loaded-objects table. The `sources` fetch-state columns are dropped in step 3, not here, so this step is reversible.
+- Migration `0007` adds the loaded-objects table. The `sources` fetch-state columns stay (this said they would be dropped in step 3): `GET /sources` and `doctor` read them, and since step 3 they are derived like the rest of the row, copied from `_state` after every load and rebuild. Only the unused `sources_due` index is dropped, in step 3.
 
 ### 3. Subscriptions as events
 
-- `POST /sources`, `DELETE /sources/:id` and OPML import append subscription events and update `sources` in the same request. OPML export reads current state.
-- The collector reads the subscription list by folding events from storage, so it no longer needs the daemon. `tsuzuri collect --due` runs it standalone.
-- `sources` becomes derived: rebuild recreates it from events.
-- Subscriptions added while step 2 was deployed exist only in `sources`. On the first start after this step, if storage holds no subscription events yet, the daemon writes one `subscribe` event per existing `sources` row before the collector reads the list. Not a data export of old installations (none is needed); it carries the rows step 2 itself created across the switch.
+Built in two PRs. 3a makes the events the record; 3b lets the collector run without the daemon.
+
+3a:
+
+- `POST /sources`, `PATCH /sources/:id`, `DELETE /sources/:id` and OPML import append subscription events and update `sources` in the same request. OPML export reads current state.
+- The daemon folds the events once, at start, and keeps the list in memory; it is their only writer, so the list cannot go stale. Every change is decided against that list, one at a time, and the collector is given it on every tick. PostgreSQL is never asked what is subscribed to.
+- `sources` becomes derived: a projection of the list, written whole. Rebuild reads the events again and recreates it, before the items, because an item's link to its subscription is made when its object loads.
+- A change is rehearsed in PostgreSQL and rolled back, then written to storage, then shown in PostgreSQL. A value PostgreSQL refuses fails the request before it is recorded, instead of becoming an event no projection can apply; a write storage refuses changes nothing. No transaction is open while storage is written, so a slow one does not hold up loads. What is left is a write that arrived although it was reported as failed, or a projection that failed after it: the daemon reads the events again before the next change, so storage decides. A write can also arrive after that. So the next change that is recorded also records, for every subscription the failed one was about, what it is now, and the late one is then not the last event about it. Only a write that arrives without any change after it shows up at the next start. Should two subscriptions to one URL still end up in storage, the newer one counts, and unsubscribing leaves both.
+- An event that cannot be read stops the fold with an error naming its object, and with it fetching, loading and changes to subscriptions; reading and searching go on. Skipping it would drop a subscription, or bring one back, without anybody noticing.
+- Status. The person's choice and the collector's finding shared one column, and nothing recorded or even set the choice. Now `disabled` is the person's: set by `PATCH /sources/:id` and `tsuzuri feed disable` / `enable`, recorded in the payload, kept by a rebuild. `active`, `degraded` and `unsupported` stay the collector's, in `_state`. `sources.status` still shows the two as one, `disabled` first; a subscription just enabled shows `active` until the next load copies what the collector last found.
+- Labels. A person files a subscription under any number of labels. A label is a value carried by the subscription: no id, no settings, no table, and it exists while a subscription carries it. So labels need no events of their own, and there are no empty labels to keep. The API takes names to add and to remove rather than the new set, so that two clients do not undo each other. Rejected: a label entity with its own events, which only pays once a label has something to hold besides its name (a display mode, an order); it can be added then, keyed by the name. Rejected: reusing `tag_vocabulary`, which is the vocabulary of article tags, proposed by a model and approved by a person.
+- OPML. Folders become labels, and a feed gets the name of every folder above it, so what was under an outer folder is still found under it. A feed in several folders gets all of them. Importing again adds what is missing and takes nothing away. Export writes one folder per label, with the feed repeated in each, so exporting and importing gives the same labels; nesting is not kept. OPML has no word for a disabled subscription, so export does not carry it.
+- Subscriptions added while step 2 was deployed exist only in `sources`. On the first start after this step, if storage holds no subscription events yet, the daemon writes one `subscribe` event per existing `sources` row before the collector reads the list, with the row's id, `created_at` and `disabled`. Not a data export of old installations (none is needed); it carries the rows step 2 itself created across the switch. Once there are events storage decides: a `sources` row it has never heard of (made by an older version run in between) is removed, and its URL is logged.
+
+3b:
+
+- `tsuzuri collect --due` runs the collector standalone. It folds the subscription list from storage itself, so it needs neither the daemon nor PostgreSQL.
+- The daemon setting that turns the built-in collector off. With it off nothing in the daemon flushes, so the loader runs on a timer instead of after each flush.
 
 ### 4. Read and star as events
 
@@ -172,6 +188,7 @@ Decided 2026-11-08: AI outputs are kept in storage. Enrichments (summary, transl
 - loader: the worker that copies storage objects into the derived store.
 - inbox: the storage prefix other producers append items to.
 - event: one appended user action (subscription or item state). Not a log line.
+- label: a name a person files a subscription under. Not a tag, which is about an article.
 
 ## Unverified
 

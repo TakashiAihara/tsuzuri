@@ -13,6 +13,7 @@ import { createEnrichmentService } from "./enrich/enrichment.ts";
 import { createInterestService } from "./enrich/interest.ts";
 import { createLoader } from "./load/loader.ts";
 import { createLoadRunner } from "./load/runner.ts";
+import { createSubscriptions } from "./subscriptions.ts";
 
 /**
  * The HTTP surface, driven through Hono's fetch rather than a live socket.
@@ -85,6 +86,7 @@ describeIfDb("api", () => {
       interest,
       clustering,
       enrichment,
+      subscriptions: createSubscriptions({ sql: handle.sql, storage, log: () => {} }),
       collector: createCollector({ storage, fetcher: fetch, degradeAfterFailures: 3 }),
       loads: createLoadRunner(createLoader({ sql: handle.sql, storage, log: () => {} })),
     });

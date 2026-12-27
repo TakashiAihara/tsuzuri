@@ -48,6 +48,8 @@ export const sources = pgTable(
       .$type<"active" | "degraded" | "unsupported" | "disabled">()
       .notNull()
       .default("active"),
+    /** Names a person files the subscription under. Not article tags. */
+    labels: text("labels").array().notNull().default([]),
 
     etag: text("etag"),
     lastModified: text("last_modified"),

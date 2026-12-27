@@ -10,11 +10,13 @@ Every key is `/`-separated segments. Each segment matches `^[A-Za-z0-9_=-][A-Za-
 |---|---|---|
 | `items/dt=YYYY-MM-DD/<runId>.parquet` | Items fetched by the collector, one file per flush | collector |
 | `inbox/<producer>/dt=YYYY-MM-DD/<id>.parquet` | Items in the schema below from another producer (not read yet: step 6 of the design) | other producers |
+| `events/dt=YYYY-MM-DD/<batchId>.parquet` | What a person did, in the event schema below, one file per change or import | daemon |
 | `_runs/<runId>.json` | One JSON record per collector flush: `runId`, `startedAt`, `finishedAt`, `items` (rows written) and per subscription `id`, `status` (`fetched` / `unchanged` / `failed`), `seen`, `written`, `error`. For diagnosis; nothing reads it back | collector |
 | `_state/collector.json` | The collector's per-subscription fetch state. Internal to the collector, not a contract | collector |
 
 - `dt` is the UTC day the file was written, not the day of the items in it.
 - `runId` is `YYYYMMDDTHHMMSSZ-<8 hex>` in UTC, so run ids sort by write time.
+- `batchId` has the form of a `runId`.
 - Inbox producers name their files so that they sort by write time too.
 
 ## Items
@@ -41,3 +43,36 @@ Every key is `/`-separated segments. Each segment matches `^[A-Za-z0-9_=-][A-Za-
 - tsuzuri writes SNAPPY-compressed files. It reads SNAPPY, ZSTD, GZIP, BROTLI and LZ4 files and uncompressed ones.
 - The same `id` may appear in several files. When the copies differ, the first one the loader applies wins: files apply in key order, and within a file the row with the earliest `fetched_at` comes first, ties keeping the row position. A file that cannot be read or applied stops the loader there, so a later key never applies before an earlier one in the same run.
 - Key order follows write order only to the second: two flushes within the same second sort by their random suffix, not by time. It also breaks when a clock steps back or a second producer writes into `items/`: a key that sorts before files already applied is applied after them and loses.
+
+## Events
+
+`schema_version` 1. Only the daemon writes events, one daemon per storage; the table is published so that it can be read. One table holds every kind. The kinds written today are `subscribe`, `update_subscription` and `unsubscribe`.
+
+| Column | Parquet type | Meaning |
+|---|---|---|
+| `event_id` | BYTE_ARRAY (UTF8) | Unique id. Breaks ties between events with the same `at` |
+| `kind` | BYTE_ARRAY (UTF8) | What was done |
+| `user_id` | BYTE_ARRAY (UTF8) | Who did it |
+| `at` | INT64 (TIMESTAMP_MILLIS, UTC) | When. Later than every event about a subscription recorded before it |
+| `item_id` | BYTE_ARRAY (UTF8) | The item, for events about one (none yet) |
+| `source_id` | BYTE_ARRAY (UTF8) | The subscription, for events about one. The same id as `source_id` in `items/` |
+| `tag` | BYTE_ARRAY (UTF8) | The tag, for events about one (none yet) |
+| `payload` | BYTE_ARRAY (UTF8) | JSON text; see below. Null for `unsubscribe` |
+| `schema_version` | INT32 | `1` |
+
+`payload` of `subscribe` and `update_subscription` is the whole subscription after the change:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `url` | string | What is subscribed to |
+| `kind` | string | Which implementation fetches it: `feed`, `external`, `rule`, `plugin` |
+| `config` | object | That implementation's settings |
+| `title` | string or null | |
+| `site_url` | string or null | |
+| `fetch_interval_seconds` | integer | |
+| `disabled` | boolean | The person turned it off: not fetched, items kept |
+| `labels` | array of strings | The labels it is filed under, each once, sorted by code unit |
+| `created_at` | string | ISO 8601, UTC. When it was subscribed to |
+
+- The current list is the last event per `source_id`, by `at` and then `event_id`, without the ones whose last event is `unsubscribe`. Should two of the rest have the same `user_id` and `url`, the one with the latest `created_at` counts, then the one with the larger `source_id`.
+- A file or a subscription event that does not follow this schema stops the reader. None is skipped.

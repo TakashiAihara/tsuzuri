@@ -1,0 +1,175 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Subscription, SubscriptionEvent } from "@tsuzuri/core";
+
+import { appendSubscriptionEvents, EVENT_SCHEMA, readSubscriptionEvents } from "./events.ts";
+import { readParquet, writeParquet } from "./parquet.ts";
+import { fileStorage, type Storage } from "./storage.ts";
+
+const USER = "00000000-0000-0000-0000-000000000001";
+const ID = "11111111-1111-4111-8111-111111111111";
+const AT = new Date("2026-11-20T03:04:05.678Z");
+
+const subscription: Subscription = {
+  id: ID,
+  userId: USER,
+  kind: "feed",
+  url: "https://a.example/feed.xml",
+  config: { nested: { list: [1, "二", null] } },
+  title: "技術ブログ",
+  siteUrl: "https://a.example/",
+  fetchIntervalSeconds: 900,
+  disabled: true,
+  labels: ["技術", "news"].sort(),
+  createdAt: new Date("2026-11-01T00:00:00.001Z"),
+};
+const subscribe: SubscriptionEvent = {
+  eventId: "e1",
+  at: AT,
+  kind: "subscribe",
+  subscription,
+};
+const unsubscribe: SubscriptionEvent = {
+  eventId: "e2",
+  at: AT,
+  kind: "unsubscribe",
+  subscriptionId: ID,
+  userId: USER,
+};
+
+describe("subscription events in storage", () => {
+  let dir: string;
+  let storage: Storage;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "tsuzuri-events-"));
+    storage = fileStorage(dir);
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const row = (extra: Record<string, unknown>) => ({
+    event_id: "x",
+    kind: "unsubscribe",
+    user_id: USER,
+    at: AT,
+    source_id: ID,
+    schema_version: 1,
+    ...extra,
+  });
+  const put = (rows: Record<string, unknown>[]) =>
+    storage.put("events/dt=2026-11-20/x.parquet", writeParquet(rows, EVENT_SCHEMA));
+
+  test("come back as they were written, across objects", async () => {
+    const update: SubscriptionEvent = {
+      ...subscribe,
+      eventId: "e3",
+      kind: "update_subscription",
+      subscription: { ...subscription, title: null, siteUrl: null, labels: [] },
+    };
+    await appendSubscriptionEvents(storage, [subscribe, update]);
+    await appendSubscriptionEvents(storage, [unsubscribe]);
+
+    const read = await readSubscriptionEvents(storage);
+
+    expect(read.toSorted((a, b) => (a.eventId < b.eventId ? -1 : 1))).toEqual([
+      subscribe,
+      unsubscribe,
+      update,
+    ]);
+  });
+
+  test("one batch is one object, under the day of the change", async () => {
+    const key = await appendSubscriptionEvents(storage, [subscribe, unsubscribe]);
+    expect(key).toMatch(/^events\/dt=2026-11-20\/20261120T030405Z-[0-9a-f]{8}\.parquet$/);
+    expect(await storage.list("events/")).toEqual([key]);
+  });
+
+  test("two batches in the same second do not overwrite each other", async () => {
+    await appendSubscriptionEvents(storage, [subscribe]);
+    await appendSubscriptionEvents(storage, [unsubscribe]);
+    expect(await storage.list("events/")).toHaveLength(2);
+  });
+
+  test("the columns are the published ones", async () => {
+    const key = await appendSubscriptionEvents(storage, [subscribe]);
+    const [row] = await readParquet((await storage.get(key)) as Uint8Array);
+    expect(Object.keys(row as object).sort()).toEqual(Object.keys(EVENT_SCHEMA).sort());
+    expect(row).toMatchObject({
+      event_id: "e1",
+      kind: "subscribe",
+      user_id: USER,
+      source_id: ID,
+      schema_version: 1,
+    });
+    expect(JSON.parse(row?.payload as string)).toEqual({
+      url: "https://a.example/feed.xml",
+      kind: "feed",
+      config: { nested: { list: [1, "二", null] } },
+      title: "技術ブログ",
+      site_url: "https://a.example/",
+      fetch_interval_seconds: 900,
+      disabled: true,
+      labels: ["news", "技術"],
+      created_at: "2026-11-01T00:00:00.001Z",
+    });
+  });
+
+  test("what could not be read back is not written", async () => {
+    const bad = { ...subscribe, subscription: { ...subscription, id: "not-a-uuid" } };
+    await expect(appendSubscriptionEvents(storage, [subscribe, bad])).rejects.toThrow();
+    expect(await storage.list("events/")).toEqual([]);
+  });
+
+  test("labels are read in their stored form, whoever wrote them", async () => {
+    const payload = JSON.stringify({
+      url: subscription.url,
+      kind: "feed",
+      config: {},
+      title: null,
+      site_url: null,
+      fetch_interval_seconds: 900,
+      disabled: false,
+      labels: ["b", " a  c ", "b"],
+      created_at: "2026-11-01T00:00:00.000Z",
+    });
+    await put([row({ kind: "subscribe", payload })]);
+    expect(await readSubscriptionEvents(storage)).toMatchObject([
+      { subscription: { labels: ["a c", "b"] } },
+    ]);
+  });
+
+  test("with nothing in storage there are none", async () => {
+    expect(await readSubscriptionEvents(storage)).toEqual([]);
+  });
+
+  test("events of other kinds in the same table are passed over", async () => {
+    await put([row({ kind: "read", item_id: "i", source_id: null }), row({ event_id: "mine" })]);
+    expect((await readSubscriptionEvents(storage)).map((event) => event.eventId)).toEqual(["mine"]);
+  });
+
+  // Left out silently, each of these would change the list without a word.
+  for (const [name, bad] of [
+    ["a payload that is not JSON", { kind: "subscribe", payload: "{" }],
+    ["a payload without a url", { kind: "subscribe", payload: "{}" }],
+    ["no payload", { kind: "subscribe" }],
+    ["a source_id that is not a uuid", { source_id: "nope" }],
+    ["no time", { at: null }],
+    ["a schema version this build does not know", { schema_version: 2 }],
+  ] as const) {
+    test(`${name} is an error naming the object`, async () => {
+      await put([row({}), row(bad)]);
+      await expect(readSubscriptionEvents(storage)).rejects.toThrow(
+        /events\/dt=2026-11-20\/x\.parquet/,
+      );
+    });
+  }
+
+  test("an object that is not Parquet is an error naming it", async () => {
+    await storage.put("events/dt=2026-11-20/broken.parquet", "not parquet");
+    await expect(readSubscriptionEvents(storage)).rejects.toThrow(/broken\.parquet/);
+  });
+});

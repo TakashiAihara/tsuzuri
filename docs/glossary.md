@@ -43,6 +43,12 @@ These are the ones to be careful with. Each pair is two genuinely different thin
 - subscription is one row in the `sources` table: a URL you subscribed to, with its schedule and health.
 - The table is called `sources` for historical reasons and stays that way. In prose and in user-facing output, a row is a subscription, and "source" on its own refers to the interface.
 
+### label
+
+- label is a name a person files a subscription under, such as "News". A subscription has any number of them. A label has no identity beyond its name and exists while a subscription carries it. Column `sources.labels`. An OPML folder becomes one on import, and is written from one on export.
+- tag is about an article, comes from the closed tag vocabulary, and is proposed by a model. Table `item_tags`.
+- Never write "tag" for a subscription or "label" for an article. The column `tag_vocabulary.label` is the display text of a tag and has nothing to do with labels; in prose it is "the tag's display text".
+
 ## Ingest
 
 - ingest is fetching and storing. It is responsible only for not losing articles, and it runs whether or not any AI is configured.
@@ -55,7 +61,8 @@ These are the ones to be careful with. Each pair is two genuinely different thin
 - search text is the plain text derived from an article's title and body, and the only column PGroonga indexes. Column `items.search_text`.
 - estimated date marks an item whose `published_at` is the fetch time because the source gave no usable date. Ranking must not treat a guess as breaking news. Column `items.published_at_estimated`.
 - source kind is which implementation handles a subscription: `feed`, `external`, `rule` or `plugin`. Adding one must not require changes outside the source layer.
-- source status is whether a subscription is producing items: `active`, `degraded`, `unsupported`, `disabled`. `unsupported` specifically means nothing is broken and a component the subscription needs is not installed, which is why it is not a failure.
+- source status is whether a subscription is producing items: `active`, `degraded`, `unsupported`, `disabled`. `unsupported` specifically means nothing is broken and a component the subscription needs is not installed, which is why it is not a failure. `disabled` is the one a person decides: not fetched, items kept. It is recorded with the subscription, while the other three are what the collector found and live in its state.
+- event is one recorded action of a person, appended to storage: subscribing, changing a subscription, unsubscribing. Not a log line. What is subscribed to is the fold of these events, and the `sources` table is derived from it.
 
 ## Embeddings
 

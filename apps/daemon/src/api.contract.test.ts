@@ -17,7 +17,9 @@ import {
   llmStatusSchema,
   rankedItemsResponseSchema,
   rebuildResponseSchema,
+  type SourcePatch,
   searchResponseSchema,
+  sourceResponseSchema,
   sourcesResponseSchema,
   tagStatusResponseSchema,
   tagsResponseSchema,
@@ -37,6 +39,7 @@ import { createEnrichmentService } from "./enrich/enrichment.ts";
 import { createInterestService } from "./enrich/interest.ts";
 import { createLoader } from "./load/loader.ts";
 import { createLoadRunner } from "./load/runner.ts";
+import { createSubscriptions } from "./subscriptions.ts";
 
 /**
  * The daemon's real responses, parsed through the shared contract.
@@ -156,6 +159,7 @@ describeIfDb("api contract", () => {
       embeddings,
       interest,
       clustering,
+      subscriptions: createSubscriptions({ sql: handle.sql, storage, log: () => {} }),
       collector: createCollector({ storage, fetcher: collectorFetcher, degradeAfterFailures: 3 }),
       loads: createLoadRunner(createLoader({ sql: handle.sql, storage, log: () => {} })),
     };
@@ -513,6 +517,22 @@ describeIfDb("api contract", () => {
     });
   });
 
+  test("PATCH /sources/:id", async () => {
+    const init = (patch: SourcePatch): RequestInit => ({
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    const path = "/sources/11111111-1111-1111-1111-111111111111";
+    const changed = await parsed(
+      sourceResponseSchema,
+      path,
+      init({ disabled: true, labels: { add: ["news"], remove: ["old"] } }),
+    );
+    expect(changed.source).toMatchObject({ status: "disabled", labels: ["news"] });
+    await parsed(sourceResponseSchema, path, init({ disabled: false }));
+  });
+
   describe("errors", () => {
     // Clients branch on these as much as on success bodies.
     const cases: { name: string; path: string; status: number; init?: RequestInit }[] = [
@@ -550,6 +570,12 @@ describeIfDb("api contract", () => {
         path: "/tags/never-suggested/reject",
         status: 404,
         init: { method: "POST" },
+      },
+      {
+        name: "change to a subscription that is not there",
+        path: "/sources/22222222-2222-2222-2222-222222222222",
+        status: 404,
+        init: { method: "PATCH", body: JSON.stringify({ disabled: true }) },
       },
       {
         name: "refused subscription",
@@ -600,6 +626,7 @@ describeIfDb("api contract with a stuck object", () => {
       interest,
       clustering: createClusteringService({ sql: handle.sql, config, embeddings }),
       enrichment: createEnrichmentService({ sql: handle.sql, config, interest, provider: null }),
+      subscriptions: createSubscriptions({ sql: handle.sql, storage, log: () => {} }),
       collector: createCollector({
         storage,
         fetcher: async () => new Response(""),

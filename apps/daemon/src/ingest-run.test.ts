@@ -104,6 +104,7 @@ describeIfDb("ingest through the collector and the loader", () => {
   let app: ReturnType<typeof createApi>;
   let collector: ReturnType<typeof createIngestion>["collector"];
   let loads: ReturnType<typeof createIngestion>["loads"];
+  let subscriptions: ReturnType<typeof createIngestion>["subscriptions"];
   /** Every URL the fake fetcher was asked for, in order. */
   let fetched: string[];
   /** While set, every fetch waits for it before answering. */
@@ -165,11 +166,13 @@ describeIfDb("ingest through the collector and the loader", () => {
     });
     collector = ingestion.collector;
     loads = ingestion.loads;
+    subscriptions = ingestion.subscriptions;
     return createApi({
       db: handle.db,
       sql: handle.sql,
       config,
       ...services,
+      subscriptions: ingestion.subscriptions,
       collector: ingestion.collector,
       loads: ingestion.loads,
     });
@@ -185,10 +188,11 @@ describeIfDb("ingest through the collector and the loader", () => {
   });
 
   const get = async (path: string) => app.fetch(new Request(`http://test${path}`));
-  const post = async (path: string, body?: unknown) =>
+  const post = (path: string, body?: unknown) => send("POST", path, body);
+  const send = async (method: string, path: string, body?: unknown) =>
     app.fetch(
       new Request(`http://test${path}`, {
-        method: "POST",
+        method,
         ...(body === undefined
           ? {}
           : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
@@ -619,6 +623,293 @@ describeIfDb("ingest through the collector and the loader", () => {
       expect(body.objects).toBe(0);
       expect(body.stoppedAt?.key).toBe(stuck);
       expect(body.stoppedAt?.error).toMatch(/^cannot read object: /);
+    });
+  });
+
+  describe("subscriptions", () => {
+    const OTHER_FEED = "http://127.0.0.1/feeds/other.xml";
+
+    /** A subscription as a client sees it, without what only the clock decides. */
+    async function sourcesShown() {
+      const body = await json<{ sources: Record<string, unknown>[] }>(await get("/sources"));
+      return body.sources.map(({ updatedAt, ...rest }) => rest);
+    }
+
+    const opml = `<opml><body>
+        <outline text="Animals">
+          <outline text="Zoo" xmlUrl="${FEED}"/>
+          <outline text="Wild"><outline text="Other" xmlUrl="${OTHER_FEED}"/></outline>
+        </outline>
+        <outline text="Daily"><outline text="Zoo" xmlUrl="${FEED}"/></outline>
+      </body></opml>`;
+    const importOpml = (xml: string) =>
+      app.fetch(new Request("http://test/sources/import-opml", { method: "POST", body: xml }));
+
+    test("the rebuild check: drop what is derived, rebuild, and nothing changed", async () => {
+      // Everything a person can do to a subscription, through the API.
+      const imported = await json<Record<string, unknown>>(await importOpml(opml));
+      expect(imported).toMatchObject({ imported: 2, skipped: 0, relabelled: 0 });
+      const leaving = await subscribe(BROKEN_FEED);
+      await ingest("?all=true");
+      expect((await send("DELETE", `/sources/${leaving}`)).status).toBe(200);
+      const [, other] = (await sourcesShown()).toSorted((a, b) =>
+        String(a.url) < String(b.url) ? -1 : 1,
+      );
+      const patched = await send("PATCH", `/sources/${other?.id}`, {
+        disabled: true,
+        labels: { add: ["Later"], remove: ["Wild"] },
+      });
+      expect(patched.status).toBe(200);
+      const items = await listed();
+      await post(`/items/${items[0]?.id}/state`, { read: true });
+
+      const sourcesBefore = await sourcesShown();
+      const itemsBefore = await listed();
+      const links = async () => [
+        ...(await handle.sql`
+          SELECT item_id, source_id, first_seen_at FROM item_sources ORDER BY 1, 2
+        `),
+      ];
+      const linksBefore = await links();
+      expect(sourcesBefore.map((source) => [source.status, source.labels])).toEqual(
+        expect.arrayContaining([
+          ["active", ["Animals", "Daily"]],
+          ["disabled", ["Animals", "Later"]],
+        ]),
+      );
+      expect(linksBefore).toHaveLength(6);
+
+      // Items somebody marked stay: their state is not in storage before step 4.
+      await handle.sql`DELETE FROM sources`;
+      await handle.sql`DELETE FROM items WHERE id NOT IN (SELECT item_id FROM item_state)`;
+      await handle.sql`DELETE FROM loaded_objects`;
+      expect(await sourcesShown()).toEqual([]);
+      expect(await count("item_sources")).toBe(0);
+
+      const response = await post("/rebuild");
+
+      expect(response.status).toBe(200);
+      expect(await json<LoadResultBody>(response)).toMatchObject({ linked: 6, stoppedAt: null });
+      expect(await sourcesShown()).toEqual(sourcesBefore);
+      expect(await listed()).toEqual(itemsBefore);
+      expect(await links()).toEqual(linksBefore);
+    });
+
+    test("a new daemon on an empty database shows the same reader without a rebuild", async () => {
+      await importOpml(opml);
+      await ingest("?all=true");
+      const sourcesBefore = await sourcesShown();
+      const itemsBefore = await listed();
+
+      await handle.sql`TRUNCATE items, sources, loaded_objects CASCADE`;
+      app = build();
+      await loads.load();
+
+      expect(await sourcesShown()).toEqual(sourcesBefore);
+      expect(await listed()).toEqual(itemsBefore);
+    });
+
+    test("a disabled subscription is not fetched, not even by all=true, until it is enabled", async () => {
+      const id = await subscribe(FEED);
+      await send("PATCH", `/sources/${id}`, { disabled: true });
+      expect((await ingest("?all=true")).polled).toBe(0);
+      expect(fetched).toEqual([]);
+
+      // The rebuilt daemon has to know it too.
+      await handle.sql`DELETE FROM sources`;
+      app = build();
+      await post("/rebuild");
+      expect((await ingest("?all=true")).polled).toBe(0);
+      expect((await sourcesShown())[0]?.status).toBe("disabled");
+
+      const enabled = await send("PATCH", `/sources/${id}`, { disabled: false });
+      expect(await json<unknown>(enabled)).toMatchObject({ source: { id, status: "active" } });
+      expect((await ingest("")).polled).toBe(1);
+    });
+
+    test("disabling keeps the items a subscription delivered", async () => {
+      const id = await subscribe(FEED);
+      await ingest("?all=true");
+      await send("PATCH", `/sources/${id}`, { disabled: true });
+      expect(await listed()).toHaveLength(3);
+    });
+
+    test("subscribing takes labels, in their stored form", async () => {
+      const response = await post("/sources", { url: FEED, labels: [" b ", "a", "b"] });
+      expect(await json<unknown>(response)).toMatchObject({ source: { labels: ["a", "b"] } });
+    });
+
+    test("importing the same file again loses no label and takes none away", async () => {
+      await importOpml(opml);
+      const zoo = (await sourcesShown()).find((source) => source.url === FEED);
+      await send("PATCH", `/sources/${zoo?.id}`, { labels: { add: ["Mine"] } });
+
+      const again = await json<unknown>(await importOpml(opml));
+
+      expect(again).toEqual({
+        imported: 0,
+        skipped: 2,
+        relabelled: 0,
+        rejected: [],
+        sources: [],
+      });
+      expect((await sourcesShown()).find((source) => source.url === FEED)?.labels).toEqual([
+        "Animals",
+        "Daily",
+        "Mine",
+      ]);
+    });
+
+    test("an export imported into an empty installation gives the same labels", async () => {
+      await importOpml(opml);
+      const labelsOf = async () =>
+        (await sourcesShown())
+          .map((source) => [source.url, source.title, source.labels])
+          .toSorted((a, b) => (String(a[0]) < String(b[0]) ? -1 : 1));
+      const before = await labelsOf();
+      const exported = await get("/sources/export-opml");
+      expect(exported.headers.get("content-type")).toContain("text/x-opml");
+      const xml = await exported.text();
+
+      await handle.sql`TRUNCATE sources CASCADE`;
+      const elsewhere = await mkdtemp(join(tmpdir(), "tsuzuri-ingest-run-"));
+      try {
+        storage = fileStorage(elsewhere);
+        app = build();
+        await importOpml(xml);
+        expect(await labelsOf()).toEqual(before);
+      } finally {
+        await rm(elsewhere, { recursive: true, force: true });
+      }
+    });
+
+    for (const [name, body] of [
+      ["no body", undefined],
+      ["an empty change", {}],
+      ["a field that does not exist", { disable: true }],
+      ["labels as a list", { labels: ["a"] }],
+      ["no label named", { labels: { add: [] } }],
+      ["a blank label", { labels: { add: ["  "] } }],
+      ["a label that cannot be stored", { labels: { add: ["a\u0000"] } }],
+      ["half a character in a label", { labels: { add: ["\ud800"] } }],
+      ["disabled as a string", { disabled: "true" }],
+    ] as const) {
+      test(`PATCH with ${name} is a 400 and records nothing`, async () => {
+        const id = await subscribe(FEED);
+        expect((await send("PATCH", `/sources/${id}`, body)).status).toBe(400);
+        expect(await storage.list("events/")).toHaveLength(1);
+      });
+    }
+
+    test("POST with what cannot be stored is a 400, and so is a file that is not OPML", async () => {
+      for (const body of [
+        { url: FEED, title: "a\u0000b" },
+        { url: FEED, fetchIntervalSeconds: 3_000_000_000 },
+        { url: FEED, labels: [" "] },
+        { url: `${FEED}?${"x".repeat(3000)}` },
+        { url: `${FEED}?\ud800` },
+      ]) {
+        expect((await post("/sources", body)).status).toBe(400);
+      }
+      const broken = new Request("http://test/sources", { method: "POST", body: "{" });
+      expect((await app.fetch(broken)).status).toBe(400);
+      const deep = `<opml><body>${"<outline>".repeat(200)}</body></opml>`;
+      expect((await importOpml(deep)).status).toBe(400);
+      expect(await storage.list("events/")).toEqual([]);
+    });
+
+    test("an unusable address in an OPML file is left out and named, the rest goes in", async () => {
+      const long = `${FEED}?${"x".repeat(3000)}`;
+      const response = await importOpml(`<opml><body>
+        <outline text="A" xmlUrl="${FEED}"/>
+        <outline text="B" xmlUrl="not a url"/>
+        <outline text="C" xmlUrl="${long}"/>
+      </body></opml>`);
+      expect(await json<unknown>(response)).toMatchObject({
+        imported: 1,
+        rejected: ["not a url", long],
+      });
+      expect((await sourcesShown()).map((source) => source.url)).toEqual([FEED]);
+    });
+
+    test("so is an address no fetch would accept, and a name that cannot be stored", async () => {
+      // Not resolvable, which is no reason to leave a feed out.
+      const gone = "https://gone.invalid/feed.xml";
+      const response = await importOpml(`<opml><body>
+        <outline text="A" xmlUrl="${gone}"/>
+        <outline text="B" xmlUrl="ftp://example.com/feed.xml"/>
+        <outline text="C" xmlUrl="http://169.254.169.254/feed.xml"/>
+        <outline text="D\u0000" xmlUrl="https://d.example/feed.xml"/>
+        <outline text="E" htmlUrl="https://e.example/\u0000" xmlUrl="https://e.example/feed.xml"/>
+        <outline text="Folder\u0000"><outline text="F" xmlUrl="https://f.example/feed.xml"/></outline>
+      </body></opml>`);
+      expect(response.status).toBe(200);
+      expect(await json<unknown>(response)).toMatchObject({
+        imported: 1,
+        rejected: [
+          "ftp://example.com/feed.xml",
+          "http://169.254.169.254/feed.xml",
+          "https://d.example/feed.xml",
+          "https://e.example/feed.xml",
+          "https://f.example/feed.xml",
+        ],
+      });
+      expect((await sourcesShown()).map((source) => source.url)).toEqual([gone]);
+    });
+
+    test("an id is accepted in upper case, as PostgreSQL does", async () => {
+      const id = (await subscribe(FEED)).toUpperCase();
+      expect((await send("PATCH", `/sources/${id}`, { disabled: true })).status).toBe(200);
+      expect((await send("DELETE", `/sources/${id}`)).status).toBe(200);
+    });
+
+    test("PATCH and DELETE of something not subscribed to are 404", async () => {
+      for (const id of ["not-a-uuid", "11111111-1111-4111-8111-111111111111"]) {
+        expect((await send("PATCH", `/sources/${id}`, { disabled: true })).status).toBe(404);
+        expect((await send("DELETE", `/sources/${id}`)).status).toBe(404);
+      }
+    });
+
+    test("a subscription removed while its change is answered is a 404, not an empty body", async () => {
+      const id = await subscribe(FEED);
+      const { subscribe: add, update } = subscriptions;
+      const removed = async <T>(change: Promise<T>): Promise<T> => {
+        const result = await change;
+        const [live] = await subscriptions.list();
+        await subscriptions.unsubscribe(live?.id as string);
+        return result;
+      };
+      subscriptions.update = (...args) => removed(update(...args));
+      subscriptions.subscribe = (...args) => removed(add(...args));
+
+      expect((await send("PATCH", `/sources/${id}`, { disabled: true })).status).toBe(404);
+      expect((await post("/sources", { url: FEED })).status).toBe(404);
+    });
+
+    test("a change storage does not take is a 503 in JSON, and is not made", async () => {
+      const real = storage;
+      storage = {
+        ...real,
+        put: async (key, data) => {
+          if (key.startsWith("events/")) throw new Error("storage is down");
+          return real.put(key, data);
+        },
+      };
+      app = build();
+      const response = await post("/sources", { url: FEED });
+      expect(response.status).toBe(503);
+      expect(await json<{ error: string }>(response)).toEqual({
+        error: expect.stringContaining("storage is down"),
+      });
+      expect(await sourcesShown()).toEqual([]);
+      expect(await subscriptions.list()).toEqual([]);
+    });
+
+    test("so is one made while storage cannot be read", async () => {
+      storage = { ...storage, list: () => Promise.reject(new Error("storage is down")) };
+      app = build();
+      expect((await post("/sources", { url: FEED })).status).toBe(503);
+      expect((await get("/sources/export-opml")).status).toBe(503);
     });
   });
 

@@ -16,7 +16,7 @@ import {
 import type { Fetcher } from "../ingest/fetcher.ts";
 import { registry } from "../ingest/registry.ts";
 
-/** A subscription as the caller passes it in: the daemon's sources row, flattened. */
+/** A subscription as the caller passes it in: what fetching it takes. */
 export type CollectorSubscription = {
   id: string;
   kind: SourceKind;

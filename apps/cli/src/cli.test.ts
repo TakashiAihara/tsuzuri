@@ -38,6 +38,16 @@ let showResponse: unknown = {
   item: null,
   enrichment: { summary: null, summarySource: "feed", translation: null, tags: [] },
 };
+const source = {
+  id: "11111111-1111-4111-8111-111111111111",
+  url: "https://a.example/feed",
+  title: "A",
+  status: "active",
+  labels: ["news", "技術"],
+  consecutiveFailures: 0,
+  lastSuccessAt: null,
+};
+let importResponse: unknown = { imported: 0, skipped: 0, relabelled: 0, rejected: [], sources: [] };
 /** Every path the stub was asked for, with the body it was given. */
 const requests: { path: string; method: string; body: unknown }[] = [];
 
@@ -50,6 +60,16 @@ const daemon = Bun.serve({
       : undefined;
     requests.push({ path: url.pathname, method: request.method, body });
 
+    if (url.pathname === "/sources/import-opml") return Response.json(importResponse);
+    if (url.pathname === "/sources/export-opml") {
+      return new Response("<opml>\n</opml>\n", { headers: { "content-type": "text/x-opml" } });
+    }
+    if (url.pathname === "/sources") {
+      return request.method === "GET"
+        ? Response.json({ sources: [source] })
+        : Response.json({ source }, { status: 201 });
+    }
+    if (url.pathname === `/sources/${source.id}`) return Response.json({ source });
     if (url.pathname === "/search") return Response.json(searchResponse);
     if (url.pathname === "/items") {
       lastItemsQuery = url.searchParams;
@@ -510,5 +530,74 @@ describe("tsuzuri rebuild", () => {
     const { stdout, code } = await run(["--json", "rebuild"]);
     expect(code).toBe(0);
     expect(JSON.parse(stdout)).toEqual(rebuildResponse as Record<string, unknown>);
+  });
+});
+
+describe("feed", () => {
+  const last = () => requests.at(-1);
+
+  test("add sends the labels it was given, and nothing when there are none", async () => {
+    await run(["feed", "add", "--label", "news", source.url, "--label", "home lab"]);
+    expect(last()).toMatchObject({
+      path: "/sources",
+      method: "POST",
+      body: { url: source.url, labels: ["news", "home lab"] },
+    });
+    await run(["feed", "add", source.url]);
+    expect(last()?.body).toEqual({ url: source.url });
+  });
+
+  test("list shows the labels", async () => {
+    const { stdout } = await run(["feed", "list"]);
+    expect(stdout).toMatch(/A {2}\[news\] {2}\[技術\]$/m);
+  });
+
+  test("disable and enable change only that", async () => {
+    await run(["feed", "disable", source.id]);
+    expect(last()).toEqual({
+      path: `/sources/${source.id}`,
+      method: "PATCH",
+      body: { disabled: true },
+    });
+    await run(["feed", "enable", source.id]);
+    expect(last()?.body).toEqual({ disabled: false });
+  });
+
+  test("label adds, and takes off with --remove", async () => {
+    const { stderr } = await run(["feed", "label", source.id, "news", "技術"]);
+    expect(last()?.body).toEqual({ labels: { add: ["news", "技術"] } });
+    expect(stderr).toContain("A: news, 技術");
+    await run(["feed", "label", source.id, "news", "--remove"]);
+    expect(last()?.body).toEqual({ labels: { remove: ["news"] } });
+  });
+
+  test("import says how many known feeds gained labels, when any did", async () => {
+    const file = `${import.meta.dir}/cli.test.ts`;
+    importResponse = {
+      imported: 3,
+      skipped: 5,
+      relabelled: 2,
+      rejected: ["nonsense"],
+      sources: [],
+    };
+    const { stderr } = await run(["feed", "import", file]);
+    expect(stderr).toContain("imported 3, skipped 5 already subscribed (2 gained labels)");
+    expect(stderr).toContain("not usable, left out: nonsense");
+    importResponse = { imported: 3, skipped: 5, relabelled: 0, rejected: [], sources: [] };
+    expect((await run(["feed", "import", file])).stderr.trim()).toBe(
+      "imported 3, skipped 5 already subscribed",
+    );
+  });
+
+  test("export writes the file itself to stdout", async () => {
+    const { stdout, stderr } = await run(["feed", "export"]);
+    expect(stdout).toBe("<opml>\n</opml>\n");
+    expect(stderr).toBe("");
+  });
+
+  test("a refusal is reported and is not a success", async () => {
+    const { stderr, code } = await run(["feed", "rm", "nope"]);
+    expect(stderr).toContain("request failed (404)");
+    expect(code).toBe(1);
   });
 });
