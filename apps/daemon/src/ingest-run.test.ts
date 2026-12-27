@@ -870,6 +870,22 @@ describeIfDb("ingest through the collector and the loader", () => {
       }
     });
 
+    test("a subscription removed while its change is answered is a 404, not an empty body", async () => {
+      const id = await subscribe(FEED);
+      const { subscribe: add, update } = subscriptions;
+      const removed = async <T>(change: Promise<T>): Promise<T> => {
+        const result = await change;
+        const [live] = await subscriptions.list();
+        await subscriptions.unsubscribe(live?.id as string);
+        return result;
+      };
+      subscriptions.update = (...args) => removed(update(...args));
+      subscriptions.subscribe = (...args) => removed(add(...args));
+
+      expect((await send("PATCH", `/sources/${id}`, { disabled: true })).status).toBe(404);
+      expect((await post("/sources", { url: FEED })).status).toBe(404);
+    });
+
     test("a change storage does not take is a 503 in JSON, and is not made", async () => {
       const real = storage;
       storage = {
