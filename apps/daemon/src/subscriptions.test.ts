@@ -367,6 +367,35 @@ describeIfDb("subscriptions", () => {
         await subscriptions.update(id, { disabled: true });
         expect(await readSubscriptionEvents(storage)).toHaveLength(before + 1);
       });
+
+      for (const [asked, again] of [
+        [
+          "an update to what it is already",
+          (id: string) => subscriptions.update(id, { disabled: false }),
+        ],
+        ["an import that changes nothing", () => subscriptions.importFeeds([draft(A)])],
+        ["a subscribe to what is subscribed to", () => subscriptions.subscribe(draft(A))],
+        ["leaving what is not there", () => subscriptions.unsubscribe(crypto.randomUUID())],
+        ["an update of what is not there", () => subscriptions.update(crypto.randomUUID(), {})],
+      ] as const) {
+        test(`${asked}, answered after a failed write, still holds when that write arrives`, async () => {
+          const control = delaying();
+          const id = await subscribe(A);
+          control.fail = true;
+          await expect(subscriptions.update(id, { disabled: true })).rejects.toThrow(/timed out/);
+          control.fail = false;
+          await again(id);
+          await control.arrive();
+
+          await subscriptions.rebuild();
+          expect(await subscriptions.list()).toMatchObject([{ id, disabled: false }]);
+
+          // And with nothing in doubt, it records nothing.
+          const before = (await readSubscriptionEvents(storage)).length;
+          await again(id);
+          expect(await readSubscriptionEvents(storage)).toHaveLength(before);
+        });
+      }
     });
 
     test("of two live subscriptions to one URL, leaving the one that shows leaves both", async () => {
