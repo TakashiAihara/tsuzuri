@@ -132,6 +132,37 @@ describe("collectOnce", () => {
     expect(await items()).toHaveLength(1);
   });
 
+  test("many feeds on one host all get their turn, however long the line", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch: () =>
+        new Response(
+          `<?xml version="1.0"?><rss version="2.0"><channel><title>F</title></channel></rss>`,
+        ),
+    });
+    try {
+      await appendSubscriptionEvents(
+        storage,
+        [..."0123456789"].map((name, index) =>
+          recorded(index, subscription(name, { url: `http://127.0.0.1:${server.port}/${name}` })),
+        ) as [SubscriptionEvent, ...SubscriptionEvent[]],
+      );
+      // The line is several times as long as one request may take.
+      const { results } = await collectOnce({
+        storage,
+        config: {
+          ...config,
+          FETCH_ALLOW_PRIVATE_TARGETS: true,
+          FETCH_TIMEOUT_MS: 150,
+          HOST_MIN_INTERVAL_MS: 50,
+        },
+      });
+      expect(results.map((entry) => entry.status)).toEqual(Array(10).fill("fetched"));
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("told to stop, it writes what it has and leaves the rest due", async () => {
     await appendSubscriptionEvents(storage, [recorded(0, A), recorded(1, B)]);
     const stop = new AbortController();

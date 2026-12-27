@@ -75,7 +75,7 @@ All settings are environment variables. Only `DATABASE_URL` is required.
 | `HOST` | `127.0.0.1` | Daemon bind address |
 | `PORT` | `8787` | Daemon port |
 | `USER_AGENT` | `tsuzuri/0.1 (+…)` | Sent on every request so site owners can identify the crawler |
-| `FETCH_TIMEOUT_MS` | `20000` | Per-request timeout |
+| `FETCH_TIMEOUT_MS` | `20000` | Per-request timeout, not counting the wait for `HOST_MIN_INTERVAL_MS` |
 | `HOST_MIN_INTERVAL_MS` | `1000` | Minimum gap between requests to the same host |
 | `FETCH_CONCURRENCY` | `20` | Feeds fetched at once |
 | `DEFAULT_FETCH_INTERVAL_SECONDS` | `3600` | Polling interval for new subscriptions |

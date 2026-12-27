@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { BlockedTargetError, createFetcher } from "./fetcher.ts";
 
@@ -96,6 +97,17 @@ describe("createFetcher", () => {
     const took = Date.now() - startedAt;
     expect(took).toBeGreaterThanOrEqual(290);
     expect(took).toBeLessThan(1500);
+  });
+
+  test("the wait for a turn does not count against the timeout", async () => {
+    const spaced = fetcher({ hostMinIntervalMs: 60, timeoutMs: 100 });
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, () => spaced(`${base}/feed`).then((response) => response.status)),
+    );
+    expect(responses).toEqual(Array(5).fill(200));
+
+    routes["/hang"] = () => sleep(1_000).then(() => new Response("late"));
+    await expect(spaced(`${base}/hang`)).rejects.toThrow("timed out");
   });
 
   test("refuses a target the check rejects, before making the request", async () => {

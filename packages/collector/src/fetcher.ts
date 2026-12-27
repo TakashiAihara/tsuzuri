@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { createDeadline, type Deadline } from "./deadline.ts";
 import { checkFetchTarget } from "./fetch-target.ts";
 
 /**
@@ -13,6 +14,7 @@ import { checkFetchTarget } from "./fetch-target.ts";
 
 export type FetcherOptions = {
   userAgent: string;
+  /** For the requests themselves; waiting for a host's turn is not counted. */
   timeoutMs: number;
   /** Minimum gap between two requests to the same host. */
   hostMinIntervalMs: number;
@@ -34,7 +36,12 @@ export class BlockedTargetError extends Error {
   }
 }
 
-export type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
+export type FetcherInit = RequestInit & {
+  /** The caller's own time limit, held while the request waits for its turn. */
+  deadline?: Deadline;
+};
+
+export type Fetcher = (url: string, init?: FetcherInit) => Promise<Response>;
 
 export function createFetcher(options: FetcherOptions): Fetcher {
   /** Per host: when the last request went out, and the end of the line behind it. */
@@ -72,8 +79,8 @@ export function createFetcher(options: FetcherOptions): Fetcher {
 
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
 
-  return async function fetcher(url, init) {
-    const headers = new Headers(init?.headers);
+  return async function fetcher(url, { deadline: outer, ...init } = {}) {
+    const headers = new Headers(init.headers);
     headers.set("user-agent", options.userAgent);
     // Feeds are usually gzip-friendly XML and often large.
     if (!headers.has("accept")) {
@@ -85,8 +92,9 @@ export function createFetcher(options: FetcherOptions): Fetcher {
 
     // Combine our timeout with any caller signal so a shutdown still aborts.
     // One budget for the whole redirect chain, not per hop.
-    const timeout = AbortSignal.timeout(options.timeoutMs);
-    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    const own = createDeadline(options.timeoutMs);
+    const signal = init.signal ? AbortSignal.any([init.signal, own.signal]) : own.signal;
+    const deadlines = outer ? [own, outer] : [own];
 
     /**
      * Redirects are followed here rather than by fetch, because every hop is a
@@ -100,7 +108,12 @@ export function createFetcher(options: FetcherOptions): Fetcher {
       const allowed = await checkTarget(target);
       if (!allowed.ok) throw new BlockedTargetError(target, allowed.reason ?? "not permitted");
 
-      await waitForTurn(new URL(target).host, signal);
+      for (const deadline of deadlines) deadline.hold();
+      try {
+        await waitForTurn(new URL(target).host, signal);
+      } finally {
+        for (const deadline of deadlines) deadline.resume();
+      }
       const response = await fetch(target, { ...init, headers, signal, redirect: "manual" });
 
       const location = response.headers.get("location");
