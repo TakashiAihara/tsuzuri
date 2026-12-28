@@ -441,6 +441,57 @@ describeIfDb("item states", () => {
       }) as postgres.Sql;
     let armed = false;
 
+    test("one whose commit fails while a flush runs is still shown by the next", async () => {
+      await seed(C, "read_at", minutes(-60));
+      let fail = () => {};
+      const failed = new Promise<void>((resolve) => {
+        fail = resolve;
+      });
+      let recordedNotCommitted = false;
+      const slow = new Proxy(handle.sql, {
+        get: (target, key) =>
+          key !== "begin" || !armed
+            ? Reflect.get(target, key)
+            : (work: (tx: postgres.TransactionSql) => Promise<unknown>) =>
+                target.begin(async (tx) => {
+                  armed = false;
+                  await work(tx);
+                  recordedNotCommitted = true;
+                  await failed;
+                  throw new Error("connection lost");
+                }),
+      }) as postgres.Sql;
+      // The first flush looks into storage before it takes what is waiting, and
+      // gets its answer while the mark is half way.
+      let looking = false;
+      states = start({
+        sql: slow,
+        storage: {
+          ...storage,
+          list: async (prefix) => {
+            looking = true;
+            await until(() => recordedNotCommitted);
+            return storage.list(prefix);
+          },
+        },
+      });
+      const flushing = states.flush();
+      await until(() => looking);
+      armed = true;
+      const marking = states.mark(A, { read: true }).catch((error: unknown) => error);
+      await until(() => recordedNotCommitted);
+      // Time for a flush that does not wait for the mark to take its event.
+      await Bun.sleep(50);
+      fail();
+      expect(await marking).toBeInstanceOf(Error);
+      await flushing;
+      await states.mark(B, { read: true });
+      await states.flush();
+
+      expect((await shown()).map((state) => state.itemId)).toEqual([A, B, C]);
+      expect(await recorded()).toEqual(await shown());
+    });
+
     for (const commits of [true, false]) {
       test(`one that was recorded but whose commit ${commits ? "was not confirmed" : "failed"} is shown by the next`, async () => {
         await seed(C, "read_at", minutes(-60));

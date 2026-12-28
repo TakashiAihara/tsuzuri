@@ -206,7 +206,12 @@ export function createItemStates(deps: ItemStatesDeps) {
       await settle();
       // A flush that wrote its events and then could not take them out.
       await dropWritten();
-      const [first, ...rest] = spool.pending();
+      // In `local`, where no mark is half way. One whose commit fails after its
+      // event was taken here would leave the spool without ever being shown.
+      const [first, ...rest] = await local(async () => {
+        await readySpool();
+        return spool.pending();
+      });
       if (!first) return;
       // A write that failed may still have arrived, and then the same events
       // are written twice. They keep their ids and times, so they add up to
