@@ -28,7 +28,7 @@ import type { ClusteringService } from "./enrich/clustering.ts";
 import type { EmbeddingService } from "./enrich/embeddings.ts";
 import { EnrichmentPreconditionError, type EnrichmentService } from "./enrich/enrichment.ts";
 import { InterestPreconditionError, type InterestService } from "./enrich/interest.ts";
-import type { ItemStates } from "./item-state.ts";
+import { type ItemStates, ItemStatesNotReadyError } from "./item-state.ts";
 import type { LoadRunner } from "./load/runner.ts";
 import { parseOpml, renderOpml } from "./opml.ts";
 import { parseSince } from "./search-params.ts";
@@ -145,7 +145,10 @@ export function createApi(deps: ApiDeps) {
   app.onError((error, c) => {
     console.error(`${c.req.method} ${c.req.path} failed:`, error);
     // The change could not be recorded, which says nothing about the request.
-    const unavailable = error instanceof SubscriptionStorageError || error instanceof SpoolError;
+    const unavailable =
+      error instanceof SubscriptionStorageError ||
+      error instanceof ItemStatesNotReadyError ||
+      error instanceof SpoolError;
     const status = unavailable ? 503 : 500;
     return c.json({ error: error.message }, status);
   });

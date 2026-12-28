@@ -108,6 +108,13 @@ describe("the spool", () => {
     expect(await readFile(path, "utf8")).toBe(before);
   });
 
+  test("so is an event that storage would refuse, before it can hold up the others", async () => {
+    const spool = createSpool(path);
+    await spool.load();
+    await spool.append([{ ...event("a"), itemId: "short" }]);
+    await expect(createSpool(path).load()).rejects.toThrow("line 1");
+  });
+
   test("a directory that cannot be made is found out at load, not at the first event", async () => {
     await writeFile(join(dir, "nested"), "a file is in the way");
     await expect(createSpool(path).load()).rejects.toBeInstanceOf(SpoolError);

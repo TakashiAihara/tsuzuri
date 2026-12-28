@@ -7,7 +7,7 @@ import { createDatabase, DEFAULT_USER_ID, migrate, readItemStates } from "@tsuzu
 import { fileStorage, readItemStateEvents, type Storage } from "@tsuzuri/store";
 import type postgres from "postgres";
 
-import { createItemStates, type ItemStates } from "./item-state.ts";
+import { createItemStates, type ItemStates, ItemStatesNotReadyError } from "./item-state.ts";
 import { SpoolError } from "./spool.ts";
 
 /**
@@ -206,8 +206,8 @@ describeIfDb("item states", () => {
   describe("when storage does not answer", () => {
     let down: boolean;
     let flaky: Storage;
-    beforeEach(() => {
-      down = true;
+    beforeEach(async () => {
+      down = false;
       const refuse = () => Promise.reject(new Error("storage is down"));
       flaky = {
         ...storage,
@@ -215,6 +215,8 @@ describeIfDb("item states", () => {
         put: (key, data) => (down ? refuse() : storage.put(key, data)),
       };
       states = start({ storage: flaky });
+      await states.open();
+      down = true;
     });
 
     test("marking goes on, and what waited is written when it is back", async () => {
@@ -241,6 +243,7 @@ describeIfDb("item states", () => {
 
     test("marks from before there were events are recorded once it is back, not forgotten", async () => {
       await seed(A, "read_at", minutes(-60));
+      states = start({ storage: flaky });
       await states.mark(B, { read: true });
       await expect(states.open()).rejects.toThrow("storage is down");
 
@@ -273,7 +276,7 @@ describeIfDb("item states", () => {
       expect(await recorded()).toEqual(await shown());
     });
 
-    test("a mark made meanwhile does not hide that item_state was empty", async () => {
+    test("nothing is marked on an empty table before it was filled, also not after a restart", async () => {
       down = false;
       await states.open();
       await states.mark(A, { read: true });
@@ -283,9 +286,13 @@ describeIfDb("item states", () => {
       down = true;
       const next = start({ storage: flaky });
       await expect(next.open()).rejects.toThrow("storage is down");
-      await next.mark(B, { starred: true });
+      await expect(next.mark(B, { starred: true })).rejects.toBeInstanceOf(ItemStatesNotReadyError);
+      await expect(start({ storage: flaky }).mark(B, { starred: true })).rejects.toThrow(
+        "storage is down",
+      );
+      expect(await shown()).toEqual([]);
       down = false;
-      await next.open();
+      await next.mark(B, { starred: true });
       expect((await shown()).map((state) => state.itemId)).toEqual([A, B]);
     });
 
@@ -300,7 +307,10 @@ describeIfDb("item states", () => {
     });
 
     test("the timer tries again by itself", async () => {
+      down = false;
       states = start({ storage: flaky, flushIntervalMs: 5 });
+      await states.open();
+      down = true;
       await states.mark(A, { read: true });
       await until(() => logged.filter((line) => line.includes("storage is down")).length >= 2);
       down = false;

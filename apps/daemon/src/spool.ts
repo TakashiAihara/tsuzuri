@@ -13,7 +13,8 @@ const lineSchema = z.object({
   at: z.iso.datetime().transform((value) => new Date(value)),
   kind: z.enum(ITEM_STATE_KINDS),
   userId: z.guid(),
-  itemId: z.string().min(1),
+  // As storage wants it: one it refuses would hold up every flush after it.
+  itemId: z.string().regex(/^[0-9a-f]{64}$/, "must be 64 lowercase hex characters"),
 });
 
 /**

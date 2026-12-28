@@ -52,6 +52,9 @@ export type ItemStateChange = {
   skipped?: boolean | undefined;
 };
 
+/** A mark was refused because storage may hold older ones that are not shown yet. */
+export class ItemStatesNotReadyError extends Error {}
+
 export type ItemStates = ReturnType<typeof createItemStates>;
 
 const FLUSH_INTERVAL_MS = 60_000;
@@ -80,12 +83,6 @@ export function createItemStates(deps: ItemStatesDeps) {
   let loaded = false;
   /** False while an event in the spool may be missing from item_state. */
   let shown = false;
-  /**
-   * Whether item_state was empty before this process wrote to it. Asked once:
-   * after the first mark an empty table and one that lacks everything storage
-   * has look the same.
-   */
-  let startedEmpty = false;
   let opened = false;
   /** How many of the oldest events in the spool are in storage already. */
   let written = 0;
@@ -93,7 +90,6 @@ export function createItemStates(deps: ItemStatesDeps) {
   /** In `local`. Take up what the last process did not get to storage. */
   const readySpool = async (): Promise<void> => {
     if (!loaded) {
-      startedEmpty = await itemStateIsEmpty(sql);
       await spool.load();
       await reportOtherSpools();
       loaded = true;
@@ -101,13 +97,18 @@ export function createItemStates(deps: ItemStatesDeps) {
     if (shown) return;
     schedule();
     // The process may have ended, or the commit failed, between recording an
-    // event and showing it. An empty table is left to settle(), which fills it
-    // from storage as well: with only these in it, the next start would not see
-    // that the rest is missing.
-    if (startedEmpty && !opened) return;
+    // event and showing it.
+    if (await mayLackEverything()) return;
     await sql.begin((tx) => show(tx, [...spool.pending()]));
     shown = true;
   };
+
+  /**
+   * An empty table may be a new one that storage has marks for. Nothing is
+   * written to it before settle() has filled it: with a single row in it,
+   * nobody could tell any more that the rest is missing.
+   */
+  const mayLackEverything = async (): Promise<boolean> => !opened && (await itemStateIsEmpty(sql));
 
   /**
    * Marks left for a storage that is gone would wait for ever: one whose
@@ -160,7 +161,7 @@ export function createItemStates(deps: ItemStatesDeps) {
     await local(readySpool);
     if (opened) return;
     const recorded = await hasItemStateEvents(storage);
-    if (startedEmpty) {
+    if (await itemStateIsEmpty(sql)) {
       if (recorded || spool.pending().length > 0) {
         log(`item_state was empty: restored the marks on ${await project()} items`);
       }
@@ -216,6 +217,10 @@ export function createItemStates(deps: ItemStatesDeps) {
       schedule();
     });
 
+  const open = async (): Promise<void> => {
+    if (!opened) await remote(settle);
+  };
+
   return {
     /**
      * Take up the spool. Throws when it cannot be used, which would otherwise
@@ -224,9 +229,7 @@ export function createItemStates(deps: ItemStatesDeps) {
     start: (): Promise<void> => local(readySpool),
 
     /** Make sure item_state is not missing marks that storage has, or the reverse. */
-    open: async (): Promise<void> => {
-      if (!opened) await remote(settle);
-    },
+    open,
 
     /**
      * Record a change to an item and show it.
@@ -237,8 +240,17 @@ export function createItemStates(deps: ItemStatesDeps) {
      * ones were marked. One that is read already stays as it is and keeps its
      * own time.
      */
-    mark: (itemId: string, change: ItemStateChange, story: string[] = []): Promise<void> =>
-      local(async () => {
+    mark: async (itemId: string, change: ItemStateChange, story: string[] = []): Promise<void> => {
+      // The one case in which a mark waits for storage.
+      if (await mayLackEverything()) {
+        await open().catch((error: unknown) => {
+          throw new ItemStatesNotReadyError(
+            `nothing can be marked before earlier marks were looked for in ${storage.describe()}: ${describe(error)}`,
+            { cause: error },
+          );
+        });
+      }
+      await local(async () => {
         await readySpool();
         try {
           await sql.begin(async (tx) => {
@@ -278,7 +290,8 @@ export function createItemStates(deps: ItemStatesDeps) {
           throw error;
         }
         schedule();
-      }),
+      });
+    },
 
     /** Write what is waiting to storage. */
     flush,
