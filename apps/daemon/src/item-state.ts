@@ -122,7 +122,7 @@ export function createItemStates(deps: ItemStatesDeps) {
       if ((await stat(path)).size === 0) continue;
       log(
         `${path} holds marks that were made with another TSUZURI_STORAGE and are not in it yet; ` +
-          `if it is this one under a new name, stop the daemon and append the file to ${basename(spoolPath)}`,
+          `if it is this one under a new name, stop the daemon, append the file to ${basename(spoolPath)}, delete it, start the daemon and run tsuzuri rebuild`,
       );
     }
   };
@@ -138,15 +138,16 @@ export function createItemStates(deps: ItemStatesDeps) {
   const project = async (): Promise<number> => {
     const events = await readItemStateEvents(storage);
     return local(async () => {
-      const states = foldItemStates([...events, ...spool.pending()]);
-      const recorded = new Set(states.map((state) => state.itemId));
-      const lost = (await readItemStates(sql)).filter(
-        (state) => !recorded.has(state.itemId) && asEvents(state).length > 0,
-      );
+      const all = [...events, ...spool.pending()];
+      const states = foldItemStates(all);
+      const recorded = new Set(all.map(markOf));
+      const lost = (await readItemStates(sql))
+        .flatMap(asEvents)
+        .filter((event) => !recorded.has(markOf(event)));
       await sql.begin((tx) => replaceItemStates(tx, states));
       // Nobody asked for this, so it is not left unsaid.
       if (lost.length > 0) {
-        log(`dropped the marks on ${lost.length} items: in PostgreSQL but not in storage`);
+        log(`dropped ${lost.length} reads, stars and skips: in PostgreSQL but not in storage`);
       }
       return states.length;
     });
@@ -332,6 +333,11 @@ function asEvents(state: ItemState): ItemStateEvent[] {
   return marks.flatMap(([kind, at]) =>
     at ? [{ eventId: crypto.randomUUID(), at, kind, userId, itemId }] : [],
   );
+}
+
+/** The mark an event sets or takes back. */
+function markOf({ userId, itemId, kind }: ItemStateEvent): string {
+  return `${userId} ${itemId} ${kind.replace(/^un/, "")}`;
 }
 
 /** What an event says, whichever id it was given. */

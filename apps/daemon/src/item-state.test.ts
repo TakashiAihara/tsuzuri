@@ -518,11 +518,15 @@ describeIfDb("item states", () => {
       await handle.sql`UPDATE item_state SET read_at = NULL WHERE item_id = ${A}`;
       await handle.sql`DELETE FROM item_state WHERE item_id = ${B}`;
       await seed(C, "read_at", minutes(0));
+      // On an item storage has other marks for.
+      await handle.sql`UPDATE item_state SET skipped_at = now() WHERE item_id = ${A}`;
 
       await states.rebuild();
 
       expect(await shown()).toEqual(before);
-      expect(logged).toEqual(["dropped the marks on 1 items: in PostgreSQL but not in storage"]);
+      expect(logged).toEqual([
+        "dropped 2 reads, stars and skips: in PostgreSQL but not in storage",
+      ]);
     });
 
     test("does not lose a mark made while it reads storage", async () => {

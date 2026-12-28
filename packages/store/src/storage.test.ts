@@ -356,6 +356,10 @@ describe("s3Storage", () => {
     expect(storage.describe()).toBe("s3://my-bucket at https://example.invalid");
     const { AWS_ENDPOINT_URL_S3: _, ...aws } = S3_ENV;
     expect(s3Storage("my-bucket", aws).describe()).toBe("s3://my-bucket");
+    for (const name of ["S3_ENDPOINT", "AWS_ENDPOINT"]) {
+      const other = s3Storage("my-bucket", { ...aws, [name]: "https://other.invalid" });
+      expect(other.describe()).toBe("s3://my-bucket at https://other.invalid");
+    }
     expect(storage.locate("items/dt=2026-11-08/run1.parquet")).toBe(
       "s3://my-bucket/items/dt=2026-11-08/run1.parquet",
     );
