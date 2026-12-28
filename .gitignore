@@ -11,3 +11,6 @@ compose.override.yml
 
 # Default TSUZURI_STORAGE (file://./data)
 /data/
+
+# Default SPOOL_DIR (./spool)
+/spool/

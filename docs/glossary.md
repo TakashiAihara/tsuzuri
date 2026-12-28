@@ -62,7 +62,10 @@ These are the ones to be careful with. Each pair is two genuinely different thin
 - estimated date marks an item whose `published_at` is the fetch time because the source gave no usable date. Ranking must not treat a guess as breaking news. Column `items.published_at_estimated`.
 - source kind is which implementation handles a subscription: `feed`, `external`, `rule` or `plugin`. Adding one must not require changes outside the source layer.
 - source status is whether a subscription is producing items: `active`, `degraded`, `unsupported`, `disabled`. `unsupported` specifically means nothing is broken and a component the subscription needs is not installed, which is why it is not a failure. `disabled` is the one a person decides: not fetched, items kept. It is recorded with the subscription, while the other three are what the collector found and live in its state.
-- event is one recorded action of a person, appended to storage: subscribing, changing a subscription, unsubscribing. Not a log line. What is subscribed to is the fold of these events, and the `sources` table is derived from it.
+- event is one recorded action of a person, appended to storage: subscribing, changing a subscription, unsubscribing, or setting or taking back a mark on an item. Not a log line. What is subscribed to and what is marked is the fold of these events, and the `sources` and `item_state` tables are derived from it.
+- mark is what a person says about an item: read, starred, skipped. Each is on or off, independently of the others, and when it is on it has the time it was set. Columns `read_at`, `starred_at` and `skipped_at` of `item_state`. "Mark" is not used for a tag or a label.
+- item state is all the marks of one person on one item. Table `item_state`.
+- spool is the local file where item-state events wait until they are written to storage. An event is in the spool before the request that made it is answered. Directory `SPOOL_DIR`.
 
 ## Embeddings
 
@@ -89,7 +92,7 @@ Phase P3. Defined here so the terms are fixed before anything implements them.
 
 - enrichment is one derived artefact attached to an item: a summary, a translation, a tag set, a score. It records the model and prompt version that produced it, so a prompt change can be replayed over history. Table `enrichments`.
 - interest profile is the set of interest clusters for a user, rebuilt periodically from interaction history with time decay. Multiple clusters rather than one centroid, because a single average of several unrelated interests lands on a point that is none of them.
-- signal is one recorded interaction that interest scoring reads: a star, a read, or a skip. Its strength is a fixed weight for its kind multiplied by a decay from the timestamp in `item_state`. It is not a table, and the word names the reading of a row rather than a row: `item_state` deliberately keeps current state instead of an event log, because scoring needs when something happened and not how many times.
+- signal is one recorded interaction that interest scoring reads: a star, a read, or a skip. Its strength is a fixed weight for its kind multiplied by a decay from the timestamp in `item_state`. It is not a table, and the word names the reading of a row rather than a row: `item_state` keeps current state, the fold of the events in storage, because scoring needs when something happened and not how many times.
 - representative is the one member of a cluster shown when a list is collapsed. It is a property of the cluster, `clusters.representative_item_id`, not of the item, and it can change as members arrive.
 - collapse is to render a list with one row per cluster instead of one row per item. A display decision made per request: the stored rows are identical either way, which is what makes expanding a collapsed list free.
 - SimHash is a 64-bit fingerprint of an item's search text, where similar text produces hashes differing in few bits. Column `item_simhash.simhash`. It is the second of clustering's two signals and the only one that needs no embedding model, which is what lets clustering partly work on an install with no AI configured.

@@ -83,7 +83,7 @@ describeIfDb("loader", () => {
     dir = await mkdtemp(join(tmpdir(), "tsuzuri-loader-"));
     storage = fileStorage(dir);
     logs = [];
-    await handle.sql`TRUNCATE items, sources, loaded_objects CASCADE`;
+    await handle.sql`TRUNCATE items, item_state, sources, loaded_objects CASCADE`;
     const [source] = await handle.sql<{ id: string }[]>`
       INSERT INTO sources (user_id, kind, url) VALUES (${USER}, 'feed', 'https://e.com/feed.xml')
       RETURNING id

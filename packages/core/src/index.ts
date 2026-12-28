@@ -24,6 +24,7 @@ export {
   probeDimensions,
   toVectorLiteral,
 } from "./embedding.ts";
+export { compareEvents, type EventStamp } from "./event.ts";
 export { contentHash, itemIdentity, sha256 } from "./hash.ts";
 export {
   affinity,
@@ -40,6 +41,13 @@ export {
   type SignalKind,
   signalStrength,
 } from "./interest.ts";
+export {
+  foldItemStates,
+  ITEM_STATE_KINDS,
+  type ItemState,
+  type ItemStateEvent,
+  type ItemStateKind,
+} from "./item-state.ts";
 export {
   dot,
   type KMeansInput,

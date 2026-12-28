@@ -1,7 +1,10 @@
 export {
+  appendItemStateEvents,
   appendSubscriptionEvents,
   EVENT_SCHEMA,
   EVENT_SCHEMA_VERSION,
+  hasItemStateEvents,
+  readItemStateEvents,
   readSubscriptionEvents,
 } from "./events.ts";
 export { ITEM_SCHEMA, ITEM_SCHEMA_VERSION, type ItemRow } from "./items.ts";

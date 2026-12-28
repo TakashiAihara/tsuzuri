@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
  * `_state` documents rely on that.
  */
 export type Storage = {
-  /** Short identifier for logs, e.g. "file:///data" or "s3://bucket". */
+  /** Which storage this is, for logs and for telling two apart: "file:///data", "s3://bucket at https://endpoint". */
   describe(): string;
   put(key: string, data: Uint8Array | string): Promise<void>;
   /** Bytes at `key`, or null when absent. */
@@ -206,7 +206,9 @@ export function s3Storage(bucket: string, env: Env = process.env, client?: S3Lik
   const s3: S3Like = client ?? new Bun.S3Client(s3ClientOptions(bucket, env));
 
   return {
-    describe: () => `s3://${bucket}`,
+    // Two providers can hold a bucket of the same name.
+    describe: () =>
+      env.AWS_ENDPOINT_URL_S3 ? `s3://${bucket} at ${env.AWS_ENDPOINT_URL_S3}` : `s3://${bucket}`,
     put: async (key, data) => {
       assertKey(key);
       await s3.write(key, data);

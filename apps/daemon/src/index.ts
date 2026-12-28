@@ -32,7 +32,7 @@ console.error(`storage: ${process.env.TSUZURI_STORAGE ?? "file://./data"} (cwd $
 // Aborted on shutdown, so in-flight fetches end at once; an aborted fetch
 // leaves its subscription's state untouched and it is fetched next start.
 const shutdown = new AbortController();
-const { subscriptions, collector, loads } = createIngestion({
+const { subscriptions, itemStates, collector, loads } = createIngestion({
   sql,
   storage,
   fetcher,
@@ -59,6 +59,15 @@ try {
   await subscriptions.list();
 } catch (error) {
   console.error("subscriptions could not be read from storage:", error);
+}
+
+// Not tolerated like the storage: without a directory to write to, or with
+// marks in it that cannot be read, reads and stars would be lost one by one.
+await itemStates.start();
+try {
+  await itemStates.open();
+} catch (error) {
+  console.error("item state could not be compared with storage:", error);
 }
 
 // Switching from direct ingest: without this every feed is refetched with no
@@ -188,6 +197,7 @@ const app = createApi({
   clustering,
   enrichment,
   subscriptions,
+  itemStates,
   collector,
   loads,
 });
@@ -214,6 +224,15 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       const stopped = server.stop();
       shutdown.abort();
       await stopped;
+      // First, because what follows can take long and a supervisor may cut it
+      // short. Nothing is lost when this fails: the marks stay in SPOOL_DIR and
+      // go with the first flush after the next start.
+      try {
+        await itemStates.stop();
+      } catch (error) {
+        console.error("reads and stars not written to storage yet:", error);
+        code = 1;
+      }
       await inFlight;
       // A storage failure here loses only what this flush held, and the
       // fetch state was not advanced for it, so the next start fetches it

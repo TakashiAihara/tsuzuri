@@ -97,7 +97,7 @@ describeIfDb("enrichments", () => {
   });
 
   beforeEach(async () => {
-    await handle.sql`TRUNCATE items, enrichments, enrichment_failures, item_tags, tag_vocabulary CASCADE`;
+    await handle.sql`TRUNCATE items, item_state, enrichments, enrichment_failures, item_tags, tag_vocabulary CASCADE`;
   });
 
   describe("the enrichments key", () => {

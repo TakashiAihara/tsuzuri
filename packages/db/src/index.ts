@@ -88,6 +88,12 @@ export {
   writeInterestProfile,
 } from "./interest.ts";
 export {
+  itemStateIsEmpty,
+  readItemStates,
+  replaceItemStates,
+  writeItemStates,
+} from "./item-state.ts";
+export {
   applyItemObject,
   forgetLoadedObjects,
   type LoadRow,
