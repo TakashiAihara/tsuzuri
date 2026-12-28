@@ -1094,12 +1094,19 @@ describeIfDb("createEnrichmentService", () => {
     await seedItem("old-a", { hoursAgo: 24 * 6 });
     await seedItem("old-b", { hoursAgo: 24 * 7 });
     const asked: string[] = [];
+    let inFlight = 0;
+    let mostAtOnce = 0;
     const { chat } = stubChat(async (request) => {
       asked.push(request.user.includes("in-window") ? "pass" : "rerun");
-      await Bun.sleep(20);
+      inFlight += 1;
+      mostAtOnce = Math.max(mostAtOnce, inFlight);
+      // Long enough for the other run to get here too, if nothing holds it back.
+      await Bun.sleep(asked.length === 1 ? 300 : 0);
+      inFlight -= 1;
       return '{"summary": "The model said this."}';
     });
-    const enrichment = service(chat);
+    // One call at a time within a run, so two at once are two runs.
+    const enrichment = service(chat, { ENRICH_CONCURRENCY: "1" });
 
     await Promise.all([
       enrichment.runPass(),
@@ -1107,6 +1114,10 @@ describeIfDb("createEnrichmentService", () => {
         since: new Date(Date.now() - 30 * 24 * 60 * 60_000),
         kind: "summary",
         force: true,
+        // Later than anything written here. The default is the moment the rerun
+        // starts, and what the pass wrote within the same millisecond would then
+        // count as an answer the rerun already has.
+        forceBefore: new Date(Date.now() + 60_000),
       }),
     ]);
 
@@ -1115,6 +1126,7 @@ describeIfDb("createEnrichmentService", () => {
     // in-window articles as well -- that is what --force means -- and about
     // the two the pass never reached, which is the point of --since.
     expect(asked).toEqual(["pass", "pass", "pass", "pass", "rerun", "rerun"]);
+    expect(mostAtOnce).toBe(1);
   });
 
   test("a rerun answers 400 rather than running with no chat model", async () => {
