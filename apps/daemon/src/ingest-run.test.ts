@@ -1108,7 +1108,7 @@ describeIfDb("ingest through the collector and the loader", () => {
         publishedAt: "2026-11-07T09:00:00.000Z",
         publishedAtEstimated: false,
         summary: null,
-        imageUrl: "https://news.example/ferret.jpg",
+        imageUrl: "http://127.0.0.1/ferret.jpg",
         contentHtml: null,
       });
       expect(items).toHaveLength(3);
