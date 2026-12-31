@@ -248,6 +248,23 @@ describe("read and mark with duplicate clustering", () => {
   });
 });
 
+describe("read by label and starred", () => {
+  test("a label is sent as typed, spaces and case included", async () => {
+    itemsResponse = { items: [] };
+    await run(["read", "--label", "Tech news"]);
+    expect(lastItemsQuery?.get("label")).toBe("Tech news");
+    expect(lastItemsQuery?.get("unread")).toBe("true");
+  });
+
+  test("starred items are asked for whether read or not", async () => {
+    itemsResponse = { items: [] };
+    const { stderr } = await run(["read", "--starred"]);
+    expect(lastItemsQuery?.get("starred")).toBe("true");
+    expect(lastItemsQuery?.get("unread")).toBe("false");
+    expect(stderr).toContain("nothing starred");
+  });
+});
+
 describe("enrichment commands", () => {
   const lastRequest = (path: string) => requests.filter((entry) => entry.path === path).at(-1);
 

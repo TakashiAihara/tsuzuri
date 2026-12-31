@@ -4,21 +4,25 @@ import {
   type createCollector,
   toCollectorSubscription,
 } from "@tsuzuri/collector";
-import { normalizeLabel, type OpmlOutline, searchTerms } from "@tsuzuri/core";
+import { leadImage, normalizeLabel, type OpmlOutline, searchTerms } from "@tsuzuri/core";
 import {
   clusterMemberIds,
-  clusters,
   type Database,
   DEFAULT_USER_ID,
   hybridSearch,
-  itemClusters,
-  itemSources,
+  type ItemDetails,
+  itemDetails,
   itemState,
   items,
+  listTimeline,
   sources,
   type TagStatus,
+  unreadCounts,
+  unreadItemIds,
+  visibleUntil,
+  withStoryMembers,
 } from "@tsuzuri/db";
-import { and, asc, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import type postgres from "postgres";
 import { z } from "zod";
@@ -31,6 +35,7 @@ import { InterestPreconditionError, type InterestService } from "./enrich/intere
 import { type ItemStates, ItemStatesNotReadyError } from "./item-state.ts";
 import type { LoadRunner } from "./load/runner.ts";
 import { parseOpml, renderOpml } from "./opml.ts";
+import { refuseCrossSiteWrites } from "./same-site.ts";
 import { parseSince } from "./search-params.ts";
 import { SpoolError } from "./spool.ts";
 import { SubscriptionStorageError, type Subscriptions } from "./subscriptions.ts";
@@ -117,29 +122,93 @@ const patchSourceSchema = z
  */
 const MIN_ID_PREFIX = 8;
 
-const listItemsSchema = z.object({
-  unread: z.stringbool().default(true),
-  limit: z.coerce.number().int().min(1).max(500).default(50),
-  sourceId: z.uuid().optional(),
-  /**
-   * Ordering. Omitted means whatever TIMELINE_DEFAULT_SORT says, which is
-   * `recent` unless someone changed it.
-   */
-  sort: z.enum(["recent", "score"]).optional(),
-  /**
-   * One row per story rather than one per report of it. On by default: a
-   * story syndicated to eight outlets occupying eight rows is the thing
-   * clustering exists to stop. Has no effect while clustering is off, since
-   * then nothing belongs to a cluster.
-   */
-  collapse: z.stringbool().default(true),
-});
+/** One subscription, or the ones under one label. Neither is all of them. */
+const scopeFields = { sourceId: z.uuid().optional(), label: labelSchema.optional() };
+const oneScope = ({ sourceId, label }: { sourceId?: unknown; label?: unknown }) =>
+  sourceId === undefined || label === undefined;
+const ONE_SCOPE = "sourceId and label cannot be combined";
+
+const listItemsSchema = z
+  .object({
+    /** Leave out what is read. On unless `starred` is asked for. */
+    unread: z.stringbool().optional(),
+    starred: z.stringbool().default(false),
+    limit: z.coerce.number().int().min(1).max(500).default(50),
+    ...scopeFields,
+    /**
+     * Ordering. Omitted means whatever TIMELINE_DEFAULT_SORT says, which is
+     * `recent` unless someone changed it.
+     */
+    sort: z.enum(["recent", "score"]).optional(),
+    /** Direction of the date order. Naming one asks for that order. */
+    order: z.enum(["newest", "oldest"]).optional(),
+    /**
+     * Continue behind the item with this id, in date order. A ranked list is one
+     * page: its scores change with the clock, so there is no "behind".
+     */
+    after: z.string().optional(),
+    /**
+     * One row per story rather than one per report of it. On by default: a
+     * story syndicated to eight outlets occupying eight rows is the thing
+     * clustering exists to stop. Has no effect while clustering is off, since
+     * then nothing belongs to a cluster.
+     */
+    collapse: z.stringbool().default(true),
+  })
+  .refine(oneScope, ONE_SCOPE)
+  .refine(({ sort, order, after }) => sort !== "score" || !(order || after), {
+    error: "a ranked list has no order and no after",
+  })
+  .refine(({ sort, starred }) => sort !== "score" || !starred, {
+    error: "starred items are listed by date",
+  });
+
+/** Within what PostgreSQL can hold: the year 0 is a date in ISO 8601 and none there. */
+const instantSchema = z.iso
+  .datetime()
+  .refine((value) => new Date(value).getTime() >= 0, "before 1970");
+
+const itemsStateSchema = z.union([
+  z.strictObject({
+    read: z.boolean(),
+    ids: z.array(z.string().regex(/^[0-9a-f]{64}$/, "not a full item id")),
+    scope: z.enum(["item", "cluster"]).default("cluster"),
+  }),
+  z
+    .strictObject({
+      read: z.literal(true),
+      until: instantSchema,
+      ...scopeFields,
+      olderThan: z.string().optional(),
+      newerThan: z.string().optional(),
+    })
+    .refine(oneScope, ONE_SCOPE),
+]);
+
+/**
+ * PostgreSQL's own text form of an instant, as raw queries on this connection
+ * return it, in the form every other endpoint answers with.
+ */
+function isoInstant(value: string): string {
+  return new Date(value).toISOString();
+}
+
+function listedFields(details: ItemDetails | undefined) {
+  return {
+    readAt: details?.readAt ? isoInstant(details.readAt) : null,
+    starredAt: details?.starredAt ? isoInstant(details.starredAt) : null,
+    sourceIds: details?.sourceIds ?? [],
+    imageUrl: leadImage(details?.imageTags ?? []),
+  };
+}
 
 export function createApi(deps: ApiDeps) {
   // Aliased: `sql` in this file is Drizzle's template tag, imported above.
   const { db, sql: rawSql, config, embeddings, interest, clustering, enrichment } = deps;
   const { subscriptions, itemStates, collector, loads } = deps;
   const app = new Hono();
+
+  app.use(refuseCrossSiteWrites);
 
   // Clients parse every answer as JSON, errors included.
   app.onError((error, c) => {
@@ -322,12 +391,38 @@ export function createApi(deps: ApiDeps) {
   app.get("/items", async (c) => {
     const parsed = listItemsSchema.safeParse(c.req.query());
     if (!parsed.success) return c.json({ error: z.treeifyError(parsed.error) }, 400);
-    const { unread, limit, sourceId } = parsed.data;
+    const { starred, limit, sourceId, label, order } = parsed.data;
+    // A starred list is what a person kept, read or not.
+    const unread = parsed.data.unread ?? !starred;
     // Within one subscription there is nothing to collapse: a story never holds
-    // two items from the same feed, so collapsing could only hide this feed's
-    // own reports behind another outlet's representative.
-    const collapse = parsed.data.collapse && !sourceId;
-    const sort = parsed.data.sort ?? config.TIMELINE_DEFAULT_SORT;
+    // two items from the same feed. And a star is on one report, which the
+    // representative of its story would hide.
+    const collapse = parsed.data.collapse && !sourceId && !starred;
+    let after: string | null = null;
+    if (parsed.data.after !== undefined) {
+      const resolved = await resolveItemId(parsed.data.after);
+      if ("error" in resolved) return c.json({ error: `after: ${resolved.error}` }, 400);
+      after = resolved.id;
+    }
+
+    const sort =
+      parsed.data.sort ?? (order || after || starred ? "recent" : config.TIMELINE_DEFAULT_SORT);
+
+    const sourceIds = await scopeOf({ sourceId, label });
+    // Before the list is read, so that nothing it lacks counts as shown.
+    const asOf = await visibleUntil(rawSql);
+
+    const listRecent = () =>
+      listTimeline(rawSql, {
+        userId: DEFAULT_USER_ID,
+        limit,
+        sourceIds,
+        unreadOnly: unread,
+        starredOnly: starred,
+        collapse,
+        order: order ?? "newest",
+        after,
+      });
 
     /**
      * Ranked ordering, when it was asked for and can actually run.
@@ -339,33 +434,22 @@ export function createApi(deps: ApiDeps) {
      * -- exactly as /search reports why its vector arm did not run.
      */
     if (sort === "score") {
-      const page = await interest.rank({
-        limit,
-        unreadOnly: unread,
-        sourceId: sourceId ?? null,
-        collapse,
-      });
-      if (page.scoring.active) {
-        return c.json({ items: await withModelSummaries(page.items), scoring: page.scoring });
-      }
-      const fallback = await listRecent({ unread, limit, sourceId, collapse });
-      return c.json({
-        items: await withModelSummaries(
-          fallback.map((item) => ({
+      const page = await interest.rank({ limit, unreadOnly: unread, sourceIds, collapse });
+      const rows = page.scoring.active
+        ? page.items
+        : (await listRecent()).map((item) => ({
             ...item,
             interest: 0,
             affinitySimilarity: 0,
             exploration: false,
-          })),
-        ),
-        scoring: page.scoring,
-      });
+          }));
+      return c.json({ items: await asListed(rows), scoring: page.scoring, asOf });
     }
 
-    return c.json({
-      items: await withModelSummaries(await listRecent({ unread, limit, sourceId, collapse })),
-    });
+    return c.json({ items: await asListed(await listRecent()), asOf });
   });
+
+  app.get("/unread", async (c) => c.json(await unreadCounts(rawSql, DEFAULT_USER_ID)));
 
   /**
    * Carry the model's summary where there is one, and say which it is.
@@ -392,58 +476,39 @@ export function createApi(deps: ApiDeps) {
     });
   }
 
-  /** The reverse-chronological listing, shared by the plain and degraded paths. */
-  async function listRecent(options: {
-    unread: boolean;
-    limit: number;
+  /** What every listed item says about itself, whichever query chose it. */
+  async function asListed<T extends { id: string; summary: string | null; publishedAt: string }>(
+    rows: T[],
+  ) {
+    const [details, summarised] = await Promise.all([
+      itemDetails(rawSql, { userId: DEFAULT_USER_ID, ids: rows.map((row) => row.id) }),
+      withModelSummaries(rows),
+    ]);
+    return summarised.map((row) => ({
+      ...row,
+      publishedAt: isoInstant(row.publishedAt),
+      ...listedFields(details.get(row.id)),
+    }));
+  }
+
+  /**
+   * The subscriptions a request is restricted to, null when it is not.
+   *
+   * Every query takes subscriptions and none knows about labels, so what a
+   * label means is said once. A label nobody uses is an empty list, not an
+   * error: it stops existing with the last subscription that carries it.
+   */
+  async function scopeOf(scope: {
     sourceId?: string | undefined;
-    collapse: boolean;
-  }) {
-    const { unread, limit, sourceId, collapse } = options;
-
-    const conditions = [];
-    if (unread) conditions.push(isNull(itemState.readAt));
-    if (sourceId) conditions.push(eq(itemSources.sourceId, sourceId));
-    // A story row is an item no cluster has claimed, or its cluster's stored
-    // representative. Why a fixed representative rather than DISTINCT ON is
-    // written beside STORY_ROW in packages/db/src/interest.ts.
-    if (collapse) {
-      conditions.push(
-        or(isNull(itemClusters.clusterId), eq(clusters.representativeItemId, items.id)),
-      );
-    }
-
+    label?: string | undefined;
+  }): Promise<string[] | null> {
+    if (scope.sourceId) return [scope.sourceId];
+    if (scope.label === undefined) return null;
     const rows = await db
-      .selectDistinctOn([items.publishedAt, items.id], {
-        id: items.id,
-        url: items.url,
-        title: items.title,
-        author: items.author,
-        publishedAt: items.publishedAt,
-        publishedAtEstimated: items.publishedAtEstimated,
-        summary: items.summary,
-        readAt: itemState.readAt,
-        starredAt: itemState.starredAt,
-        // Same count as LISTED_CLUSTER_SIZE in @tsuzuri/db's interest.ts.
-        clusterSize: sql<number>`(CASE WHEN ${itemClusters.clusterId} IS NULL THEN 1 ELSE (
-          SELECT count(*) FROM item_clusters m
-          WHERE m.cluster_id = ${itemClusters.clusterId}
-            AND EXISTS (SELECT 1 FROM item_sources s WHERE s.item_id = m.item_id)
-        ) END)::int`,
-      })
-      .from(items)
-      .innerJoin(itemSources, eq(itemSources.itemId, items.id))
-      .leftJoin(
-        itemState,
-        and(eq(itemState.itemId, items.id), eq(itemState.userId, DEFAULT_USER_ID)),
-      )
-      .leftJoin(itemClusters, eq(itemClusters.itemId, items.id))
-      .leftJoin(clusters, eq(clusters.id, itemClusters.clusterId))
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
-      .orderBy(desc(items.publishedAt), items.id)
-      .limit(limit);
-
-    return rows;
+      .select({ id: sources.id })
+      .from(sources)
+      .where(sql`${normalizeLabel(scope.label)} = ANY(${sources.labels})`);
+    return rows.map((row) => row.id);
   }
 
   /**
@@ -495,10 +560,59 @@ export function createApi(deps: ApiDeps) {
 
     const [row] = await db.select().from(items).where(eq(items.id, resolved.id));
     if (!row) return c.json({ error: "not found" }, 404);
+    const details = await itemDetails(rawSql, { userId: DEFAULT_USER_ID, ids: [resolved.id] });
     // What a model said about it, beside the article. Writing a translation and
     // a set of tags nobody can read is not enrichment, it is cost.
-    return c.json({ item: row, enrichment: await enrichment.currentFor(resolved.id) });
+    return c.json({
+      item: row,
+      enrichment: await enrichment.currentFor(resolved.id),
+      ...listedFields(details.get(resolved.id)),
+    });
   });
+
+  /**
+   * Mark many items at once: these, or the unread ones of a list.
+   *
+   * Answers with the items it changed. Sent back as `ids` with the opposite
+   * `read` and `scope: "item"`, they undo it, which matters for a change that
+   * one key press makes to a thousand articles.
+   */
+  app.post("/items/state", async (c) => {
+    const body = itemsStateSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!body.success) return c.json({ error: z.treeifyError(body.error) }, 400);
+
+    if ("ids" in body.data) {
+      const { ids, read, scope } = body.data;
+      const known =
+        scope === "cluster" ? await withStoryMembers(rawSql, ids) : await existingItems(ids);
+      return c.json({ changed: await itemStates.markRead(known, read) });
+    }
+
+    const { until, sourceId, label } = body.data;
+    const bounds = { olderThan: null as string | null, newerThan: null as string | null };
+    for (const side of ["olderThan", "newerThan"] as const) {
+      const id = body.data[side];
+      if (id === undefined) continue;
+      const resolved = await resolveItemId(id);
+      if ("error" in resolved) return c.json({ error: `${side}: ${resolved.error}` }, 400);
+      bounds[side] = resolved.id;
+    }
+    const unread = await unreadItemIds(rawSql, {
+      userId: DEFAULT_USER_ID,
+      sourceIds: await scopeOf({ sourceId, label }),
+      storedUntil: until,
+      // As GET /items shows it.
+      collapse: sourceId === undefined,
+      ...bounds,
+    });
+    return c.json({ changed: await itemStates.markRead(unread, true) });
+  });
+
+  /** Of these ids, the ones there is an item for. */
+  async function existingItems(ids: string[]): Promise<string[]> {
+    const rows = await db.select({ id: items.id }).from(items).where(inArray(items.id, ids));
+    return rows.map((row) => row.id);
+  }
 
   /** Mark read / unread / starred / skipped. All of these feed interest scoring. */
   app.post("/items/:id/state", async (c) => {
@@ -542,13 +656,15 @@ export function createApi(deps: ApiDeps) {
     return c.json({ state });
   });
 
-  const searchSchema = z.object({
-    q: z.string().trim().min(1),
-    limit: z.coerce.number().int().min(1).max(100).default(20),
-    since: z.string().optional(),
-    sourceId: z.uuid().optional(),
-    unreadOnly: z.stringbool().default(false),
-  });
+  const searchSchema = z
+    .object({
+      q: z.string().trim().min(1),
+      limit: z.coerce.number().int().min(1).max(100).default(20),
+      since: z.string().optional(),
+      ...scopeFields,
+      unreadOnly: z.stringbool().default(false),
+    })
+    .refine(oneScope, ONE_SCOPE);
 
   /**
    * Hybrid search.
@@ -577,7 +693,7 @@ export function createApi(deps: ApiDeps) {
       queryVector: embedded.status === "ok" ? embedded.vector : null,
       limit: parsed.data.limit,
       since,
-      sourceId: parsed.data.sourceId ?? null,
+      sourceIds: await scopeOf(parsed.data),
       unreadOnly: parsed.data.unreadOnly,
       userId: DEFAULT_USER_ID,
       maxDistance: config.SEARCH_MAX_DISTANCE,
@@ -586,7 +702,7 @@ export function createApi(deps: ApiDeps) {
     return c.json({
       mode: result.mode,
       ...(embedded.status === "unavailable" ? { reason: embedded.reason } : {}),
-      results: await withModelSummaries(result.hits),
+      results: await asListed(result.hits),
     });
   });
 

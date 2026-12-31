@@ -321,11 +321,37 @@ export const LISTED_CLUSTER_SIZE = `(CASE WHEN ic.cluster_id IS NULL THEN 1 ELSE
  */
 export const STORY_ROW = `(ic.cluster_id IS NULL OR cl.representative_item_id = i.id)`;
 
+/**
+ * STORY_ROW for a list restricted to some subscriptions.
+ *
+ * The stored representative may come from a subscription outside the list, and
+ * the story would then be missing from it although one of its reports belongs
+ * there. So within the restriction the representative stands for the story
+ * when it is in, and otherwise the oldest report that is. Chosen without
+ * looking at what is read, for the reason given at STORY_ROW.
+ */
+export function storyRowWithin(sql: postgres.Sql, sourceIds: readonly string[] | null) {
+  if (sourceIds === null) return sql.unsafe(STORY_ROW);
+  return sql`(ic.cluster_id IS NULL OR cl.size <= 1 OR i.id = (
+    SELECT m.item_id
+    FROM item_clusters m
+    JOIN items mi ON mi.id = m.item_id
+    WHERE m.cluster_id = ic.cluster_id
+      AND EXISTS (
+        SELECT 1 FROM item_sources ms
+        WHERE ms.item_id = m.item_id AND ms.source_id = ANY(${[...sourceIds]}::uuid[])
+      )
+    ORDER BY (m.item_id = cl.representative_item_id) DESC, mi.published_at, mi.id
+    LIMIT 1
+  ))`;
+}
+
 export type ScoreOptions = {
   userId: string;
   limit: number;
   unreadOnly: boolean;
-  sourceId: string | null;
+  /** Only items these subscriptions carry; null is all of them. */
+  sourceIds: readonly string[] | null;
   /** Half-life applied to an item's age, in hours. */
   recencyHalfLifeHours: number;
   /** Multiplier for an item whose published_at is really the fetch time. */
@@ -428,16 +454,16 @@ export async function scoreItems(
     LEFT JOIN item_clusters ic ON ic.item_id = i.id
     LEFT JOIN clusters cl ON cl.id = ic.cluster_id
     WHERE (${!options.unreadOnly} OR st.read_at IS NULL)
-      AND (${!options.collapse} OR ${sql.unsafe(STORY_ROW)})
+      AND (${!options.collapse} OR ${storyRowWithin(sql, options.sourceIds)})
       AND (
         ${options.ids === null || options.ids === undefined}::boolean
         OR i.id = ANY(${[...(options.ids ?? [])]}::text[])
       )
       AND (
-        ${options.sourceId}::uuid IS NULL
+        ${options.sourceIds === null}
         OR EXISTS (
           SELECT 1 FROM item_sources s
-          WHERE s.item_id = i.id AND s.source_id = ${options.sourceId}::uuid
+          WHERE s.item_id = i.id AND s.source_id = ANY(${[...(options.sourceIds ?? [])]}::uuid[])
         )
       )
     ORDER BY interest DESC, i.published_at DESC, i.id
@@ -449,7 +475,8 @@ export type ExplorationOptions = {
   userId: string;
   limit: number;
   unreadOnly: boolean;
-  sourceId: string | null;
+  /** Only items these subscriptions carry; null is all of them. */
+  sourceIds: readonly string[] | null;
   windowDays: number;
   /** Ids already chosen by scoring, which must not be offered again. */
   exclude: readonly string[];
@@ -507,12 +534,12 @@ export async function explorationCandidates(
       LEFT JOIN clusters cl ON cl.id = ic.cluster_id
       WHERE i.published_at > ${instant(now)}::timestamptz
                              - make_interval(days => ${options.windowDays}::int)
-        AND (${!options.collapse} OR ${sql.unsafe(STORY_ROW)})
+        AND (${!options.collapse} OR ${storyRowWithin(sql, options.sourceIds)})
         AND NOT (i.id = ANY(${[...options.exclude]}::text[]))
         AND (${!options.unreadOnly} OR st.read_at IS NULL)
         AND (
-          ${options.sourceId}::uuid IS NULL
-          OR src.source_id = ${options.sourceId}::uuid
+          ${options.sourceIds === null}
+          OR src.source_id = ANY(${[...(options.sourceIds ?? [])]}::uuid[])
         )
       -- src.source_id breaks a tie between two subscriptions with equal
       -- reads; without it the surviving row is planner-dependent and the

@@ -45,7 +45,7 @@ describeIfDb("interest profile and scoring", () => {
     userId: DEFAULT_USER_ID,
     limit: 20,
     unreadOnly: false,
-    sourceId: null,
+    sourceIds: null,
     recencyHalfLifeHours: 72,
     estimatedFactor: 0.7,
     windowDays: 30,
@@ -323,7 +323,7 @@ describeIfDb("interest profile and scoring", () => {
 
       const scoped = await scoreItems(
         handle.sql,
-        { ...scoreDefaults, sourceId: sourceUnread },
+        { ...scoreDefaults, sourceIds: [sourceUnread] },
         NOW,
       );
       expect(scoped.map((row) => row.id)).toEqual(["y-unrelated"]);
@@ -401,7 +401,7 @@ describeIfDb("interest profile and scoring", () => {
           userId: DEFAULT_USER_ID,
           limit: 1,
           unreadOnly: false,
-          sourceId: null,
+          sourceIds: null,
           windowDays: 30,
           exclude: [],
           collapse: false,
@@ -419,7 +419,7 @@ describeIfDb("interest profile and scoring", () => {
           userId: DEFAULT_USER_ID,
           limit: 10,
           unreadOnly: false,
-          sourceId: null,
+          sourceIds: null,
           windowDays: 30,
           exclude: ["y-unrelated", "x-fresh"],
           collapse: false,
@@ -436,7 +436,7 @@ describeIfDb("interest profile and scoring", () => {
         userId: DEFAULT_USER_ID,
         limit: 3,
         unreadOnly: false,
-        sourceId: null,
+        sourceIds: null,
         windowDays: 30,
         exclude: [] as string[],
         collapse: false,
@@ -454,7 +454,7 @@ describeIfDb("interest profile and scoring", () => {
           userId: DEFAULT_USER_ID,
           limit: 0,
           unreadOnly: false,
-          sourceId: null,
+          sourceIds: null,
           windowDays: 30,
           exclude: [],
           collapse: false,
@@ -564,7 +564,7 @@ describeIfDb("interest profile and scoring", () => {
           userId: DEFAULT_USER_ID,
           limit: 20,
           unreadOnly: false,
-          sourceId: null,
+          sourceIds: null,
           windowDays: 30,
           exclude: [] as string[],
         };
