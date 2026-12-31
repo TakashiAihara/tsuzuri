@@ -62,12 +62,19 @@ describe("keys", () => {
     expect(command(press("m", "KeyM", { ctrlKey: true }))).toEqual({ do: "markAboveRead" });
   });
 
-  test("two keys in a row make one command, and a wrong second key is a key of its own", () => {
+  test("two keys in a row make one command, and a wrong second key does nothing", () => {
     expect(resolveKey(press("g", "KeyG"), null)).toEqual({ kind: "prefix", prefix: "g" });
     expect(command(press("a", "KeyA"), "g")).toEqual({ do: "goAll" });
     expect(command(press("f", "KeyF"), "g")).toEqual({ do: "goStarred" });
-    expect(command(press("j", "KeyJ"), "g")).toEqual({ do: "next" });
+    expect(command(press("A", "KeyA", { shiftKey: true }), "g")).toBe("none");
+    expect(command(press("g", "KeyG"), "g")).toBe("prefix");
     expect(command(press("f", "KeyF"))).toEqual({ do: "toggleStar" });
+  });
+
+  test("the number pad without Num Lock moves, as in any page", () => {
+    expect(command(press("End", "Numpad1"))).toBe("none");
+    expect(command(press("ArrowDown", "Numpad2"))).toBe("none");
+    expect(command(press("1", "Numpad1"))).toEqual({ do: "mode", mode: "list" });
   });
 
   test("a modifier by itself is nothing", () => {

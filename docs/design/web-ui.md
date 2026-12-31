@@ -23,8 +23,10 @@ Scope and show are in the address, with the open article, so a list can be bookm
 - A list keeps what it showed until it is asked for again (`R`, or going to it from the sidebar). Articles that are read turn grey and stay. Fetching again behind the reader's back would take them out of an unread list while the next one is being looked for. When something newer has arrived, a button says so.
 - Pages of 50 load ahead of the reader. They continue behind an item and not at an offset (`after`), so reading in between skips nothing.
 - Opening an article marks it read. Scrolling past one does not.
-- Marking a list read (`Shift+A`) covers all of it, loaded or not, up to the moment the list was fetched, and can be undone (`Z`). There is no question before it, because there is a way back after it.
-- When a list has nothing left, it offers the next label or feed that has, and `J` goes there.
+- What is marked is shown at once and sent behind it. It is kept beside what the daemon answered and laid over it (`src/data/marks.ts`), so an answer that was already on its way does not undo it, and a mark that could not be saved falls back to what the daemon has.
+- Marking a list read (`Shift+A`) covers all of it, loaded or not, up to the moment the list was fetched. In a starred list it covers what is loaded, because the daemon marks by label, feed and time and not by star. There is no question before it, because `Z` takes it back, except for what was opened since.
+- When an unread list has nothing left, it offers the next label or feed that has, and `J` goes there. Read to its end one by one, it says so first, and the next `J` goes. A key that is held down stops at the end.
+- A page that cannot be loaded leaves the list as it is and offers to try again below it.
 
 ## Display (target feature 4)
 
@@ -45,6 +47,7 @@ The keys are Inoreader's, from the table in `docs/target-features.md`. `apps/web
 - `F` and `L` both star. tsuzuri has one mark for keeping an article, not a "read later" and a "like".
 - `Space` scrolls down the open article, and from its end goes to the next. `docs/target-features.md` could not confirm what Inoreader does. This is what Google Reader did, and it lets one key read a whole list.
 - The arrow keys scroll, as in any page.
+- After `G`, a key that makes no pair with it does nothing. `G` and then `Shift+A` is a slip away from `G A`, and would mark everything read.
 - `V` and `B` both open the original in a new tab. A page cannot open one in the background.
 - `Z` undoes marking many read. Inoreader has no key for that in the table.
 - `W` (load the full text), `Q` (translate), `T`, `E`, `A` and `Shift+D` / `Shift+R` are free. What they would do is not built.
@@ -55,7 +58,7 @@ Letters are read with Shift and not by case, so Caps Lock changes nothing. Digit
 
 A feed's markup is shown on the origin that the API is on, and the API has no password. A script in an article could read and change everything. Three things stand in its way, each enough by itself for the usual case:
 
-- DOMPurify cleans the body before it is shown (`src/article/sanitize.ts`). Styles, classes and ids go too, or a feed could cover the page or make itself unreadable in the dark. An embedded frame becomes a link to what it showed.
+- DOMPurify cleans the body before it is shown (`src/article/sanitize.ts`). Of the attributes, only those that say something about the text stay. A style could cover the page or make it unreadable in the dark, and a role could pass for one of the page's own menus. An embedded frame becomes a link to what it showed.
 - The page's Content-Security-Policy allows no script but the UI's own files, no request but to the daemon, no form and no frame (`apps/daemon/src/ui.ts`).
 - The daemon refuses changes that a browser makes for a page of another site (`apps/daemon/src/same-site.ts`).
 

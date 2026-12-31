@@ -2,11 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { type CSSProperties, type ReactNode, useEffect } from "react";
 
-import { scopeLink } from "../address.ts";
+import { type ReaderSearch, useGo } from "../address.ts";
 import { run, useCommands, useKeyboard } from "../commands.ts";
 import { undo } from "../data/marks.ts";
 import { overlay } from "../data/overlay.ts";
-import { queryClient, sourcesQuery } from "../data/queries.ts";
+import { sourcesQuery } from "../data/queries.ts";
 import { changeText, TEXT_STEPS, textStep } from "../data/settings.ts";
 import { useStore } from "../data/store.ts";
 import { dismissToast, toast } from "../data/toast.ts";
@@ -22,32 +22,35 @@ import { Sidebar } from "./Sidebar.tsx";
 /** What stays while the page changes: the subscriptions, the dialogs and the keys. */
 export function Shell({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
+  const go = useGo();
   const over = useStore(overlay);
   const text = TEXT_STEPS[useStore(textStep)] ?? 1;
   const isWide = useMediaQuery("(min-width: 1024px)");
-  const path = useRouterState({ select: (state) => state.location.pathname });
+  const page = useRouterState({
+    select: ({ location }) => `${location.pathname} ${(location.search as ReaderSearch).show}`,
+  });
   const { error } = useQuery(sourcesQuery);
 
   useKeyboard();
-  useCommands({
-    goAll: () => {
-      queryClient.removeQueries({ queryKey: ["list", "all"] });
-      navigate(scopeLink(ALL));
+  useCommands(
+    {
+      goAll: () => go(ALL),
+      goStarred: () => go(ALL, "starred"),
+      jump: ({ to }) => overlay.set({ kind: "jump", to }),
+      help: () => overlay.set({ kind: "help" }),
+      search: () => navigate({ to: "/search" }),
+      undo,
+      textLarger: () => changeText(1),
+      textSmaller: () => changeText(-1),
+      textReset: () => changeText("reset"),
     },
-    goStarred: () => navigate(scopeLink(ALL, "starred")),
-    jump: ({ to }) => overlay.set({ kind: "jump", to }),
-    help: () => overlay.set({ kind: "help" }),
-    search: () => navigate({ to: "/search" }),
-    undo,
-    textLarger: () => changeText(1),
-    textSmaller: () => changeText(-1),
-    textReset: () => changeText("reset"),
-  });
+    "fallback",
+  );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the menu that led to a page does not stay over it
   useEffect(() => {
     overlay.set(null);
-  }, [path]);
+  }, [page]);
 
   const closeOverlay = (open: boolean) => !open && overlay.set(null);
   return (

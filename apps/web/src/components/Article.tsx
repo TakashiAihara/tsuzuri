@@ -24,7 +24,7 @@ export function Article(props: {
   const { item, feeds } = props;
   const others = (item.clusterSize ?? 1) - 1;
   return (
-    <article data-article className="px-4 py-5 md:px-8">
+    <article data-article tabIndex={-1} className="px-4 py-5 outline-none md:px-8">
       <div className="mx-auto max-w-[44rem]">
         <h2 className="font-bold text-xl leading-normal md:text-2xl">
           <a href={item.url} target="_blank" rel="noopener noreferrer" className="hover:underline">
@@ -82,7 +82,13 @@ function Body({ item }: { item: ReaderItem }) {
   const html = useMemo(() => (contentHtml ? sanitize().article(contentHtml) : ""), [contentHtml]);
 
   if (error) return <LoadError error={error} retry={refetch} />;
-  if (!data) return <p className="mt-6 text-muted-foreground text-sm">{t.loading}</p>;
+  if (!data) {
+    return (
+      <p data-loading className="mt-6 text-muted-foreground text-sm">
+        {t.loading}
+      </p>
+    );
+  }
   const { enrichment } = data;
   const summary = data.item.summary;
   return (

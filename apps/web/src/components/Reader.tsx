@@ -1,13 +1,12 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
 import type { ItemsStatePatch } from "@tsuzuri/api";
 import { ArrowUp, CheckCheck, RefreshCw } from "lucide-react";
 import { useCallback, useMemo } from "react";
 
-import { scopeLink, useChangeSearch, useReaderSearch } from "../address.ts";
+import { useChangeSearch, useGo, useReaderSearch } from "../address.ts";
 import { cn } from "../cn.ts";
 import { run, useCommands } from "../commands.ts";
-import { markMany } from "../data/marks.ts";
+import { markMany, marks, withMarks } from "../data/marks.ts";
 import {
   itemQuery,
   type List,
@@ -25,7 +24,6 @@ import { type Scope, SHOWS, scopeKey, scopeParams } from "../reading/scope.ts";
 import { nextUnread } from "../reading/tree.ts";
 import { changeView, viewOf } from "../reading/view.ts";
 import { Button } from "../ui/button.tsx";
-import { Article } from "./Article.tsx";
 import { ReadingList } from "./ReadingList.tsx";
 import { LoadError } from "./states.tsx";
 import { useFeeds, useScopeName, useTree } from "./subscriptions.ts";
@@ -43,7 +41,7 @@ const NONE: readonly ReaderItem[] = [];
 function ScopeReader({ scope }: { scope: Scope }) {
   const { show = "unread", item: openId } = useReaderSearch();
   const changeSearch = useChangeSearch();
-  const navigate = useNavigate();
+  const go = useGo();
   const view = viewOf(useStore(views), scope);
   const list: List = { scope, show, sort: view.sort };
   const feeds = useFeeds();
@@ -53,11 +51,16 @@ function ScopeReader({ scope }: { scope: Scope }) {
   const { data, error, isPending, hasNextPage, fetchNextPage, refetch } = useInfiniteQuery(
     listQuery(list),
   );
-  const items = useMemo(() => data?.pages.flatMap((page) => page.items) ?? NONE, [data]);
-  const loadMore = useCallback(
-    async () => (await fetchNextPage()).data?.pages.flatMap((page) => page.items) ?? NONE,
-    [fetchNextPage],
+  const marked = useStore(marks);
+  const items = useMemo(
+    () => data?.pages.flatMap((page) => withMarks(page.items, page.asked, marked)) ?? NONE,
+    [data, marked],
   );
+  const loadMore = useCallback(async () => {
+    // Whoever asks while a page is on its way waits for that one.
+    const { data, isError } = await fetchNextPage({ cancelRefetch: false });
+    return isError ? null : (data?.pages.flatMap((page) => page.items) ?? NONE);
+  }, [fetchNextPage]);
   const first = data?.pages[0];
 
   const { data: newest } = useQuery(newestQuery(list));
@@ -65,7 +68,7 @@ function ScopeReader({ scope }: { scope: Scope }) {
     first !== undefined && newest != null && newest.publishedAt > (items[0]?.publishedAt ?? "");
 
   const refresh = () => {
-    if (openId) changeSearch({ item: undefined }, { replace: true });
+    run({ do: "close" });
     window.scrollTo({ top: 0 });
     queryClient.resetQueries({ queryKey: listQuery(list).queryKey });
     queryClient.invalidateQueries({ queryKey: newestQuery(list).queryKey });
@@ -83,9 +86,12 @@ function ScopeReader({ scope }: { scope: Scope }) {
 
   const markBeyond = (item: ReaderItem, side: "above" | "below") => {
     if (!first) return;
-    const index = items.indexOf(item);
     if (!isDated) {
-      markMany(unreadIds(side === "above" ? items.slice(0, index) : items.slice(index + 1)));
+      // -1 for one that is open and not in the list, which stands above it.
+      const index = items.indexOf(item);
+      markMany(
+        unreadIds(side === "above" ? items.slice(0, Math.max(0, index)) : items.slice(index + 1)),
+      );
       return;
     }
     const older = (side === "below") === (view.sort === "newest");
@@ -110,11 +116,10 @@ function ScopeReader({ scope }: { scope: Scope }) {
   };
 
   const onward = tree && nextUnread(tree, scope);
-  const goOn = () => {
-    if (!onward) return;
-    queryClient.removeQueries({ queryKey: ["list", scopeKey(onward.scope)] });
-    navigate(scopeLink(onward.scope));
-  };
+  const goOn =
+    show === "unread" && onward
+      ? { name: onward.name, go: () => void go(onward.scope) }
+      : undefined;
 
   useCommands({
     refresh,
@@ -128,6 +133,12 @@ function ScopeReader({ scope }: { scope: Scope }) {
   // no longer in a list of what is unread.
   const isElsewhere =
     openId !== undefined && first !== undefined && !items.some((item) => item.id === openId);
+  const { data: alone } = useQuery({ ...itemQuery(openId ?? ""), enabled: isElsewhere });
+  const elsewhere = useMemo(() => {
+    if (!isElsewhere || !alone) return undefined;
+    const { item, readAt, starredAt, sourceIds, imageUrl, asked } = alone;
+    return withMarks([{ ...item, readAt, starredAt, sourceIds, imageUrl }], asked, marked)[0];
+  }, [isElsewhere, alone, marked]);
   const scoring = first?.scoring;
 
   return (
@@ -186,13 +197,7 @@ function ScopeReader({ scope }: { scope: Scope }) {
           {t.notRanked(scoring.reason)}
         </p>
       )}
-      {isElsewhere && (
-        <OpenElsewhere
-          id={openId}
-          onClose={() => changeSearch({ item: undefined }, { replace: true })}
-        />
-      )}
-      {error ? (
+      {error && !data ? (
         <LoadError error={error} retry={refetch} />
       ) : isPending ? (
         <p className="p-10 text-center text-muted-foreground text-sm">{t.loading}</p>
@@ -201,11 +206,13 @@ function ScopeReader({ scope }: { scope: Scope }) {
           // The same scope shown another way starts from the top.
           key={`${show} ${view.sort}`}
           items={items}
+          elsewhere={elsewhere}
           feeds={feeds}
           mode={view.mode}
           headings={view.group === "date" && view.sort !== "score"}
           hasMore={hasNextPage}
           loadMore={loadMore}
+          loadError={error}
           markBeyond={markBeyond}
           goOn={goOn}
           empty={
@@ -217,7 +224,7 @@ function ScopeReader({ scope }: { scope: Scope }) {
                     ? t.nothingStarred
                     : t.nothingAtAll
               }
-              onward={show === "unread" && onward ? { name: onward.name, go: goOn } : null}
+              onward={goOn}
               hasFeeds={feeds.size > 0}
             />
           }
@@ -242,25 +249,9 @@ function unreadOf(tree: NonNullable<ReturnType<typeof useTree>>, scope: Scope): 
   }
 }
 
-function OpenElsewhere({ id, onClose }: { id: string; onClose: () => void }) {
-  const { data } = useQuery(itemQuery(id));
-  const feeds = useFeeds();
-  if (!data) return null;
-  const { item, readAt, starredAt, sourceIds, imageUrl } = data;
-  return (
-    <div data-open="" className="border-border border-b-4">
-      <Article
-        item={{ ...item, readAt, starredAt, sourceIds, imageUrl }}
-        feeds={feeds}
-        onClose={onClose}
-      />
-    </div>
-  );
-}
-
 function Empty(props: {
   text: string;
-  onward: { name: string; go: () => void } | null;
+  onward: { name: string; go: () => void } | undefined;
   hasFeeds: boolean;
 }) {
   if (!props.hasFeeds) {

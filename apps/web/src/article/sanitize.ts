@@ -16,24 +16,44 @@ import { t } from "../i18n.ts";
 
 const ARTICLE: Config = {
   USE_PROFILES: { html: true },
-  FORBID_TAGS: ["style", "form", "input", "button", "textarea", "select", "option", "dialog"],
-  // srcset is dropped because only src was made absolute when it was fetched.
-  FORBID_ATTR: ["style", "class", "id", "name", "bgcolor", "color", "face", "align", "srcset"],
+  FORBID_TAGS: [
+    ...["style", "form", "input", "button", "textarea", "select", "option", "dialog"],
+    ...["canvas", "marquee"],
+  ],
   ALLOW_DATA_ATTR: false,
   ALLOW_ARIA_ATTR: false,
 };
+
+/**
+ * The attributes that say something about the text. A list of what stays,
+ * because the rest is not only looks: a role, a tabindex or an accesskey would
+ * have the page take a paragraph for one of its own menus. srcset is not here
+ * because only src was made absolute when it was fetched.
+ */
+const KEPT = new Set([
+  ...["href", "src", "alt", "title", "lang", "dir", "datetime", "cite"],
+  ...["colspan", "rowspan", "headers", "scope", "start", "reversed", "value", "open"],
+  ...["poster", "controls", "kind", "srclang", "label", "type"],
+]);
+/** Where the size is known, the text does not jump when the picture arrives. */
+const SIZED = new Set(["IMG", "VIDEO"]);
 
 /** PGroonga wraps the words that matched in <span class="keyword">. */
 const SNIPPET: Config = { ALLOWED_TAGS: ["span"], ALLOWED_ATTR: ["class"] };
 
 export function createSanitizer(window: WindowLike) {
   const purifier = createDOMPurify(window);
+  const plain = createDOMPurify(window);
   purifier.addHook("uponSanitizeElement", (node) => replaceFrame(node as Element));
   purifier.addHook("beforeSanitizeAttributes", (node) => loadLazyImage(node));
+  purifier.addHook("uponSanitizeAttribute", (node, data) => {
+    const isSize = data.attrName === "width" || data.attrName === "height";
+    if (!KEPT.has(data.attrName) && !(isSize && SIZED.has(node.nodeName))) data.keepAttr = false;
+  });
   purifier.addHook("afterSanitizeAttributes", (node) => tameLinksAndMedia(node));
   return {
     article: (html: string): string => purifier.sanitize(html, ARTICLE) as string,
-    snippet: (html: string): string => purifier.sanitize(html, SNIPPET) as string,
+    snippet: (html: string): string => plain.sanitize(html, SNIPPET) as string,
   };
 }
 
@@ -45,6 +65,8 @@ function replaceFrame(node: Element): void {
   if (!/^https?:\/\//i.test(address) || !URL.canParse(address)) return;
   const link = node.ownerDocument.createElement("a");
   link.setAttribute("href", address);
+  // It stands before the frame, where the hooks have already been.
+  openElsewhere(link);
   link.textContent = t.embedded(new URL(address).hostname);
   node.before(link);
 }
@@ -58,12 +80,16 @@ function loadLazyImage(node: Element): void {
   if (/^https?:\/\//i.test(lazy)) node.setAttribute("src", lazy);
 }
 
+function openElsewhere(link: Element): void {
+  link.setAttribute("target", "_blank");
+  link.setAttribute("rel", "noopener noreferrer");
+}
+
 function tameLinksAndMedia(node: Element): void {
   if (node.nodeName === "A") {
     // A link within the original page leads nowhere here.
     if (!/^(https?|mailto):/i.test(node.getAttribute("href") ?? "")) node.removeAttribute("href");
-    node.setAttribute("target", "_blank");
-    node.setAttribute("rel", "noopener noreferrer");
+    openElsewhere(node);
   }
   if (node.nodeName === "IMG") {
     node.setAttribute("loading", "lazy");

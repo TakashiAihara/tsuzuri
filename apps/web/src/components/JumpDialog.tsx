@@ -1,10 +1,7 @@
-import { useNavigate } from "@tanstack/react-router";
 import { Command } from "cmdk";
 
-import { scopeLink } from "../address.ts";
-import { overlay } from "../data/overlay.ts";
+import { useGo } from "../address.ts";
 import { t } from "../i18n.ts";
-import type { Scope } from "../reading/scope.ts";
 import { Dialog } from "../ui/dialog.tsx";
 import { useTree } from "./subscriptions.ts";
 
@@ -15,11 +12,7 @@ export function JumpDialog(props: {
 }) {
   const { to } = props;
   const tree = useTree();
-  const navigate = useNavigate();
-  const go = (scope: Scope) => {
-    overlay.set(null);
-    navigate(scopeLink(scope));
-  };
+  const go = useGo();
   // A feed under two labels is one feed here.
   const feeds = new Map(
     [...(tree?.labels.flatMap((node) => node.feeds) ?? []), ...(tree?.unfiled ?? [])].map(

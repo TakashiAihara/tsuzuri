@@ -2,12 +2,15 @@ import { Check } from "lucide-react";
 import { DropdownMenu as Primitive } from "radix-ui";
 import type { ReactNode } from "react";
 
+import { OWN_KEYS } from "../commands.ts";
+
 export function Menu({ trigger, children }: { trigger: ReactNode; children: ReactNode }) {
   return (
     <Primitive.Root>
       <Primitive.Trigger asChild>{trigger}</Primitive.Trigger>
       <Primitive.Portal>
         <Primitive.Content
+          {...OWN_KEYS}
           align="end"
           sideOffset={4}
           // Focus would go back to the button, and Space would open it again

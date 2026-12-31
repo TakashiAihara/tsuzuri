@@ -248,6 +248,12 @@ test.describe("on a phone", () => {
     await page.goBack();
     await expect(openEntry(page)).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "技術" })).toBeVisible();
+
+    // Another view of the same page is somewhere else too: the menu goes away.
+    await page.goto("");
+    await page.getByRole("button", { name: "購読" }).tap();
+    await page.getByRole("dialog").getByRole("link", { name: "スター付き" }).tap();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
   });
 
   test("no display mode is wider than the screen", async ({ page }) => {

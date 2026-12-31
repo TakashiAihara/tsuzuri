@@ -13,18 +13,23 @@ export type Handlers = {
 
 const mounted: { current: Handlers }[] = [];
 
-/** Carry out these commands while mounted. The latest component to mount goes first. */
-export function useCommands(handlers: Handlers): void {
+/**
+ * Carry out these commands while mounted. The latest component to mount goes
+ * first, and one that is only a fallback goes last: it is there on every page,
+ * and a page may know better.
+ */
+export function useCommands(handlers: Handlers, role: "page" | "fallback" = "page"): void {
   const ref = useRef(handlers);
   useLayoutEffect(() => {
     ref.current = handlers;
   });
   useEffect(() => {
-    mounted.unshift(ref);
+    if (role === "fallback") mounted.push(ref);
+    else mounted.unshift(ref);
     return () => {
       mounted.splice(mounted.indexOf(ref), 1);
     };
-  }, []);
+  }, [role]);
 }
 
 export function run(command: Command): void {
@@ -36,7 +41,15 @@ export function run(command: Command): void {
 const PREFIX_MS = 1_500;
 
 /** Holding these down would undo what the first press did, or do it to the next article. */
-const ONCE = new Set<CommandName>(["toggleRead", "toggleStar", "toggleOpen", "openOriginal"]);
+const ONCE = new Set<CommandName>([
+  ...(["toggleRead", "toggleStar", "toggleOpen", "openOriginal"] as const),
+  ...(["markAllRead", "markBelowRead", "markAboveRead", "undo"] as const),
+]);
+
+const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
+
+/** On a dialog or a menu. An article cannot carry it: sanitize() leaves no data attributes. */
+export const OWN_KEYS = { "data-own-keys": "" };
 
 export function useKeyboard(): void {
   useEffect(() => {
@@ -44,17 +57,17 @@ export function useKeyboard(): void {
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || event.isComposing || MODIFIERS.has(event.key)) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (target?.matches("input, textarea, select, [contenteditable]")) {
         if (event.key === "Escape") target.blur();
         return;
       }
       // A dialog or a menu has keys of its own.
-      if (document.querySelector("[role=dialog], [role=menu]")) return;
-      // Someone who tabbed to a button or a link means that one.
-      if ((event.key === "Enter" || event.key === " ") && target?.matches("button, a[href]"))
-        return;
+      if (document.querySelector("[data-own-keys]")) return;
+      // Someone who tabbed to a button, a link or a player means that one.
+      if (event.key === "Enter" && target?.matches("button, summary, a[href]")) return;
+      if (event.key === " " && target?.matches("button, summary, video, audio")) return;
 
       const resolution = resolveKey(event, prefix);
       prefix = null;

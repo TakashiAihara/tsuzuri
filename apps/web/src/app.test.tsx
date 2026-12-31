@@ -68,7 +68,7 @@ const press = async (key: string, init: KeyboardEventInit = {}) => {
     await Bun.sleep(0);
   });
 };
-const shows = (text: string) => testing.screen.findByText(text);
+const shows = (text: string | RegExp) => testing.screen.findByText(text);
 const openArticle = () => document.querySelector("[data-open]")?.getAttribute("data-item") ?? null;
 const eventually = (check: () => void) => testing.waitFor(check);
 
@@ -244,4 +244,198 @@ test("a search reads like a list", async () => {
   await press("j");
   await shows("Body of Article 50");
   expect(location.search).toContain("q=Article+5");
+});
+
+const isRead = (title: string) =>
+  testing.screen.getByText(title).closest("[data-item]")?.textContent?.includes("Unread") === false;
+const back = () =>
+  testing.act(async () => {
+    history.back();
+    await Bun.sleep(20);
+  });
+const slowly = { timeout: 4_000 };
+
+describe("when the daemon is slow or away", () => {
+  test("a page that was already on its way does not undo what was read meanwhile", async () => {
+    visit("/ui/");
+    await shows("Article 0");
+    for (let n = 0; n < 39; n++) await press("n");
+    const release = daemon.holdLists();
+    // Near the end: the next page is asked for.
+    await press("n");
+    await press("n");
+    await press("o");
+    await shows("Body of Article 40");
+    await press("Escape");
+    release();
+    await shows("Article 55");
+    expect(isRead("Article 40")).toBe(true);
+    expect(isRead("Article 41")).toBe(false);
+  });
+
+  test("a page that does not come leaves the list and can be asked for again", async () => {
+    visit("/ui/");
+    await shows("Article 0");
+    await press("j");
+    await press("Escape");
+    daemon.failLists(true);
+    for (let n = 0; n < 45; n++) await press("n");
+    const again = await testing.screen.findByRole("button", { name: "Try again" }, slowly);
+    expect(isRead("Article 0")).toBe(true);
+    daemon.failLists(false);
+    await testing.act(async () => again.click());
+    await shows("Article 55");
+    expect(isRead("Article 0")).toBe(true);
+  });
+
+  test("after two failures an article is as the daemon has it", async () => {
+    visit("/ui/");
+    await shows("Article 0");
+    daemon.fail(true);
+    await press("n");
+    await press("m");
+    await press("m");
+    await shows(/Not saved/);
+    await eventually(() => expect(daemon.changes).toHaveLength(2));
+    await eventually(() => expect(isRead("Article 0")).toBe(false));
+  });
+});
+
+test("the page moves to the article that was opened, not to the one that was left", async () => {
+  const scrolls: string[] = [];
+  const original = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element, options) {
+    const { block } = options as ScrollIntoViewOptions;
+    scrolls.push(`${this.getAttribute("data-item")} ${this.hasAttribute("data-open")} ${block}`);
+  };
+  try {
+    visit("/ui/");
+    await shows("Article 0");
+    await press("j");
+    await shows("Body of Article 0");
+    await press("j");
+    await shows("Body of Article 1");
+    await press("Escape");
+    await eventually(() => expect(openArticle()).toBeNull());
+    expect(scrolls).toEqual([
+      `${id(0)} true start`,
+      `${id(1)} true start`,
+      `${id(1)} false nearest`,
+    ]);
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
+});
+
+test("keys work on an article that is open but not in the list", async () => {
+  const read = daemon.items[3] as ItemSummary;
+  read.readAt = "2026-12-30T00:00:00.000Z";
+  visit(`/ui/?item=${read.id}`);
+  await shows("Body of Article 3");
+  await press("f");
+  await eventually(() => expect(read.starredAt).not.toBeNull());
+  await press("m");
+  await eventually(() => expect(read.readAt).toBeNull());
+  await press("j");
+  await shows("Body of Article 0");
+});
+
+test("taking back the many leaves alone what was read since", async () => {
+  visit("/ui/");
+  await shows("Article 0");
+  await press("j");
+  await press("M", { shiftKey: true });
+  await shows(/^Marked/);
+  await press("j");
+  await shows("Body of Article 1");
+  await press("z");
+  await shows("Unread again.");
+  expect(daemon.items.map((entry) => entry.readAt !== null).slice(0, 4)).toEqual([
+    true,
+    true,
+    false,
+    false,
+  ]);
+  expect(isRead("Article 0")).toBe(true);
+  expect(isRead("Article 2")).toBe(false);
+});
+
+test("an article cannot pass for a menu and take the keys away", async () => {
+  const hostile = daemon.items[0] as ItemSummary;
+  hostile.title = '0</p><div role="dialog" data-own-keys tabindex="0">not a dialog</div><p>';
+  visit("/ui/");
+  await shows("Article 1");
+  await press("j");
+  await shows("not a dialog");
+  await press("j");
+  await shows("Body of Article 1");
+});
+
+test("going to a list shows what was added to it since", async () => {
+  (daemon.items[5] as ItemSummary).starredAt = "2026-12-30T00:00:00.000Z";
+  visit("/ui/?show=starred");
+  await shows("Article 5");
+  await press("g");
+  await press("a");
+  await shows("Article 0");
+  await press("n");
+  await press("f");
+  await eventually(() => expect(daemon.items[0]?.starredAt).not.toBeNull());
+  await press("g");
+  await press("f");
+  await eventually(() => expect(location.search).toBe("?show=starred"));
+  await shows("Article 0");
+  await shows("Article 5");
+});
+
+test("G A where one already is shows the list anew, and it stays alive", async () => {
+  visit("/ui/");
+  await shows("Article 0");
+  await press("g");
+  await press("a");
+  await shows("Article 0");
+  await press("n");
+  await press("f");
+  await testing.screen.findByRole("button", { name: "Remove star" });
+});
+
+test("a refresh leaves no step behind that Back would do nothing for", async () => {
+  visit("/ui/label/Tech");
+  await shows("Article 0");
+  await press("g");
+  await press("a");
+  await shows("Article 1");
+  await press("j");
+  await shows("Body of Article 0");
+  await press("r");
+  await testing.act(() => Bun.sleep(30));
+  expect(openArticle()).toBeNull();
+  await back();
+  expect(location.pathname).toBe("/ui/label/Tech");
+});
+
+test("/ on a search page keeps the question", async () => {
+  visit("/ui/search?q=Article%205");
+  await shows("Article 5");
+  await press("/");
+  expect(location.search).toContain("q=Article+5");
+  expect(document.activeElement?.getAttribute("type")).toBe("search");
+});
+
+test("read to its end, a list says where it goes on, and goes there on another press", async () => {
+  daemon.items.splice(3);
+  visit("/ui/label/Tech");
+  await shows("Article 0");
+  await press("j");
+  await press("j");
+  await shows("Body of Article 2");
+  await press("j");
+  await shows(/Once more goes on to News/);
+  // Held down, it stays.
+  await press("j");
+  expect(location.pathname).toBe("/ui/label/Tech");
+  await Bun.sleep(320);
+  await press("j");
+  await shows("Article 1");
+  expect(location.pathname).toBe("/ui/label/News");
 });

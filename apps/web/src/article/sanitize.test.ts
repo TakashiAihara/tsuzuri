@@ -68,3 +68,16 @@ test("a snippet keeps the marked words and nothing else", () => {
     'a <span class="keyword">機械</span> x',
   );
 });
+
+test("an article says nothing about how the page works", () => {
+  const clean = article(
+    '<p role="dialog" tabindex="0" accesskey="j" hidden inert popover="auto">x</p><hr width="5000"><canvas width="5000"></canvas>',
+  );
+  expect(clean).toBe("<p>x</p><hr>");
+});
+
+test("a frame's link opens beside the page like any other", () => {
+  const clean = article('<iframe src="https://video.example/embed/1"></iframe>');
+  expect(clean).toMatch(/<a [^>]*target="_blank"/);
+  expect(clean).toMatch(/rel="noopener noreferrer"/);
+});

@@ -1,11 +1,12 @@
-import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import { ChevronRight, CircleHelp, Inbox, Star, TriangleAlert } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
-import { scopeLink, useReaderSearch } from "../address.ts";
+import { scopeLink, useGo, useReaderSearch } from "../address.ts";
 import { cn } from "../cn.ts";
 import { run, useCommands } from "../commands.ts";
-import { queryClient } from "../data/queries.ts";
+import { overlay } from "../data/overlay.ts";
+import { fetchAnew } from "../data/queries.ts";
 import { expandedLabels } from "../data/settings.ts";
 import { useStore } from "../data/store.ts";
 import { t } from "../i18n.ts";
@@ -21,7 +22,7 @@ export function Sidebar() {
   const expanded = new Set(useStore(expandedLabels));
   const lines = tree ? visibleLines(tree, expanded) : NO_LINES;
   const { show } = useReaderSearch();
-  const navigate = useNavigate();
+  const go = useGo();
   const here = useCurrentScope();
   const isStarred = show === "starred";
   /** Where Shift+J and Shift+K are. Starts at the page that is open. */
@@ -46,8 +47,7 @@ export function Sidebar() {
     treePrevious: () => setCursor(stepLine(lines, from, -1)?.key ?? null),
     treeOpen: () => {
       if (!at) return;
-      fetchAnew(at.scope);
-      navigate(scopeLink(at.scope));
+      go(at.scope);
       setCursor(null);
     },
     treeToggle: () => {
@@ -88,6 +88,8 @@ export function Sidebar() {
         <li>
           <Link
             {...scopeLink(ALL, "starred")}
+            aria-current={isStarred && here?.kind === "all" ? "page" : undefined}
+            onClick={() => arrive(ALL)}
             className={cn(LINE, "pl-2", isStarred && here?.kind === "all" && HERE)}
           >
             <Star className="size-4 shrink-0" />
@@ -144,6 +146,12 @@ export function Sidebar() {
   );
 }
 
+/** What `useGo` does, for a link that the browser follows. */
+function arrive(scope: Scope): void {
+  overlay.set(null);
+  fetchAnew(scope);
+}
+
 const LINE = "flex h-8 items-center gap-2 rounded-md pr-2 hover:bg-accent";
 const HERE = "bg-accent font-medium";
 
@@ -164,7 +172,7 @@ function Line(props: {
         {...scopeLink(props.scope)}
         data-line={props.lineKey}
         aria-current={props.isHere ? "page" : undefined}
-        onClick={() => fetchAnew(props.scope)}
+        onClick={() => arrive(props.scope)}
         className={cn(
           LINE,
           props.className,
@@ -205,12 +213,6 @@ function Trouble({ node }: { node: FeedNode }) {
       />
     </span>
   );
-}
-
-/** Going to a list by name asks for what is unread now. Back shows it as it was left. */
-function fetchAnew(scope: Scope): void {
-  queryClient.removeQueries({ queryKey: ["list", scopeKey(scope)], type: "inactive" });
-  queryClient.resetQueries({ queryKey: ["list", scopeKey(scope)], type: "active" });
 }
 
 function useCurrentScope(): Scope | null {

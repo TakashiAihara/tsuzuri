@@ -9,6 +9,8 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
   /** Every change it was asked for, in order. */
   const changes: { path: string; body: unknown }[] = [];
   let failing = false;
+  let listsFail = false;
+  let held: Promise<void> | null = null;
 
   const inScope = (item: ItemSummary, scope: { label?: string | null; sourceId?: string | null }) =>
     item.sourceIds.some((id) => {
@@ -38,6 +40,7 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
       };
     }
     if (url.pathname === "/items") {
+      if (listsFail) throw new Error("the database is away");
       const order = params.get("order") === "oldest" ? items.toReversed() : items;
       const behind = order.slice(order.findIndex((item) => item.id === params.get("after")) + 1);
       const list = behind.filter(
@@ -92,12 +95,27 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
     fail: (value: boolean) => {
       failing = value;
     },
+    /** Fail whatever asks for a list. */
+    failLists: (value: boolean) => {
+      listsFail = value;
+    },
+    /** Answer lists as they are now, but not before the returned function is called. */
+    holdLists: (): (() => void) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      held = promise;
+      return () => {
+        held = null;
+        resolve();
+      };
+    },
     fetch: async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const url = new URL(String(input), "http://reader.test");
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
       try {
         // A copy, as over a wire.
-        return Response.json(structuredClone(answer(init?.method ?? "GET", url, body)));
+        const response = Response.json(structuredClone(answer(init?.method ?? "GET", url, body)));
+        if (url.pathname === "/items") await held;
+        return response;
       } catch (error) {
         return Response.json({ error: (error as Error).message }, { status: 500 });
       }

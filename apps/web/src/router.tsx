@@ -90,4 +90,8 @@ declare module "@tanstack/react-router" {
   interface Register {
     router: ReturnType<typeof createAppRouter>;
   }
+  interface HistoryState {
+    /** Opening the article was a step of its own, so closing it is a step back. */
+    opened?: boolean;
+  }
 }

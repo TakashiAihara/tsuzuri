@@ -1,5 +1,7 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
 
+import { overlay } from "./data/overlay.ts";
+import { fetchAnew } from "./data/queries.ts";
 import { type Scope, SHOWS, type Show } from "./reading/scope.ts";
 import { isOneOf } from "./reading/view.ts";
 
@@ -60,10 +62,23 @@ export function scopeLink(scope: Scope, show?: Show) {
   }
 }
 
+/** Go to a list, and see what is in it now. Whatever lay over the page is done with. */
+export function useGo() {
+  const navigate = useNavigate();
+  return (scope: Scope, show?: Show) => {
+    overlay.set(null);
+    fetchAnew(scope);
+    return navigate(scopeLink(scope, show));
+  };
+}
+
 /** Change what the address says beside the page it is on. */
 export function useChangeSearch() {
   const navigate = useNavigate();
-  return (change: Partial<ReaderSearch>, options: { replace?: boolean } = {}) =>
+  return (
+    change: Partial<ReaderSearch>,
+    options: { replace?: boolean; state?: { opened: boolean } } = {},
+  ) =>
     navigate({
       to: ".",
       search: (current: ReaderSearch) => ({ ...current, ...change }),

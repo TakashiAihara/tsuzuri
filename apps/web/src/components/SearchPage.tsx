@@ -4,7 +4,7 @@ import { type FormEvent, useEffect, useRef } from "react";
 
 import { searchScope, useChangeSearch, useReaderSearch } from "../address.ts";
 import { useCommands } from "../commands.ts";
-import { markMany } from "../data/marks.ts";
+import { markMany, marks, withMarks } from "../data/marks.ts";
 import { type ReaderItem, searchQuery } from "../data/queries.ts";
 import { views } from "../data/settings.ts";
 import { useStore } from "../data/store.ts";
@@ -28,7 +28,8 @@ export function SearchPage() {
   const view = viewOf(useStore(views), ALL);
   const input = useRef<HTMLInputElement>(null);
   const { data, error, isFetching, refetch } = useQuery(searchQuery(q, scope));
-  const items: readonly ReaderItem[] = data?.results ?? [];
+  const marked = useStore(marks);
+  const items: readonly ReaderItem[] = data ? withMarks(data.results, data.asked, marked) : [];
 
   // Arriving without a question means to ask one.
   useEffect(() => {
@@ -39,8 +40,13 @@ export function SearchPage() {
     markMany({ read: true, ids: some.flatMap((item) => (item.readAt ? [] : [item.id])) });
 
   useCommands({
-    search: () => input.current?.select(),
-    refresh: () => refetch(),
+    search: () => {
+      input.current?.focus();
+      input.current?.select();
+    },
+    refresh: () => {
+      refetch();
+    },
     markAllRead: () => markItems(items),
     mode: ({ mode }) => views.set((current) => changeView(current, ALL, { mode })),
   });

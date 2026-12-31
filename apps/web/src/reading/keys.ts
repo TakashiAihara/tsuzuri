@@ -123,8 +123,10 @@ export function chordOf(press: KeyPress): string | null {
     `${press.ctrlKey ? "Ctrl+" : ""}${press.shiftKey ? "Shift+" : ""}${key}`;
 
   if (press.code === "Space") return modified("Space");
-  const digit = press.code.match(/^(?:Digit|Numpad)([0-9])$/)?.[1];
+  const digit = press.code.match(/^Digit([0-9])$/)?.[1];
   if (digit !== undefined && !(press.key === "+" || press.key === "-")) return modified(digit);
+  // The number pad is one of digits only while Num Lock is on.
+  if (/^Numpad[0-9]$/.test(press.code) && /^[0-9]$/.test(press.key)) return modified(press.key);
   // With an input method switched on, `key` says only that it took the press.
   const letter = /^[a-z]$/i.test(press.key)
     ? press.key.toLowerCase()
@@ -148,7 +150,9 @@ export type Resolution =
 export function resolveKey(press: KeyPress, prefix: string | null): Resolution {
   const chord = chordOf(press);
   if (chord === null) return { kind: "none" };
-  const command = (prefix && COMMANDS.get(`${prefix} ${chord}`)) || COMMANDS.get(chord);
+  // A wrong second key does nothing. By itself it may do a lot: "g A" is one
+  // slip away from "g a", and would mark everything read.
+  const command = COMMANDS.get(prefix ? `${prefix} ${chord}` : chord);
   if (command) return { kind: "command", command };
   return PREFIXES.has(chord) ? { kind: "prefix", prefix: chord } : { kind: "none" };
 }

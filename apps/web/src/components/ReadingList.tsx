@@ -25,6 +25,7 @@ import { Button, buttonStyle } from "../ui/button.tsx";
 import { useMediaQuery } from "../useMediaQuery.ts";
 import { Article, ReadButton, StarButton } from "./Article.tsx";
 import { Row } from "./rows.tsx";
+import { LoadError } from "./states.tsx";
 
 /**
  * A list to read through: the rows, the open article among them or beside
@@ -35,20 +36,26 @@ import { Row } from "./rows.tsx";
  */
 export function ReadingList(props: {
   items: readonly ReaderItem[];
+  /**
+   * The open article when it is not among the items. One that was open when the
+   * page was loaded again is read by now, and in no list of what is unread.
+   */
+  elsewhere?: ReaderItem | undefined;
   feeds: ReadonlyMap<string, Source>;
   mode: Mode;
   headings: boolean;
   hasMore: boolean;
-  /** Resolves to all items, the new ones included. */
-  loadMore: () => Promise<readonly ReaderItem[]>;
+  /** Resolves to all items, the new ones included, or to null when it failed. */
+  loadMore: () => Promise<readonly ReaderItem[] | null>;
+  loadError?: Error | null;
   /** Mark what is above or below an item read, items that are not loaded included. */
   markBeyond: (item: ReaderItem, side: "above" | "below") => void;
   /** Instead of the rows when there are none. */
   empty: ReactNode;
-  /** Where the next article is when there are none. */
-  goOn?: () => void;
+  /** Where the next article is when this list has no more. */
+  goOn?: { name: string; go: () => void } | undefined;
 }) {
-  const { items, feeds, hasMore, loadMore } = props;
+  const { items, elsewhere, feeds, hasMore, loadMore } = props;
   const { item: openId } = useReaderSearch();
   const changeSearch = useChangeSearch();
   const client = useQueryClient();
@@ -60,8 +67,8 @@ export function ReadingList(props: {
 
   const currentId = openId ?? focusId;
   const index = items.findIndex((item) => item.id === currentId);
-  const current = items[index];
-  const openItem = items.find((item) => item.id === openId);
+  const openItem = openId ? (items.find((item) => item.id === openId) ?? elsewhere) : undefined;
+  const current = items[index] ?? openItem;
 
   /**
    * Where the keys are by now. The address follows a moment later, and a second
@@ -71,35 +78,52 @@ export function ReadingList(props: {
   useLayoutEffect(() => {
     at.current = { id: currentId, isOpen: openId !== undefined };
   }, [currentId, openId]);
+  const router = useRouter();
   /** Whether the open article is a step of its own in the browser's history. */
-  const steppedIn = useRef(false);
-  const history = useRouter().history;
-  /** Set by whoever moves; the layout effect below scrolls once it is drawn. */
-  const scrollTo = useRef<"open" | "focus" | null>(openId ? "open" : null);
+  const steppedIn = useRef(router.state.location.state.opened === true);
+  /**
+   * Where to scroll once it is drawn. The row by itself does not do: the
+   * address follows a moment after the rest, and until then the article that is
+   * being left is still the open one.
+   */
+  const goal = useRef<Goal | null>(openId ? { id: openId, isOpen: true, hadFocus: false } : null);
   const wasOpen = useRef(false);
 
   const open = (item: ReaderItem) => {
     const { id, isOpen } = at.current;
     at.current = { id: item.id, isOpen: true };
-    scrollTo.current = "open";
+    goal.current = { id: item.id, isOpen: true, hadFocus: isFocusWithin(id, item.id) };
+    toldEnd.current = 0;
     setFocusId(item.id);
     if (!isOpen || item.id !== id) {
       // From one article to the next is not a step for Back: it closes the
       // article, however many were read.
       if (!isOpen) steppedIn.current = true;
-      changeSearch({ item: item.id }, { replace: isOpen });
+      changeSearch({ item: item.id }, { replace: isOpen, state: { opened: steppedIn.current } });
     }
-    if (!item.readAt) mark(item, { read: true });
+    mark(item, { read: true });
   };
 
   const close = () => {
-    if (!at.current.isOpen) return;
-    at.current.isOpen = false;
-    scrollTo.current = "focus";
+    const { id, isOpen } = at.current;
+    if (!isOpen) return;
+    at.current = { id, isOpen: false };
+    if (id) goal.current = { id, isOpen: false, hadFocus: isFocusWithin(id) };
     // The way Back would, or Back would have a step left that changes nothing.
-    if (steppedIn.current) history.back();
+    if (steppedIn.current) router.history.back();
     else changeSearch({ item: undefined }, { replace: true });
     steppedIn.current = false;
+  };
+
+  /** When the reader was last told that this was the end, or 0. */
+  const toldEnd = useRef(0);
+  const atEnd = () => {
+    const now = Date.now();
+    const since = now - toldEnd.current;
+    // A key that is held down must not run on through the next list.
+    if (props.goOn && toldEnd.current && since > HELD_MS) return props.goOn.go();
+    toldEnd.current = now;
+    if (since > HELD_MS) say(props.goOn ? t.endOfListOn(props.goOn.name) : t.endOfList);
   };
 
   const going = useRef(false);
@@ -111,36 +135,49 @@ export function ReadingList(props: {
     let target = list[from < 0 ? (by === 1 ? 0 : -1) : from + by];
     if (!target && by === 1 && hasMore) {
       going.current = true;
-      try {
-        list = await loadMore();
-      } finally {
-        going.current = false;
-      }
+      const loaded = await loadMore();
+      going.current = false;
+      // The end of the list says what went wrong.
+      if (!loaded) return;
+      list = loaded;
       target = list[from + 1];
     }
     if (target) arrive(target);
-    else if (by === 1 && items.length > 0) say(t.endOfList);
+    else if (by === 1) atEnd();
   };
 
   const focus = (item: ReaderItem) => {
-    scrollTo.current = "focus";
     // Beside an open article the list moves on its own; within one it cannot.
     close();
-    at.current.id = item.id;
+    at.current = { id: item.id, isOpen: false };
+    goal.current = { id: item.id, isOpen: false, hadFocus: false };
+    toldEnd.current = 0;
     setFocusId(item.id);
   };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: these are what moves the page; scrollTo says whether it was meant to
+  // biome-ignore lint/correctness/useExhaustiveDependencies: these are what moves the page; goal says whether it was meant to
   useLayoutEffect(() => {
     // Closed by Back: the row it leaves is where the reader was.
-    const how = scrollTo.current ?? (wasOpen.current && !openId ? "focus" : null);
+    const to =
+      goal.current ??
+      (wasOpen.current && !openId && focusId
+        ? { id: focusId, isOpen: false, hadFocus: false }
+        : null);
     wasOpen.current = openId !== undefined;
-    const row = currentId && document.querySelector(`[data-item="${currentId}"]`);
-    if (!how || !row) return;
-    scrollTo.current = null;
-    if (how === "focus" || mode === "column") row.scrollIntoView({ block: "nearest" });
-    else row.scrollIntoView({ block: "start" });
-    if (how === "open" && mode === "column") window.scrollTo({ top: 0 });
+    if (!to || to.id !== currentId || to.isOpen !== (openId !== undefined)) return;
+    const row = document.querySelector<HTMLElement>(`[data-item="${to.id}"]`);
+    if (!row) return;
+    goal.current = null;
+    row.scrollIntoView({ block: to.isOpen && mode !== "column" ? "start" : "nearest" });
+    if (to.isOpen && mode === "column") window.scrollTo({ top: 0 });
+    // What had the focus is no longer there, and a screen reader would start
+    // over from the top of the page.
+    if (to.hadFocus) {
+      const next = to.isOpen
+        ? document.querySelector<HTMLElement>("[data-open] [data-article]")
+        : row.querySelector<HTMLElement>("a[href]");
+      next?.focus({ preventScroll: true });
+    }
   }, [openId, focusId, mode, items]);
 
   // The next body is there before it is asked for, and so is the next page.
@@ -152,7 +189,7 @@ export function ReadingList(props: {
   }, [index, openId, items, hasMore, loadMore, client]);
 
   useCommands({
-    next: () => (items.length === 0 ? props.goOn?.() : step(1, open)),
+    next: () => (items.length === 0 ? props.goOn?.go() : step(1, open)),
     previous: () => step(-1, open),
     focusNext: () => step(1, focus),
     focusPrevious: () => step(-1, focus),
@@ -166,9 +203,11 @@ export function ReadingList(props: {
       if (!article) {
         const start = current ?? items[0];
         if (start) open(start);
-        else props.goOn?.();
+        else props.goOn?.go();
         return;
       }
+      // Short only because its text is on the way, and not read to the end.
+      if (article.querySelector("[data-loading]")) return;
       if (article.getBoundingClientRect().bottom > window.innerHeight + 8) pageBy(1);
       else step(1, open);
     },
@@ -176,7 +215,7 @@ export function ReadingList(props: {
     openOriginal: () => {
       if (!current) return;
       window.open(current.url, "_blank", "noopener,noreferrer");
-      if (!current.readAt) mark(current, { read: true });
+      mark(current, { read: true });
     },
     toggleRead: () => current && mark(current, { read: !current.readAt }),
     toggleStar: () => current && mark(current, { starred: !current.starredAt }),
@@ -192,8 +231,6 @@ export function ReadingList(props: {
   });
   const onOpen = useCallback((item: ReaderItem) => latest.current.open(item), []);
   const onClose = useCallback(() => latest.current.close(), []);
-
-  if (items.length === 0) return props.empty;
 
   const rows = items.map((item, position) => {
     const before = items[position - 1];
@@ -217,13 +254,24 @@ export function ReadingList(props: {
   const list = (
     <>
       <ul className={cn(mode === "card" ? CARDS : "divide-y divide-border")}>{rows}</ul>
-      <LoadMore active={hasMore} loadMore={loadMore} />
+      <LoadMore active={hasMore} loadMore={loadMore} error={props.loadError ?? null} />
     </>
+  );
+
+  const alone = openItem && openItem === elsewhere && (
+    <div data-open="" data-item={openItem.id} className="border-border border-b-4">
+      <Article key={openItem.id} item={openItem} feeds={feeds} onClose={onClose} />
+    </div>
   );
 
   return (
     <>
-      {mode === "column" ? (
+      {items.length === 0 ? (
+        <>
+          {alone}
+          {props.empty}
+        </>
+      ) : mode === "column" ? (
         <div className="grid grid-cols-[minmax(18rem,24rem)_1fr]">
           <div className="sticky top-(--bar) h-[calc(100dvh-var(--bar))] overflow-y-auto border-border border-r">
             {list}
@@ -239,12 +287,31 @@ export function ReadingList(props: {
           </div>
         </div>
       ) : (
-        list
+        <>
+          {alone}
+          {list}
+        </>
       )}
       {openItem && <TouchBar item={openItem} />}
     </>
   );
 }
+
+type Goal = {
+  id: string;
+  /** Open, and to be read from its top; or a row, which only has to be in sight. */
+  isOpen: boolean;
+  /** The keyboard's focus was in what this takes the place of. */
+  hadFocus: boolean;
+};
+
+function isFocusWithin(...ids: (string | null)[]): boolean {
+  const entry = document.activeElement?.closest("[data-item]")?.getAttribute("data-item");
+  return entry != null && ids.includes(entry);
+}
+
+/** A held key repeats faster than this, and nobody means two presses closer together. */
+const HELD_MS = 300;
 
 const CARDS = "grid grid-cols-[repeat(auto-fill,minmax(min(100%,16rem),1fr))] gap-3 p-3";
 
@@ -318,7 +385,13 @@ function NearScreen({ children }: { children: ReactNode }) {
   return near ? children : <div ref={ref} className="h-96" />;
 }
 
-function LoadMore({ active, loadMore }: { active: boolean; loadMore: () => Promise<unknown> }) {
+function LoadMore(props: {
+  active: boolean;
+  loadMore: () => Promise<unknown>;
+  error: Error | null;
+}) {
+  const { loadMore, error } = props;
+  const active = props.active && !error;
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!active || !ref.current) return;
@@ -336,6 +409,7 @@ function LoadMore({ active, loadMore }: { active: boolean; loadMore: () => Promi
       className={cn("text-center text-muted-foreground text-sm", !active && "h-[40vh]")}
     >
       {active && <p className="py-8">{t.loading}</p>}
+      {error && <LoadError error={error} retry={loadMore} />}
     </div>
   );
 }

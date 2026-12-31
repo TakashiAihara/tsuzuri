@@ -17,9 +17,20 @@ import { api, type ListParams } from "./client.ts";
  */
 export const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { staleTime: Number.POSITIVE_INFINITY, refetchOnWindowFocus: false, retry: 1 },
+    queries: {
+      staleTime: Number.POSITIVE_INFINITY,
+      refetchOnWindowFocus: false,
+      retry: 1,
+      // The daemon may be on this machine or in this house. That there is no
+      // internet says nothing about it.
+      networkMode: "always",
+    },
   },
 });
+
+let moment = 0;
+/** Counts up, to tell what was asked for before a mark was saved from what was asked for after. */
+export const now = (): number => ++moment;
 
 /** One row, from a listing or from a search. */
 export type ReaderItem = Pick<
@@ -65,6 +76,8 @@ export type ListPage = {
   scoring: ScoringState | null;
   /** The item the next page starts behind. */
   next: string | null;
+  /** `now()` as it was asked for. */
+  asked: number;
 };
 export type ListData = InfiniteData<ListPage, string | null>;
 
@@ -74,6 +87,7 @@ export const listQuery = (list: List) =>
     initialPageParam: null as string | null,
     queryFn: async ({ pageParam }): Promise<ListPage> => {
       const limit = isRanked(list) ? RANKED_PAGE : PAGE;
+      const asked = now();
       const body = await api.items({
         ...listParams(list),
         limit,
@@ -85,6 +99,7 @@ export const listQuery = (list: List) =>
         asOf: body.asOf,
         scoring: "scoring" in body ? body.scoring : null,
         next: !isRanked(list) && last && body.items.length === limit ? last.id : null,
+        asked,
       };
     },
     getNextPageParam: (page) => page.next,
@@ -105,12 +120,21 @@ export const newestQuery = (list: List) =>
 export const searchQuery = (q: string, scope: Scope) =>
   queryOptions({
     queryKey: ["search", q, scopeKey(scope)] as const,
-    queryFn: () => api.search({ q, ...scopeParams(scope), limit: SEARCH_LIMIT }),
+    queryFn: async () => {
+      const asked = now();
+      return { ...(await api.search({ q, ...scopeParams(scope), limit: SEARCH_LIMIT })), asked };
+    },
     enabled: q !== "",
   });
 
 export const itemQuery = (id: string) =>
-  queryOptions({ queryKey: ["item", id] as const, queryFn: () => api.item(id) });
+  queryOptions({
+    queryKey: ["item", id] as const,
+    queryFn: async () => {
+      const asked = now();
+      return { ...(await api.item(id)), asked };
+    },
+  });
 
 export const sourcesQuery = queryOptions({
   queryKey: ["sources"] as const,
@@ -124,3 +148,13 @@ export const unreadQuery = queryOptions({
   refetchInterval: POLL_MS,
   refetchOnWindowFocus: "always",
 });
+
+/**
+ * Going to a list by name asks for what is in it now. Back shows it as it was
+ * left.
+ */
+export function fetchAnew(scope: Scope): void {
+  const queryKey = ["list", scopeKey(scope)];
+  queryClient.removeQueries({ queryKey, type: "inactive" });
+  queryClient.resetQueries({ queryKey, type: "active" });
+}
