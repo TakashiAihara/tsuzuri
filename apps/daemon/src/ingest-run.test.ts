@@ -275,14 +275,14 @@ describeIfDb("ingest through the collector and the loader", () => {
         );
         return items.map((item) => item.imageUrl);
       };
-      const expected = ["https://news.example/ferret.jpg", null, null];
+      const expected = ["http://127.0.0.1/ferret.jpg", null, null];
       expect(await images()).toEqual(expected);
 
       const [first] = await listed();
       const { item } = await json<{ item: { imageUrl: string | null } }>(
         await get(`/items/${first?.id}`),
       );
-      expect(item.imageUrl).toBe("https://news.example/ferret.jpg");
+      expect(item.imageUrl).toBe("http://127.0.0.1/ferret.jpg");
 
       await handle.sql`TRUNCATE items, sources, loaded_objects CASCADE`;
       await post("/rebuild");
