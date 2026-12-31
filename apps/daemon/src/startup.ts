@@ -19,7 +19,11 @@ import { toSeedEntries } from "./seed.ts";
  * `signal` ends the fetches in flight. An aborted fetch leaves its
  * subscription's state untouched and it is fetched next time.
  */
-export async function startParts(config: Config, signal: AbortSignal) {
+export async function startParts(
+  config: Config,
+  signal: AbortSignal,
+  { marks = true }: { marks?: boolean } = {},
+) {
   const { db, sql, close } = createDatabase({ url: config.DATABASE_URL });
 
   const applied = await migrate(sql);
@@ -45,6 +49,7 @@ export async function startParts(config: Config, signal: AbortSignal) {
     config,
     log: (message) => console.error(message),
     signal,
+    marks,
   });
 
   // Reads the subscription list from storage, records the ones that so far exist
@@ -57,13 +62,15 @@ export async function startParts(config: Config, signal: AbortSignal) {
     console.error("subscriptions could not be read from storage:", error);
   }
 
-  // Not tolerated like the storage: without a directory to write to, or with
-  // marks in it that cannot be read, reads and stars would be lost one by one.
-  await itemStates.start();
-  try {
-    await itemStates.open();
-  } catch (error) {
-    console.error("item state could not be compared with storage:", error);
+  if (marks) {
+    // Not tolerated like the storage: without a directory to write to, or with
+    // marks in it that cannot be read, reads and stars would be lost one by one.
+    await itemStates.start();
+    try {
+      await itemStates.open();
+    } catch (error) {
+      console.error("item state could not be compared with storage:", error);
+    }
   }
 
   // Switching from direct ingest: without this every feed is refetched with no

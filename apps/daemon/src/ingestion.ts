@@ -6,7 +6,7 @@ import type { Config } from "./config.ts";
 import { createItemStates } from "./item-state.ts";
 import { createLoader } from "./load/loader.ts";
 import { createLoadRunner } from "./load/runner.ts";
-import { ifFree } from "./lock.ts";
+import { ifFree, whenFree } from "./lock.ts";
 import { createSubscriptions } from "./subscriptions.ts";
 
 export type IngestionDeps = {
@@ -26,6 +26,12 @@ export type IngestionDeps = {
   /** The collector's own default (five minutes) when left out. */
   flushIntervalMs?: number;
   signal?: AbortSignal;
+  /**
+   * Whether this process looks after item_state. A round does not: the daemon
+   * beside it may be writing what somebody marks just then. On a new database
+   * articles therefore show as unread until the daemon has started on it.
+   */
+  marks?: boolean;
 };
 
 /** What the rest of the daemon asks of a collector. */
@@ -62,13 +68,13 @@ export function createIngestion(deps: IngestionDeps) {
   const loads = createLoadRunner({
     loadPending: async () => {
       await subscriptions.list();
-      await itemStates.open();
-      return loader.loadPending();
+      if (deps.marks ?? true) await itemStates.open();
+      return whenFree(deps.sql, "loader", () => loader.loadPending());
     },
     reload: async () => {
       await subscriptions.rebuild();
       await itemStates.rebuild();
-      return loader.reload();
+      return whenFree(deps.sql, "loader", () => loader.reload());
     },
     syncSourceState: () => loader.syncSourceState(),
   });

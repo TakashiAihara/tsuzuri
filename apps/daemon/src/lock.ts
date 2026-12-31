@@ -13,6 +13,8 @@ const LOCKS = {
   round: 0x747a_0002,
   /** A list read before a change must not be written to `sources` after it. */
   subscriptions: 0x747a_0003,
+  /** Two loaders apply the same object, and the slower one stops at it. */
+  loader: 0x747a_0004,
 };
 
 export type LockName = keyof typeof LOCKS;
@@ -20,52 +22,42 @@ export type LockName = keyof typeof LOCKS;
 /**
  * Do the work unless another process is at it, and say whether it was done.
  *
- * The locks belong to a connection of their own, so PostgreSQL lets go of them
- * when the process dies. They take a session: through a pooler that hands out
- * connections by the transaction, nothing would be locked.
+ * A lock is held by a transaction that does nothing else, on a connection of
+ * its own. PostgreSQL lets go of it when the process dies, and it also holds
+ * through a pooler. When the connection is lost, so is the lock: this then
+ * rejects at once, while the work may still be going on.
  */
-export async function ifFree<T>(
+export function ifFree<T>(
   sql: postgres.Sql,
   name: LockName,
   work: () => Promise<T>,
 ): Promise<{ done: true; result: T } | { done: false }> {
-  return onConnection(sql, async (connection) => {
-    const [row] = await connection<{ taken: boolean }[]>`
-      SELECT pg_try_advisory_lock(${LOCKS[name]}) AS taken
+  return hold(sql, async (tx) => {
+    const [row] = await tx<{ taken: boolean }[]>`
+      SELECT pg_try_advisory_xact_lock(${LOCKS[name]}) AS taken
     `;
-    if (!row?.taken) return { done: false };
-    try {
-      return { done: true, result: await work() };
-    } finally {
-      await connection`SELECT pg_advisory_unlock(${LOCKS[name]})`;
-    }
+    return row?.taken ? { done: true, result: await work() } : { done: false };
   });
 }
 
 /** Do the work once no other process is at it. */
-export async function whenFree<T>(
-  sql: postgres.Sql,
-  name: LockName,
-  work: () => Promise<T>,
-): Promise<T> {
-  return onConnection(sql, async (connection) => {
-    await connection`SELECT pg_advisory_lock(${LOCKS[name]})`;
-    try {
-      return await work();
-    } finally {
-      await connection`SELECT pg_advisory_unlock(${LOCKS[name]})`;
-    }
+export function whenFree<T>(sql: postgres.Sql, name: LockName, work: () => Promise<T>): Promise<T> {
+  return hold(sql, async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(${LOCKS[name]})`;
+    return work();
   });
 }
 
-async function onConnection<T>(
+async function hold<T>(
   sql: postgres.Sql,
-  work: (connection: postgres.ReservedSql) => Promise<T>,
+  work: (tx: postgres.TransactionSql) => Promise<T>,
 ): Promise<T> {
-  const connection = await sql.reserve();
-  try {
-    return await work(connection);
-  } finally {
-    connection.release();
-  }
+  // Wrapped, because begin() would await a result that is itself a promise-like
+  // or an array of them, and its type says so.
+  const held = await sql.begin(async (tx) => {
+    // It idles for as long as the work takes, which a server may not allow.
+    await tx`SET LOCAL idle_in_transaction_session_timeout = 0`;
+    return { result: await work(tx) };
+  });
+  return (held as { result: T }).result;
 }

@@ -15,6 +15,7 @@ import {
 import type postgres from "postgres";
 
 import type { Config } from "../config.ts";
+import { ifFree } from "../lock.ts";
 import {
   type EmbedPassResult,
   type EmbedWorker,
@@ -256,12 +257,17 @@ export function createEmbeddingService(deps: {
         await stopWorker();
 
         const probed = await probeDimensions(provider);
-        await rebuildItemEmbeddings(sql, probed);
-        await writeEmbeddingModel(sql, {
-          provider: provider.id,
-          model: provider.model,
-          dimensions: probed,
+        // A round that started with the old model would go on writing its
+        // vectors among the new ones, and nothing could tell them apart.
+        const cleared = await ifFree(sql, "round", async () => {
+          await rebuildItemEmbeddings(sql, probed);
+          await writeEmbeddingModel(sql, {
+            provider: provider.id,
+            model: provider.model,
+            dimensions: probed,
+          });
         });
+        if (!cleared.done) throw new Error("a round is running; try again when it is over");
         state = {
           status: "ready",
           configured: { provider: provider.id, model: provider.model },
