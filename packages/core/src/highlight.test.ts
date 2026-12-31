@@ -57,6 +57,12 @@ describe("searchSnippet", () => {
     expect(shown?.isWellFormed()).toBe(true);
   });
 
+  test("Greek capitals and decomposed Korean", () => {
+    expect(searchSnippet("ο σοφος", ["ΣΟΦΟΣ"])).toBe(`ο ${mark("σοφος")}`);
+    const korean = "한국어 뉴스".normalize("NFD");
+    expect(searchSnippet(korean, ["뉴스"])).toContain(mark("뉴스".normalize("NFD")));
+  });
+
   test("no match, no snippet", () => {
     expect(searchSnippet("Rust", ["Go"])).toBeNull();
     expect(searchSnippet("Rust", [])).toBeNull();

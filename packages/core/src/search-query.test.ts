@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { RRF_K, reciprocalRankFusion, searchTerms } from "./search-query.ts";
+import { capMarks, RRF_K, reciprocalRankFusion, searchTerms } from "./search-query.ts";
 
 describe("searchTerms", () => {
   test("splits on whitespace", () => {
@@ -62,5 +62,13 @@ describe("reciprocalRankFusion", () => {
     // k = 60 exists so rank 1 does not dominate rank 2 outright.
     const gap = reciprocalRankFusion([1, null]) - reciprocalRankFusion([2, null]);
     expect(gap).toBeLessThan(reciprocalRankFusion([1, null]) / 10);
+  });
+});
+
+describe("capMarks", () => {
+  test("leaves writing alone and cuts what is none", () => {
+    const written = "ガ é ภาษาไทย नमस्ते".normalize("NFD");
+    expect(capMarks(written)).toBe(written);
+    expect(capMarks(`a${"\u0301".repeat(100_000)}b`)).toBe(`a${"\u0301".repeat(30)}b`);
   });
 });

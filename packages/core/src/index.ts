@@ -78,7 +78,7 @@ export {
   translationPrompt,
   translationReplySchema,
 } from "./prompts.ts";
-export { RRF_K, reciprocalRankFusion, searchTerms } from "./search-query.ts";
+export { capMarks, RRF_K, reciprocalRankFusion, searchTerms } from "./search-query.ts";
 export { hammingDistance, simhash } from "./simhash.ts";
 export { snippetToText } from "./snippet.ts";
 export {
