@@ -322,7 +322,7 @@ describeIfDb("item states", () => {
 
   describe("without a spool", () => {
     beforeEach(() => {
-      states = start({ spoolDir: null });
+      states = start({ spooled: false });
     });
 
     test("a change is in storage when the request is answered, and nothing is left on disk", async () => {
@@ -334,10 +334,18 @@ describeIfDb("item states", () => {
       expect(await readdir(dir)).toEqual(["storage"]);
     });
 
+    test("marks that an earlier daemon left in its spool are pointed out", async () => {
+      const before = start();
+      await before.open();
+      await before.mark(A, { read: true });
+      await states.start();
+      expect(logged.join()).toContain("start the daemon once with SPOOL_ENABLED=true");
+    });
+
     test("a change that storage does not take is refused and not shown", async () => {
       let down = false;
       states = start({
-        spoolDir: null,
+        spooled: false,
         storage: {
           ...storage,
           put: (key, data) =>
@@ -363,7 +371,7 @@ describeIfDb("item states", () => {
     test("an empty table is filled before the first change", async () => {
       await states.mark(A, { read: true });
       await handle.sql`TRUNCATE item_state`;
-      const next = start({ spoolDir: null });
+      const next = start({ spooled: false });
       await next.mark(B, { starred: true });
       expect((await shown()).map((state) => state.itemId)).toEqual([A, B]);
     });

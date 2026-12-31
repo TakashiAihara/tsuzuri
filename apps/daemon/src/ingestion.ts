@@ -47,7 +47,8 @@ export function createIngestion(deps: IngestionDeps) {
   const itemStates = createItemStates({
     sql: deps.sql,
     storage: deps.storage,
-    spoolDir: deps.config.SPOOL_ENABLED ? deps.config.SPOOL_DIR : null,
+    spoolDir: deps.config.SPOOL_DIR,
+    spooled: deps.config.SPOOL_ENABLED,
     log: (message) => deps.log(`item state: ${message}`),
   });
   // A row's link to its subscription is made when its object loads and not
