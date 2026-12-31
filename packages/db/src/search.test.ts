@@ -186,7 +186,7 @@ describeIfDb("hybridSearch", () => {
     const cases: { name: string; options: Record<string, unknown> }[] = [
       { name: "no filters", options: {} },
       { name: "since", options: { since: new Date("2026-08-01T00:00:00Z") } },
-      { name: "sourceId", options: { sourceId: undefined } },
+      { name: "sourceIds", options: { sourceIds: undefined } },
       { name: "unreadOnly", options: { unreadOnly: true } },
       {
         name: "since + unreadOnly",
@@ -196,7 +196,7 @@ describeIfDb("hybridSearch", () => {
 
     for (const { name, options } of cases) {
       test(name, async () => {
-        const resolved = "sourceId" in options ? { ...options, sourceId: sourceA } : options;
+        const resolved = "sourceIds" in options ? { ...options, sourceIds: [sourceA] } : options;
         const { hits } = await search({ terms: ["Rust"], ...resolved });
         expect(hits.length).toBeGreaterThan(0);
         // A collapsed ranking shows up as every hit tying at rank 1.
@@ -220,8 +220,8 @@ describeIfDb("hybridSearch", () => {
       expect(hits.map((h) => h.id)).toEqual(["short-rust"]);
     });
 
-    test("sourceId restricts to one subscription", async () => {
-      const { hits } = await search({ terms: ["Rust", "sourdough"], sourceId: sourceB });
+    test("sourceIds restricts to one subscription", async () => {
+      const { hits } = await search({ terms: ["Rust", "sourdough"], sourceIds: [sourceB] });
       expect(hits.map((h) => h.id)).toEqual(["unrelated"]);
     });
 

@@ -6,7 +6,7 @@ The bar tsuzuri has to clear. tsuzuri aims to feel like Inoreader, and the owner
 
 | # | Feature | Inoreader | tsuzuri (as of 2026-11-13) |
 | --- | --- | --- | --- |
-| 1 | Labels or tags on feeds themselves | Folders; one feed can sit in several. Tags are per article | A feed can have several labels; OPML folders become labels and back. Reading by label is not built |
+| 1 | Labels or tags on feeds themselves | Folders; one feed can sit in several. Tags are per article | A feed can have several labels; OPML folders become labels and back. Items can be listed, counted, searched and marked read by label |
 | 2 | Turning a page into a feed with XPath | Web feeds, but details fall short (images do not show) | Rules in YAML with XPath, pictures included, lazily loaded ones too (`docs/rules.md`). Pages drawn by JavaScript are not read; that is P6 |
 | 3 | A strong API | Weak: Custom plan only, tight rate limits | CLI, MCP server and the daemon's HTTP JSON API work today |
 | 4 | Fine-grained control over how lists look | Display mode, sort order and grouping per feed, folder and tag | Not designed; the web UI is P4 |
