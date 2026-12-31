@@ -167,6 +167,14 @@ describe("feedSource: the picture of an entry", () => {
       "the next one when the first names no address",
       '<media:thumbnail url=""/><media:content url="https://e.com/a.png?x=1&amp;y=2" type="image/png"/>',
     ],
+    [
+      "the picture inside a video",
+      '<media:content url="https://e.com/v.mp4" medium="video"><media:thumbnail url="https://e.com/a.png?x=1&amp;y=2"/></media:content>',
+    ],
+    [
+      "episode art after an empty one",
+      '<itunes:image/><itunes:image href="https://e.com/a.png?x=1&amp;y=2"/>',
+    ],
     ["a podcast's episode art", '<itunes:image href="https://e.com/a.png?x=1&amp;y=2"/>'],
   ])("takes %s", async (_name, elements) => {
     expect(await imageOf(rssWith(elements))).toBe("https://e.com/a.png?x=1&y=2");
@@ -201,6 +209,16 @@ describe("feedSource: the picture of an entry", () => {
 });
 
 describe("feedSource: values as the feed writes them", () => {
+  test("relative addresses are relative to where the feed really is", async () => {
+    const response = xml(
+      RSS.replace(/<link>https:\/\/example\.com\/[^<]+<\/link>/g, "<link>../p/1</link>"),
+    );
+    Object.defineProperty(response, "url", { value: "https://moved.example/blog/feed.xml" });
+    const result = await feedSource.fetchItems(context(response));
+    if (result.status !== "fetched") throw new Error("expected fetched");
+    expect(result.items[0]?.url).toBe("https://moved.example/p/1");
+  });
+
   test("what looks like a number stays the text it is", async () => {
     const feed = RSS.replace("<title>Hello</title>", "<title>1.10</title>").replace(
       "tag:example.com,2026:hello",
@@ -240,14 +258,14 @@ describe("feedSource: a rule for the fields", () => {
   test("only what it names is different", async () => {
     const plain = await feedSource.fetchItems(context(feedOf(ENTRY)));
     if (plain.status !== "fetched") throw new Error("expected fetched");
-    const [before] = plain.items;
+    const { delivered: said, ...before } = plain.items[0] as FetchedItem;
     const { delivered, ...after } = (await first({
       title: { replace: [{ pattern: "^PR: ", with: "" }] },
     })) as FetchedItem;
-    expect(after).toEqual({ ...(before as FetchedItem), title: "Hello & List<T>" });
+    expect(after).toEqual({ ...before, title: "Hello & List<T>" });
     // What the feed said is kept beside what the rule made of it.
-    expect(delivered).toEqual(before);
-    expect(before).not.toHaveProperty("delivered");
+    expect(delivered).toEqual(said);
+    expect(delivered).toMatchObject({ title: "PR: Hello & List<T>", guid: "0042" });
   });
 
   test("any element of the entry can be taken, by the name it has there", async () => {
@@ -278,6 +296,23 @@ describe("feedSource: a rule for the fields", () => {
 
   test("an empty element is passed over for the next selector", async () => {
     expect((await first({ title: ["x:empty", "category"] }))?.title).toBe("first");
+  });
+
+  test("a rule that finds nothing to open is a failure, not a feed without entries", async () => {
+    const entry = "<item><title>a</title><guid>urn:uuid:7</guid></item>";
+    expect(await run(feedOf(entry), { url: "guid" })).toEqual({
+      status: "failed",
+      error: 'fields.url found nothing that can be opened, for example "urn:uuid:7"',
+      retryable: true,
+    });
+  });
+
+  test("a body written as elements is no body, since their order is lost", async () => {
+    const entry = `<entry><title>a</title><link href="https://e.com/1"/>
+      <content type="xhtml"><div>hello <b>big</b> world</div></content></entry>`;
+    const feed = xml(`<feed xmlns="http://www.w3.org/2005/Atom"><title>t</title>${entry}</feed>`);
+    const result = await run(feed, { content: "content" });
+    expect(result).toMatchObject({ items: [{ contentHtml: null }] });
   });
 
   test("an entry without a link is used when the rule makes one", async () => {

@@ -98,6 +98,47 @@ describe("tryParseFeedDate: what scraped pages and APIs write", () => {
   });
 });
 
+describe("tryParseFeedDate: which zone, and which number is the year", () => {
+  const inTokyo = (raw: string) =>
+    tryParseFeedDate(raw, {
+      now: new Date("2027-01-01T00:00:00Z"),
+      timeZone: "Asia/Tokyo",
+    })?.toISOString();
+
+  test.each([
+    ["Wed, 30 Dec 2026 10:00:00 Z", "2026-12-30T10:00:00.000Z"],
+    ["2026-12-30T10:00:00z", "2026-12-30T10:00:00.000Z"],
+    ["Wed, 30 Dec 2026 10:00:00 gmt", "2026-12-30T10:00:00.000Z"],
+    ["Wed, 30 Dec 2026 10:00:00 GMT+9", "2026-12-30T01:00:00.000Z"],
+    ["Wed, 30 Dec 2026 10:00:00 -9:00", "2026-12-30T19:00:00.000Z"],
+    ["Wed, 30 Dec 2026 10:00:00 +0000 (UTC)", "2026-12-30T10:00:00.000Z"],
+    ["Wed Dec 30 10:00:00 +0000 2026", "2026-12-30T10:00:00.000Z"],
+    ["Wed Dec 30 10:00:00 JST 2026", "2026-12-30T01:00:00.000Z"],
+    ["Dec 30, 2026 10:00 AM EST", "2026-12-30T15:00:00.000Z"],
+    ["Wed, 30-Dec-2026 10:00:00 GMT", "2026-12-30T10:00:00.000Z"],
+    ["30-Dec-2026 10:00:00 +0000", "2026-12-30T10:00:00.000Z"],
+    ["30 Dec 2026 GMT", "2026-12-30T00:00:00.000Z"],
+  ])("%s says its zone", (raw, instant) => {
+    expect(inTokyo(raw)).toBe(instant);
+  });
+
+  test.each([
+    ["30-Dec-2026", "2026-12-29T15:00:00.000Z"],
+    ["12-30-2026", "2026-12-29T15:00:00.000Z"],
+    ["Dec 30, 2026 10:00 am", "2026-12-30T01:00:00.000Z"],
+    ["Wed Dec 30 10:00:00 2026", "2026-12-30T01:00:00.000Z"],
+  ])("%s does not", (raw, instant) => {
+    expect(inTokyo(raw)).toBe(instant);
+  });
+
+  test.each(["30 Dec 10:00 +0900", "Dec 30 10:00", "12-30 10:00:00 GMT"])(
+    "%s has no year",
+    (raw) => {
+      expect(inTokyo(raw)).toBeUndefined();
+    },
+  );
+});
+
 describe("tryParseFeedDate: relative timestamps", () => {
   test("resolves Japanese relative times against now", () => {
     expect(tryParseFeedDate("3分前", { now: NOW })?.toISOString()).toBe("2026-08-09T11:57:00.000Z");

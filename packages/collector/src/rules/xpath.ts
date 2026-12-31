@@ -183,7 +183,12 @@ const CALLABLE: ReadonlySet<string> = new Set(
 function unknownFunction(expression: string): string | null {
   const withoutText = expression.replace(/"[^"]*"|'[^']*'/g, "''");
   for (const [, name] of withoutText.matchAll(/([\w:.-]+)\s*\(/g)) {
-    if (name !== undefined && !CALLABLE.has(name.split("::").at(-1) as string)) return name;
+    // `1-count(b)` is a subtraction.
+    const called = name
+      ?.replace(/^[\d.-]+/, "")
+      .split("::")
+      .at(-1);
+    if (called && !CALLABLE.has(called)) return called;
   }
   return null;
 }
@@ -203,7 +208,7 @@ export function compileXPath(expression: string, options: XPathOptions = {}): Co
     throw new RuleError(`"${expression}" is not XPath 1.0: ${firstLine(error)}`);
   }
   const unknown = unknownFunction(expression);
-  if (unknown) throw new RuleError(`"${expression}" calls ${unknown}(), which XPath 1.0 lacks`);
+  if (unknown) throw new RuleError(`"${expression}" calls ${unknown}(), which is not supported`);
   const compiled: CompiledXPath = {
     evaluate<O>(node: XNode<O>): XPathResult<O> {
       const result = parsed.evaluate({

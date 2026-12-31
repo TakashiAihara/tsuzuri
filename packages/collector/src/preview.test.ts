@@ -48,5 +48,13 @@ describe("previewSubscription", () => {
         init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
       });
     expect(await preview(silent, {}, 20)).toEqual({ error: "timed out after 20 ms" });
+    // Or that nobody waits for any more, because the daemon is stopping.
+    const stop = new AbortController();
+    const stopped = previewSubscription(
+      { url: URL_A, kind: "feed", config: {} },
+      { fetcher: silent, timeoutMs: 5000, signal: stop.signal },
+    );
+    stop.abort(new Error("stopping"));
+    expect(await stopped).toEqual({ error: "stopping" });
   });
 });

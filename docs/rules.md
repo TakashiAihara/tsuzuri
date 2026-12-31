@@ -44,7 +44,7 @@ A field is filled in one of three ways:
 | Setting | Meaning |
 | --- | --- |
 | `from` | A selector for where the value is, or a list of them. The first that finds something counts |
-| `template` | The value written out around selectors in braces: `https://example.com/works/{id}`. Nothing if one of them finds nothing. `{{` and `}}` are the braces themselves. Without selectors it is a fixed value |
+| `template` | The value written out around selectors in braces: `https://example.com/works/{id}`. Nothing if one of them finds nothing. `{{` and `}}` are the braces themselves. Without selectors it is a fixed value. In `url` and `image` a value is escaped where it would break the address, and a selector gives the text of what it finds; for the address of a link write `{a/@href}` |
 | neither | Only for a feed: the value the feed gives the field |
 
 And then changed, if the rule says so:

@@ -1,5 +1,5 @@
 import { parseState } from "@tsuzuri/collector";
-import { sha256 } from "@tsuzuri/core";
+import { resolveImageUrl, sha256 } from "@tsuzuri/core";
 import {
   applyItemObject,
   forgetLoadedObjects,
@@ -280,7 +280,9 @@ function checkRow(raw: Record<string, unknown>): CheckedRow {
       publishedAtEstimated: raw.published_at_estimated,
       contentHtml,
       summary,
-      imageUrl: optional.image_url ?? null,
+      // Anything else would end up in an img of whoever lists the item. An
+      // article is not worth losing over its picture.
+      imageUrl: optional.image_url ? resolveImageUrl(optional.image_url) : null,
       searchText: toSearchText(title, contentHtml, summary),
       fetchedAt: raw.fetched_at,
       sourceId: raw.source_id,

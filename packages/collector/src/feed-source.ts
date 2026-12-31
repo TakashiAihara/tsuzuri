@@ -6,6 +6,8 @@ import {
   type FetchedItem,
   type FetchResult,
   feedRuleSchema,
+  resolveImageUrl,
+  resolveUrl,
 } from "@tsuzuri/core";
 
 import { decodeBody } from "./decode.ts";
@@ -96,7 +98,10 @@ function imageOf(entry: Record<string, unknown>): string | null {
   const isImage = (item: Record<string, unknown>) =>
     item["@_medium"] === "image" || String(item["@_type"] ?? "").startsWith("image/");
   // Media RSS, whose elements may sit in a group.
-  for (const media of [entry, ...all(entry["media:group"])]) {
+  const groups = [entry, ...all(entry["media:group"])];
+  // A video or a sound has its picture inside it.
+  const contents = groups.flatMap((group) => all(group["media:content"]));
+  for (const media of [...groups, ...contents]) {
     const candidates = [
       ...all(media["media:thumbnail"]),
       ...all(media["media:content"]).filter(isImage),
@@ -108,9 +113,14 @@ function imageOf(entry: Record<string, unknown>): string | null {
     }
   }
   // Atom, which writes an enclosure as one of the entry's links.
-  const enclosure = all(entry.link).find((link) => link["@_rel"] === "enclosure" && isImage(link));
-  if (enclosure) return text(enclosure["@_href"]);
-  return text(all(entry["itunes:image"])[0]?.["@_href"]);
+  const enclosures = all(entry.link).filter(
+    (link) => link["@_rel"] === "enclosure" && isImage(link),
+  );
+  for (const link of [...enclosures, ...all(entry["itunes:image"])]) {
+    const url = text(link["@_href"]);
+    if (url) return url;
+  }
+  return null;
 }
 
 type Fields = CompiledFields<XNode>;
@@ -137,12 +147,10 @@ function toRawItems(entries: unknown[], fields: Fields | null, fetchedAt: Date):
       summary: text(entry.description),
       imageUrl: (entry._image as string | null) ?? null,
     };
-    if (fields) {
-      const tree = entryTree(entry._entry as Record<string, unknown>);
-      items.push({ ...fields.fill(tree, item, fetchedAt), delivered: item });
-    } else {
-      items.push(item);
-    }
+    const filled = fields
+      ? fields.fill(entryTree(entry._entry as Record<string, unknown>), item, fetchedAt)
+      : item;
+    items.push({ ...filled, delivered: item });
   }
 
   return items;
@@ -164,9 +172,11 @@ export const feedSource = defineSource({
   },
 
   async fetchItems(ctx): Promise<FetchResult> {
+    let rule: FeedRule;
     let fields: Fields | null;
     try {
-      fields = compileRule(parseRule(feedRuleSchema, ctx.config));
+      rule = parseRule(feedRuleSchema, ctx.config);
+      fields = compileRule(rule);
     } catch (error) {
       if (!(error instanceof RuleError)) throw error;
       return { status: "failed", error: error.message, retryable: false };
@@ -212,12 +222,14 @@ export const feedSource = defineSource({
     }
 
     const contentType = response.headers.get("content-type");
+    // Where the feed really is, which is what links in it are relative to.
+    const baseUrl = response.url || ctx.url;
     const { text: decoded } = decodeBody(body, contentType);
 
     let entries: unknown[];
     try {
       // Without a base the parser drops links that are relative.
-      const options = { ...PARSER_OPTIONS, baseUrl: ctx.url, getExtraEntryFields };
+      const options = { ...PARSER_OPTIONS, baseUrl, getExtraEntryFields };
       const feed = looksLikeJson(decoded, contentType)
         ? extractFromJson(decoded, options)
         : extractFromXml(decoded, options);
@@ -244,13 +256,20 @@ export const feedSource = defineSource({
     // Kept trying like a feed that does not parse: either side may be put right.
     if (misfit) return { status: "failed", error: misfit, retryable: true };
 
-    const result: FetchResult = {
-      status: "fetched",
+    const openable = items.flatMap((item) => {
+      const url = resolveUrl(item.url, baseUrl);
       // No URL means no identity and nothing to open. Skipping one entry beats
       // failing the whole feed.
-      items: items.filter((item) => item.url),
-      contentHash: hash,
-    };
+      if (!url) return [];
+      return [{ ...item, url, imageUrl: item.imageUrl && resolveImageUrl(item.imageUrl, baseUrl) }];
+    });
+    if (rule.fields?.url && items.length > 0 && openable.length === 0) {
+      const example = items.find((item) => item.url)?.url;
+      const error = `fields.url found nothing that can be opened, for example "${example?.slice(0, 80)}"`;
+      return { status: "failed", error, retryable: true };
+    }
+
+    const result: FetchResult = { status: "fetched", items: openable, contentHash: hash };
     const etag = response.headers.get("etag");
     const lastModified = response.headers.get("last-modified");
     if (etag) result.etag = etag;

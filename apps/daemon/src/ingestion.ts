@@ -96,6 +96,7 @@ export function createIngestion(deps: IngestionDeps) {
     previewSubscription(subscription, {
       fetcher: deps.fetcher,
       timeoutMs: deps.config.FETCH_TIMEOUT_MS,
+      signal: deps.signal,
     });
 
   return { subscriptions, itemStates, collector, loads, preview };

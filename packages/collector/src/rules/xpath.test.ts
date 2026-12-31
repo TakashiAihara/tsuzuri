@@ -34,6 +34,7 @@ describe("compileXPath", () => {
     ["normalize-space(Title)", "Hello"],
     ["substring-after(media:thumbnail/@url, 'u')", "1"],
     ["count(*)", "3"],
+    ["4-count(*)", "1"],
   ])("%s", (expression, expected) => {
     expect(evaluate(expression)).toEqual(expected);
   });

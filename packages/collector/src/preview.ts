@@ -8,6 +8,8 @@ import { registry } from "./registry.ts";
 export type PreviewOptions = {
   fetcher: Fetcher;
   timeoutMs: number;
+  /** Ends it early, when whoever would answer is going away. */
+  signal?: AbortSignal | undefined;
   sources?: ReadonlyMap<SourceKind, Source>;
 };
 
@@ -21,19 +23,20 @@ export type PreviewResult = { items: NormalizedItem[] } | { error: string };
  */
 export async function previewSubscription(
   subscription: { url: string; kind: SourceKind; config: Record<string, unknown> },
-  { fetcher, timeoutMs, sources = registry }: PreviewOptions,
+  { fetcher, timeoutMs, signal, sources = registry }: PreviewOptions,
 ): Promise<PreviewResult> {
   const { url, kind, config } = subscription;
   const source = sources.get(kind);
   if (!source) return { error: `no implementation for kind "${kind}"` };
   const deadline = createDeadline(timeoutMs);
+  const ending = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
   try {
     const result = await source.fetchItems({
       url,
       config,
       state: { etag: null, lastModified: null, contentHash: null },
       fetch: (target, init) => fetcher(target, { ...init, deadline }),
-      signal: deadline.signal,
+      signal: ending,
     });
     if (result.status === "failed") return { error: result.error };
     if (result.status === "unchanged") return { items: [] };

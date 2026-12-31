@@ -84,8 +84,20 @@ const PLAIN_DATE =
 /** Seconds or milliseconds since 1970, which is how JSON APIs like to say it. */
 const EPOCH = /^(?:(\d{10})(?:\.\d+)?|(\d{13}))$/;
 
-/** How a timestamp ends that says which zone it is in: Z, +09:00, GMT, JST. */
-const ENDS_IN_ZONE = /(?:\dZ|[+-]\d{2}:?\d{2}|\b(?!AM\b|PM\b)[A-Z]{2,5})(?:\s*\([^)]*\))?\s*$/;
+/** An offset, with or without its minutes and the letters some put before it. */
+const OFFSET = /(?:GMT|UTC?)?\s*[+-]\d{1,2}(?::?\d{2})?(?!\d)/.source;
+const TIME = /\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?/.source;
+/**
+ * How a timestamp ends that says which zone it is in: `Z`, `+09:00`, `GMT+9`,
+ * `JST`. Only after a time, or "30-Dec-2026" would be in the zone -2026. The
+ * year can come last: "Wed Dec 30 10:00:00 +0000 2026".
+ */
+const SAYS_ZONE = new RegExp(
+  `(?:${TIME}\\s*(?:[ap]m\\b\\s*)?(?:${OFFSET}|(?![ap]m\\b)[a-z]{1,5}\\b)(?:\\s+\\d{4})?|\\s(?:GMT|UTC?|Z))` +
+    "(?:\\s*\\([^)]*\\))?\\s*$",
+  "i",
+);
+const CLOCK_TIME = new RegExp(`${TIME}\\s*(?:${OFFSET})?`, "gi");
 
 const RELATIVE_UNITS_MS: Record<string, number> = {
   second: 1000,
@@ -97,7 +109,7 @@ const RELATIVE_UNITS_MS: Record<string, number> = {
   year: 365 * 24 * HOUR_MS,
 };
 
-const JAPANESE_RELATIVE = /^(\d+)\s*(秒|分|時間|日|週間|か?月|年)\s*前$/;
+const JAPANESE_RELATIVE = /^(\d+)\s*(秒|分|時間|日|週間|[かヶケカ]?月|年)\s*前$/;
 const ENGLISH_RELATIVE =
   /^(?:about\s+)?(\d+|an?)\s+(second|minute|hour|day|week|month|year)s?\s+ago$/i;
 
@@ -108,8 +120,6 @@ const JAPANESE_UNIT_TO_MS: Record<string, number> = {
   日: RELATIVE_UNITS_MS.day as number,
   週間: RELATIVE_UNITS_MS.week as number,
   月: RELATIVE_UNITS_MS.month as number,
-  か月: RELATIVE_UNITS_MS.month as number,
-  ヶ月: RELATIVE_UNITS_MS.month as number,
   年: RELATIVE_UNITS_MS.year as number,
 };
 
@@ -143,7 +153,7 @@ function parseRelative(input: string, now: Date): Date | null {
 
   const ja = JAPANESE_RELATIVE.exec(input.trim());
   if (ja?.[1] && ja[2]) {
-    const unit = JAPANESE_UNIT_TO_MS[ja[2]];
+    const unit = JAPANESE_UNIT_TO_MS[ja[2].replace(/^[かヶケカ]/, "")];
     if (unit) return new Date(now.getTime() - Number(ja[1]) * unit);
   }
 
@@ -198,8 +208,8 @@ export function tryParseFeedDate(
  * engine then quietly makes it 2001.
  */
 function saysYear(raw: string): boolean {
-  const numbers = raw.replace(/\d{1,2}:\d{2}\S*|[+-]\d{4}\b/g, " ").match(/\d+/g) ?? [];
-  const namesMonth = /[a-z]{3}/i.test(raw);
+  const numbers = raw.replace(CLOCK_TIME, " ").match(/\d+/g) ?? [];
+  const namesMonth = /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(raw);
   return numbers.some((n) => n.length === 4) || numbers.length >= (namesMonth ? 2 : 3);
 }
 
@@ -236,13 +246,13 @@ function parseAbsolute(raw: string, assumeOffsetMinutes: number): Date | null {
 
   // Swap zone abbreviations the engine cannot read for numeric offsets.
   const withNumericZone = raw.replace(
-    /\b([A-Z]{2,4})\s*$/,
-    (match, abbrev: string) => TIMEZONE_ABBREVIATIONS[abbrev] ?? match,
+    /\b([A-Z]{2,4})(?=(?:\s+\d{4})?\s*$)/,
+    (abbrev) => TIMEZONE_ABBREVIATIONS[abbrev] ?? abbrev,
   );
 
   const parsed = new Date(withNumericZone);
   if (Number.isNaN(parsed.getTime()) || !saysYear(withNumericZone)) return null;
-  if (ENDS_IN_ZONE.test(withNumericZone)) return parsed;
+  if (SAYS_ZONE.test(withNumericZone)) return parsed;
   // "Aug 9, 2026 12:57" was read in the zone this process happens to run in.
   // What it says on the clock is right; the zone is the assumed one.
   return new Date(

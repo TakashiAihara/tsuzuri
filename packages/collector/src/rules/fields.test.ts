@@ -36,6 +36,17 @@ describe("filling fields", () => {
     expect(fill(rules, { section: "news" }).url).toBe("");
   });
 
+  test.each([
+    ["https://e.com/log?v={id}", "C# 13 & more", "https://e.com/log?v=C%23%2013%20%26%20more"],
+    ["https://e.com/{id}", "C# at 100%", "https://e.com/C%23 at 100%25"],
+    ["https://e.com/{id}", "%E6%97%A5/a", "https://e.com/%E6%97%A5/a"],
+    ["https://e.com{id}", "/a?b=1#c", "https://e.com/a?b=1#c"],
+    ["{id}&x=1", "https://e.com/?a=1", "https://e.com/?a=1&x=1"],
+  ])("what goes into the address %s stays in its place: %s", (template, id, url) => {
+    expect(fill({ url: { template } }, { id }).url).toBe(url);
+    expect(fill({ title: { template: "{id}" } }, { id }).title).toBe(id);
+  });
+
   test("a template without selectors is a fixed value", () => {
     expect(fill({ author: { template: "NHK" } }, {}).author).toBe("NHK");
   });
