@@ -81,7 +81,10 @@ function imageOf(entry: Record<string, unknown>): string | null {
   const isImage = (item: Record<string, unknown>) =>
     item["@_medium"] === "image" || String(item["@_type"] ?? "").startsWith("image/");
   // Media RSS, whose elements may sit in a group.
-  for (const media of [entry, ...all(entry["media:group"])]) {
+  const groups = [entry, ...all(entry["media:group"])];
+  // A video or a sound has its picture inside it.
+  const contents = groups.flatMap((group) => all(group["media:content"]));
+  for (const media of [...groups, ...contents]) {
     const candidates = [
       ...all(media["media:thumbnail"]),
       ...all(media["media:content"]).filter(isImage),
@@ -93,9 +96,14 @@ function imageOf(entry: Record<string, unknown>): string | null {
     }
   }
   // Atom, which writes an enclosure as one of the entry's links.
-  const enclosure = all(entry.link).find((link) => link["@_rel"] === "enclosure" && isImage(link));
-  if (enclosure) return text(enclosure["@_href"]);
-  return text(all(entry["itunes:image"])[0]?.["@_href"]);
+  const enclosures = all(entry.link).filter(
+    (link) => link["@_rel"] === "enclosure" && isImage(link),
+  );
+  for (const link of [...enclosures, ...all(entry["itunes:image"])]) {
+    const url = text(link["@_href"]);
+    if (url) return url;
+  }
+  return null;
 }
 
 function toRawItems(entries: unknown[]): RawItem[] {

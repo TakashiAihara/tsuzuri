@@ -160,6 +160,14 @@ describe("feedSource: the picture of an entry", () => {
       "the next one when the first names no address",
       '<media:thumbnail url=""/><media:content url="https://e.com/a.png?x=1&amp;y=2" type="image/png"/>',
     ],
+    [
+      "the picture inside a video",
+      '<media:content url="https://e.com/v.mp4" medium="video"><media:thumbnail url="https://e.com/a.png?x=1&amp;y=2"/></media:content>',
+    ],
+    [
+      "episode art after an empty one",
+      '<itunes:image/><itunes:image href="https://e.com/a.png?x=1&amp;y=2"/>',
+    ],
     ["a podcast's episode art", '<itunes:image href="https://e.com/a.png?x=1&amp;y=2"/>'],
   ])("takes %s", async (_name, elements) => {
     expect(await imageOf(rssWith(elements))).toBe("https://e.com/a.png?x=1&y=2");
