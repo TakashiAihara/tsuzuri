@@ -2,7 +2,7 @@
 
 A self-hosted feed reader built for a CLI and for AI agents, with first-class support for sites that do not publish a feed at all.
 
-> Status: early. Ingest, the CLI, hybrid search, the MCP server, interest scoring, article duplicate clustering and LLM enrichment work end to end. Digests, the web UI and the plugin layer are not built yet — see [Roadmap](#roadmap).
+> Status: early. Ingest, the CLI, hybrid search, the MCP server, interest scoring, article duplicate clustering and LLM enrichment work end to end, and there is a first web UI. Digests and the plugin layer are not built yet — see [Roadmap](#roadmap).
 
 ## Why another reader
 
@@ -61,6 +61,17 @@ tsuzuri mark <id>
 tsuzuri doctor                            # what is enabled, what is not
 tsuzuri rebuild                           # re-apply everything in storage to PostgreSQL
 ```
+
+To read in a browser, build the web UI once and open the daemon's address:
+
+```bash
+bun run build                             # after every update of tsuzuri
+open http://127.0.0.1:8787/ui/
+```
+
+`J` opens the next article, `Space` reads on, `Shift+A` marks the list read and `?` shows every key. The keys are Inoreader's. [docs/design/web-ui.md](docs/design/web-ui.md) says how it works.
+
+The daemon has no password. To read from a phone, put it behind a VPN or a reverse proxy that asks for one, and do not set `HOST` to an address that others can reach.
 
 Every command takes `--json` for scripting. Data goes to stdout, logs to stderr.
 
@@ -411,7 +422,7 @@ This narrows the exposure rather than eliminating it. The address is checked by 
 | P1 | Ingest (RSS/Atom/JSON Feed), storage, CLI, OPML import | done |
 | P2 | Embeddings, hybrid search (pgvector + PGroonga), MCP server | done |
 | P3 | Interest scoring, summarisation, translation, tagging, article duplicate clustering, digests | in progress |
-| P4 | Web UI (React + TanStack + shadcn/ui), packaging | |
+| P4 | Web UI (React + TanStack + shadcn/ui), packaging | in progress |
 | P5 | Source plugins: declarative YAML rules (CSS/XPath), TypeScript plugins, external generators | |
 | P6 | Headless rendering, LLM-based extraction and rule repair | |
 
@@ -426,9 +437,16 @@ bun test                    # unit tests; database tests skip without a DB
 bun run typecheck
 bun run lint
 
+# the web UI, reloading as it is edited, in front of a daemon that runs
+bun run --cwd apps/web dev
+
 # with the database tests
 docker compose up -d postgres
 TSUZURI_TEST_DATABASE_URL=postgres://tsuzuri:tsuzuri@localhost:5432/tsuzuri bun test
+
+# the web UI in Chrome, against a daemon with made-up feeds; empties the database it is given
+bun run build
+TSUZURI_E2E_DATABASE_URL=postgres://tsuzuri:tsuzuri@localhost:5432/tsuzuri bun run --cwd apps/web e2e
 ```
 
 Migrations are hand-written SQL in `packages/db/migrations`, and `packages/db/src/schema.ts` is a Drizzle mirror of them. `schema.test.ts` runs the SQL and then queries every table through the mirror, so the two cannot drift apart silently.
