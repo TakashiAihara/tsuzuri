@@ -205,9 +205,9 @@ test("articles are tagged by key, by picking them and by the whole search", asyn
     .click({ modifiers: ["Shift"], force: true });
   await expect(page.getByText("3 件を選択中")).toBeVisible();
   await page.keyboard.press("t");
-  await box.fill("技術メモ");
+  await box.fill("読書メモ");
   await page.keyboard.press("Enter");
-  await expect(page.getByText("3 件に「技術メモ」を付けました")).toBeVisible();
+  await expect(page.getByText("3 件に「読書メモ」を付けました")).toBeVisible();
   await picture(page, "tag-picked");
   // The bar for what is picked does not lie over an article that is opened.
   await page.keyboard.press("j");
@@ -222,7 +222,7 @@ test("articles are tagged by key, by picking them and by the whole search", asyn
   await page.keyboard.press("Escape");
   await expect(bar).toHaveCount(0);
 
-  await menu.getByRole("link", { name: /^技術メモ/ }).click();
+  await menu.getByRole("link", { name: /^読書メモ/ }).click();
   await expect(page.locator("li[data-item]")).toHaveCount(3);
   await picture(page, "tag-list");
 
@@ -231,19 +231,21 @@ test("articles are tagged by key, by picking them and by the whole search", asyn
   await page.keyboard.press("Shift+S");
   await expect(page.getByText(/^\d+ 件を選択中$/)).toBeVisible();
   await page.keyboard.press("t");
-  await box.fill("技術メモ");
+  await box.fill("記録");
   await page.keyboard.press("Enter");
-  await expect(page.getByText(/「技術メモ」を付けました$/)).toBeVisible();
+  await expect(page.getByText(/「記録」を付けました$/)).toBeVisible();
 
   await page.getByRole("button", { name: "タグの整理" }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "名前を変える: 技術メモ" }).click();
+  await dialog.getByRole("button", { name: "削除: 記録" }).click();
+  await expect(menu.getByRole("link", { name: /^記録/, includeHidden: true })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "名前を変える: 読書メモ" }).click();
   await dialog.getByRole("textbox").fill("あとで読む");
   await page.keyboard.press("Enter");
   await expect(dialog.getByRole("button", { name: "「あとで読む」に統合" })).toBeVisible();
   await picture(page, "tag-manage");
   await dialog.getByRole("button", { name: "「あとで読む」に統合" }).click();
-  await expect(menu.getByRole("link", { name: /^技術メモ/, includeHidden: true })).toHaveCount(0);
+  await expect(menu.getByRole("link", { name: /^読書メモ/, includeHidden: true })).toHaveCount(0);
   await dialog.getByRole("button", { name: "削除: あとで読む" }).click();
   await expect(dialog.getByText("まだタグがありません")).toBeVisible();
 });
