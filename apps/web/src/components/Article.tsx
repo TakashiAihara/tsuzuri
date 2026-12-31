@@ -1,0 +1,176 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import type { Source } from "@tsuzuri/api";
+import { Circle, CircleDot, ExternalLink, Star, X } from "lucide-react";
+import { useMemo } from "react";
+
+import { scopeLink } from "../address.ts";
+import { sanitize } from "../article/sanitize.ts";
+import { cn } from "../cn.ts";
+import { mark } from "../data/marks.ts";
+import { itemQuery, type ReaderItem } from "../data/queries.ts";
+import { locale, t } from "../i18n.ts";
+import { fullDate } from "../reading/dates.ts";
+import { feedName } from "../reading/tree.ts";
+import { Button, buttonStyle } from "../ui/button.tsx";
+import { LoadError } from "./states.tsx";
+
+/** One article in full. The row it came from says enough to draw all but the body. */
+export function Article(props: {
+  item: ReaderItem;
+  feeds: ReadonlyMap<string, Source>;
+  onClose?: (() => void) | undefined;
+}) {
+  const { item, feeds } = props;
+  const others = (item.clusterSize ?? 1) - 1;
+  return (
+    <article data-article className="px-4 py-5 md:px-8">
+      <div className="mx-auto max-w-[44rem]">
+        <h2 className="font-bold text-xl leading-normal md:text-2xl">
+          <a href={item.url} target="_blank" rel="noopener noreferrer" className="hover:underline">
+            {item.title ?? item.url}
+          </a>
+        </h2>
+        <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground text-sm">
+          {item.sourceIds.map((id) => {
+            const feed = feeds.get(id);
+            return (
+              feed && (
+                <Link
+                  key={id}
+                  {...scopeLink({ kind: "feed", id })}
+                  className="font-medium text-foreground hover:underline"
+                >
+                  {feedName(feed)}
+                </Link>
+              )
+            );
+          })}
+          {item.author && <span>{item.author}</span>}
+          <time
+            dateTime={item.publishedAt}
+            title={item.publishedAtEstimated ? t.estimatedDate : undefined}
+          >
+            {item.publishedAtEstimated && "≈ "}
+            {fullDate(item.publishedAt, locale)}
+          </time>
+          {others > 0 && <span>{t.otherReports(others)}</span>}
+        </p>
+        <div className="mt-3 -ml-2 flex flex-wrap gap-1">
+          <StarButton item={item} withText />
+          <ReadButton item={item} withText />
+          <a href={item.url} target="_blank" rel="noopener noreferrer" className={buttonStyle()}>
+            <ExternalLink />
+            {t.original}
+          </a>
+          {props.onClose && (
+            <Button className="ml-auto" onClick={props.onClose}>
+              <X />
+              {t.close}
+            </Button>
+          )}
+        </div>
+        <Body item={item} />
+      </div>
+    </article>
+  );
+}
+
+function Body({ item }: { item: ReaderItem }) {
+  const { data, error, refetch } = useQuery(itemQuery(item.id));
+  const contentHtml = data?.item.contentHtml ?? null;
+  const html = useMemo(() => (contentHtml ? sanitize().article(contentHtml) : ""), [contentHtml]);
+
+  if (error) return <LoadError error={error} retry={refetch} />;
+  if (!data) return <p className="mt-6 text-muted-foreground text-sm">{t.loading}</p>;
+  const { enrichment } = data;
+  const summary = data.item.summary;
+  return (
+    <>
+      {enrichment.summary && <Aside title={t.modelSummary} text={enrichment.summary} />}
+      {enrichment.translation && (
+        <Aside
+          title={t.translation(enrichment.translation.lang)}
+          text={`${enrichment.translation.title}\n${enrichment.translation.text}`}
+        />
+      )}
+      {html ? (
+        <div
+          className="article-body mt-6"
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: the body of an article is markup; sanitize() is what makes it safe
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      ) : (
+        <div className="article-body mt-6">
+          <p>{summary ?? <span className="text-muted-foreground">{t.noBody}</span>}</p>
+          <p>
+            <a href={item.url} target="_blank" rel="noopener noreferrer">
+              {t.readOriginal}
+            </a>
+          </p>
+        </div>
+      )}
+      {enrichment.tags.length > 0 && (
+        <ul className="mt-6 flex flex-wrap gap-1.5 text-muted-foreground text-xs">
+          {enrichment.tags.map((tag) => (
+            <li key={tag} className="rounded-full bg-muted px-2.5 py-1">
+              {tag}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+/** What a model wrote, told apart from what the author did. */
+function Aside({ title, text }: { title: string; text: string }) {
+  return (
+    <section className="mt-5 rounded-lg bg-muted px-4 py-3 text-sm leading-relaxed">
+      <h3 className="mb-1 font-medium text-muted-foreground text-xs">{title}</h3>
+      <p className="whitespace-pre-line">{text}</p>
+    </section>
+  );
+}
+
+type MarkButton = { item: ReaderItem; withText?: boolean; touch?: boolean };
+
+export function StarButton({ item, withText, touch }: MarkButton) {
+  const starred = item.starredAt !== null;
+  const label = starred ? t.unstar : t.star;
+  return (
+    <Button
+      size={touch ? "touch" : withText ? "default" : "icon"}
+      aria-label={label}
+      title={label}
+      aria-pressed={starred}
+      onClick={(event) => {
+        event.stopPropagation();
+        mark(item, { starred: !starred });
+      }}
+    >
+      <Star className={cn(starred && "fill-star text-star")} />
+      {(withText || touch) && t.show.starred}
+    </Button>
+  );
+}
+
+export function ReadButton({ item, withText, touch }: MarkButton) {
+  const read = item.readAt !== null;
+  const label = read ? t.markUnread : t.markRead;
+  const Icon = read ? Circle : CircleDot;
+  return (
+    <Button
+      size={touch ? "touch" : withText ? "default" : "icon"}
+      aria-label={label}
+      title={label}
+      onClick={(event) => {
+        event.stopPropagation();
+        mark(item, { read: !read });
+      }}
+    >
+      <Icon className={cn(!read && "text-primary")} />
+      {(withText || touch) && label}
+    </Button>
+  );
+}

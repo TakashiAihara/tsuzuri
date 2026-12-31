@@ -1,0 +1,170 @@
+@import "tailwindcss";
+
+/* The tokens shadcn/ui components are written against, for light and dark. */
+:root {
+  color-scheme: light dark;
+  --background: light-dark(oklch(0.995 0.002 90), oklch(0.19 0.008 260));
+  --foreground: light-dark(oklch(0.24 0.012 260), oklch(0.91 0.006 90));
+  --muted: light-dark(oklch(0.965 0.004 90), oklch(0.235 0.01 260));
+  --muted-foreground: light-dark(oklch(0.5 0.012 260), oklch(0.68 0.012 260));
+  --accent: light-dark(oklch(0.935 0.012 250), oklch(0.29 0.018 255));
+  --primary: light-dark(oklch(0.47 0.095 250), oklch(0.74 0.09 245));
+  --primary-foreground: light-dark(oklch(0.99 0 0), oklch(0.2 0.02 250));
+  --border: light-dark(oklch(0.9 0.006 90), oklch(0.32 0.012 260));
+  --star: light-dark(oklch(0.72 0.15 75), oklch(0.8 0.14 80));
+  --warning: light-dark(oklch(0.55 0.16 45), oklch(0.76 0.13 60));
+  --mark: light-dark(oklch(0.92 0.11 95), oklch(0.42 0.08 90));
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-border: var(--border);
+  --color-star: var(--star);
+  --color-warning: var(--warning);
+  --font-sans:
+    system-ui, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Noto Sans JP",
+    "Yu Gothic UI", sans-serif;
+}
+
+@layer base {
+  html {
+    /* What stays above the list: an article is scrolled to just below it. */
+    --bar: 3rem;
+    scroll-padding-top: var(--bar);
+    background: var(--background);
+    color: var(--foreground);
+    overflow-wrap: anywhere;
+    -webkit-text-size-adjust: 100%;
+  }
+  :focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 1px;
+  }
+  kbd {
+    font-family: ui-monospace, monospace;
+  }
+}
+
+/* The body of an article: markup of strangers, so styled by element. */
+@layer components {
+  .article-body {
+    font-size: calc(1.0625rem * var(--text-scale, 1));
+    line-height: 1.8;
+
+    > :first-child {
+      margin-top: 0;
+    }
+    p,
+    ul,
+    ol,
+    blockquote,
+    pre,
+    figure,
+    table,
+    dl {
+      margin-block: 1em;
+    }
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+      margin-block: 1.6em 0.6em;
+      font-weight: 650;
+      line-height: 1.45;
+    }
+    h1,
+    h2 {
+      font-size: 1.25em;
+    }
+    h3 {
+      font-size: 1.125em;
+    }
+    a {
+      color: var(--primary);
+      text-decoration: underline;
+      text-underline-offset: 0.2em;
+    }
+    ul,
+    ol {
+      padding-left: 1.5em;
+    }
+    ul {
+      list-style: disc;
+    }
+    ol {
+      list-style: decimal;
+    }
+    li {
+      margin-block: 0.3em;
+    }
+    blockquote {
+      border-left: 3px solid var(--border);
+      padding-left: 1em;
+      color: var(--muted-foreground);
+    }
+    img,
+    video {
+      display: inline-block;
+      max-width: 100%;
+      height: auto;
+      border-radius: 0.375rem;
+    }
+    figcaption {
+      margin-top: 0.4em;
+      color: var(--muted-foreground);
+      font-size: 0.85em;
+    }
+    /* Wide content scrolls by itself instead of widening the page. */
+    pre,
+    table {
+      display: block;
+      max-width: 100%;
+      overflow-x: auto;
+    }
+    pre {
+      border-radius: 0.5rem;
+      background: var(--muted);
+      padding: 0.9em 1em;
+      font-size: 0.85em;
+      line-height: 1.6;
+      overflow-wrap: normal;
+    }
+    code {
+      border-radius: 0.25rem;
+      background: var(--muted);
+      padding: 0.1em 0.3em;
+      font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+      font-size: 0.9em;
+    }
+    pre code {
+      background: none;
+      padding: 0;
+      font-size: inherit;
+    }
+    th,
+    td {
+      border: 1px solid var(--border);
+      padding: 0.35em 0.7em;
+      text-align: left;
+    }
+    hr {
+      margin-block: 2em;
+      border-color: var(--border);
+    }
+  }
+
+  .keyword {
+    border-radius: 0.2em;
+    background: var(--mark);
+    color: inherit;
+    padding-inline: 0.1em;
+  }
+}

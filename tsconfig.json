@@ -24,5 +24,6 @@
       "@tsuzuri/store": ["./packages/store/src/index.ts"]
     }
   },
-  "include": ["packages/*/src/**/*.ts", "apps/*/src/**/*.ts", "*.ts"]
+  "include": ["packages/*/src/**/*.ts", "apps/*/src/**/*.ts", "*.ts"],
+  "exclude": ["apps/web"]
 }
