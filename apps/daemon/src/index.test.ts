@@ -201,6 +201,41 @@ describeIfDb("the daemon process", () => {
       expect(await count()).toBe(1);
     }, 60_000);
 
+    test("a round that loses PostgreSQL gives up instead of waiting for ever", async () => {
+      slow = true;
+      const ending = round();
+      await until(() => hits > 0);
+      await handle.sql`
+        SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid() AND state = 'idle in transaction'
+      `;
+      const { code, said } = await ending;
+      slow = false;
+      expect(said).toContain("the round was given up");
+      expect(code).toBe(1);
+      expect((await round()).code).toBe(0);
+      expect(await count()).toBe(1);
+    }, 60_000);
+
+    test("an object that cannot be loaded makes the round fail", async () => {
+      await fileStorage(dir).put(
+        "items/dt=2000-01-01/20000101T000000Z-00000000.parquet",
+        new TextEncoder().encode("not parquet"),
+      );
+      // The daemon has started on this storage before a round ever does.
+      const { code, said } = await round();
+      expect(said).toContain("load failed");
+      expect(said).toContain("20000101T000000Z-00000000.parquet");
+      expect(code).toBe(1);
+    }, 60_000);
+
+    test("what falls due before the next round is fetched in this one", async () => {
+      await round();
+      // Due in an hour, give or take a tenth.
+      expect((await round({ ROUND_INTERVAL_SECONDS: "7000" })).said).toContain("fetch: 0 of 1");
+      expect((await round({ ROUND_INTERVAL_SECONDS: "8000" })).said).toContain("fetch: 1 of 1");
+    }, 60_000);
+
     test("the daemon does nothing by itself, and fetches when it is asked", async () => {
       const { code } = await withDaemon(onDemand, async (base) => {
         // The first test sees a fetch within this time.

@@ -125,7 +125,9 @@ bun run apps/daemon/src/round.ts
 
 It fetches what is due, loads it, embeds, clusters, rebuilds the interest profile and asks the chat model, with the same settings as the daemon. A step that fails does not keep the others from running, and makes the exit code 1. A round that is started while another one runs ends at once. After `ROUND_MAX_SECONDS` (300) it stops, and the next one goes on from there.
 
-Both need `SPOOL_ENABLED=false` where no disk outlives them, and a PostgreSQL connection that lasts for a session: behind a pooler that hands out connections by the transaction, nothing keeps two rounds apart.
+Set `ROUND_INTERVAL_SECONDS` (3600) to how far apart the schedule starts them. A round also fetches what falls due in the first half of that time, which would otherwise come a round late.
+
+The daemon needs `SPOOL_ENABLED=false` where no disk outlives it. On a new database, articles show as unread until it has started once, because a round leaves reads and stars to it.
 
 ### Search
 

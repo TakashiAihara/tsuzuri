@@ -23,10 +23,15 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     interrupted.abort();
   });
 }
+/** The database went away, and with it what keeps another round out. */
+const lost = new AbortController();
 const over = AbortSignal.any([
   interrupted.signal,
+  lost.signal,
   AbortSignal.timeout(config.ROUND_MAX_SECONDS * 1000),
 ]);
+
+const aheadMs = (config.ROUND_INTERVAL_SECONDS * 1000) / 2;
 
 let failed = false;
 /** A step that fails is reported, and the ones after it still get their turn. */
@@ -44,12 +49,12 @@ async function step(name: string, work: () => Promise<string>): Promise<void> {
   }
 }
 
-const parts = await startParts(config, over);
+const parts = await startParts(config, over, { marks: false });
 
 const run = await ifFree(parts.sql, "round", async () => {
   await step("fetch", async () => {
     const list = (await parts.subscriptions.list()).map(toCollectorSubscription);
-    const { subscriptions, busy } = await parts.collector.tick(list);
+    const { subscriptions, busy } = await parts.collector.tick(list, { aheadMs });
     if (busy) return "left to another process that is fetching";
     const failures = subscriptions.filter((result) => result.status === "failed").length;
     return `${subscriptions.length} of ${list.length} subscriptions, ${failures} failed`;
@@ -58,6 +63,8 @@ const run = await ifFree(parts.sql, "round", async () => {
   try {
     await parts.loads.load();
     console.error(`load: ${parts.loads.totals().inserted} new articles`);
+    const stoppedAt = parts.loads.last()?.stoppedAt;
+    if (stoppedAt) throw new Error(`stopped at ${stoppedAt.key}: ${stoppedAt.error}`);
   } catch (error) {
     console.error("load failed:", error);
     failed = true;
@@ -82,7 +89,7 @@ const run = await ifFree(parts.sql, "round", async () => {
     }
   });
   await step("interest", async () => {
-    await parts.interest.rebuildIfDue();
+    await parts.interest.rebuildIfDue(aheadMs);
     return config.INTEREST_SCORING_ENABLED ? "up to date" : "off";
   });
   await step("enrich", async () => {
@@ -97,19 +104,16 @@ const run = await ifFree(parts.sql, "round", async () => {
       if (pass.idle || over.aborted) return `${items} articles`;
     }
   });
+}).catch((error: unknown) => {
+  console.error("the round was given up:", error);
+  failed = true;
+  lost.abort();
+  return null;
 });
 
-if (!run.done) console.error("another round is running; nothing to do");
-if (over.aborted) {
-  console.error(
-    interrupted.signal.aborted ? "interrupted" : `stopped after ${config.ROUND_MAX_SECONDS} s`,
-  );
-}
-try {
-  await parts.itemStates.stop();
-} catch (error) {
-  console.error("reads and stars not written to storage yet:", error);
-  failed = true;
-}
-await parts.stop();
+if (run && !run.done) console.error("another round is running; nothing to do");
+if (interrupted.signal.aborted) console.error("interrupted");
+else if (run && over.aborted) console.error(`stopped after ${config.ROUND_MAX_SECONDS} s`);
+// Whatever still hangs on a connection that is gone does not hold this up.
+await Promise.race([parts.stop().catch(() => undefined), Bun.sleep(10_000)]);
 process.exit(failed ? 1 : 0);

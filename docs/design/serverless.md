@@ -103,12 +103,17 @@ A container's disk does not outlive it, so the spool cannot hold what has been a
 
 `round.ts` does one round: collect what is due, load, embed, cluster, score, enrich, within a time limit. It is made of the same parts as the daemon, and `LOOPS_ENABLED=false` keeps the daemon from doing any of it by itself.
 
-There are now two processes where the code counted on one. Advisory locks in PostgreSQL stand in for that, each held on a connection of its own:
+There are now two processes where the code counted on one. Advisory locks in PostgreSQL stand in for that. Each is held by a transaction that does nothing else, so losing the connection is noticed at once:
 
 - One round at a time.
 - One collector at a time. The service still fetches when it is asked to (`tsuzuri fetch`), with a collector made for that run, because one that lives on would trust a fetch state that a round has changed since.
 - The subscription list is read and written to `sources` by one process at a time. Otherwise a round that read the list just before a subscription was added would take it out of `sources` again.
+- One loader at a time.
 - Migrations.
+
+Reads and stars stay with the service alone. A round that restored them on a new database could overwrite one that is being made just then.
+
+A feed falls due an hour after it was fetched, give or take a tenth, and rounds are an hour apart. A round therefore also fetches what falls due in the first half hour after it. Without that, a third of the feeds missed every round. `ENRICH_MAX_ITEMS_PER_HOUR` stays what it says: after a round that used it up, the next one may find little left.
 
 The service keeps the subscription list in memory as the only one that changes it, so there is at most one instance of the service.
 

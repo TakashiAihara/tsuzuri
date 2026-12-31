@@ -66,7 +66,7 @@ export type InterestService = {
   stop: () => Promise<void>;
   status: () => Promise<InterestStatus>;
   /** Rebuild when the last one is INTEREST_REBUILD_INTERVAL_MINUTES old. What the loop does. */
-  rebuildIfDue: () => Promise<void>;
+  rebuildIfDue: (aheadMs?: number) => Promise<void>;
   /** Rebuild now. Throws when scoring is not in a state that can build one. */
   rebuild: () => Promise<{ clusters: number; signals: number }>;
   /** A ranked page, or null when scoring cannot run and the caller should fall back. */
@@ -280,7 +280,7 @@ export function createInterestService(deps: {
       wake = finish;
     });
 
-  async function tick(): Promise<void> {
+  async function tick(aheadMs = 0): Promise<void> {
     if (!config.INTEREST_SCORING_ENABLED) return;
     if (!embeddings.activeProvider()) return;
 
@@ -289,7 +289,8 @@ export function createInterestService(deps: {
 
     const due =
       lastBuiltAt === null ||
-      Date.now() - lastBuiltAt.getTime() >= config.INTEREST_REBUILD_INTERVAL_MINUTES * 60_000;
+      Date.now() + aheadMs - lastBuiltAt.getTime() >=
+        config.INTEREST_REBUILD_INTERVAL_MINUTES * 60_000;
     if (!due) return;
 
     await rebuildOnce();

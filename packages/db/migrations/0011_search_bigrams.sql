@@ -16,20 +16,24 @@
 -- Scripts written without spaces get no marks and match anywhere. A space next
 -- to a mark says nothing more and goes, so `iPhone15` finds `iPhone 15`.
 --
--- Greek and Cyrillic are in the range as well as Latin with its accents.
+-- Greek and Cyrillic are in the range as well as Latin with its accents. Greek
+-- writes a last sigma differently, and in capitals not, so it is made the same.
+--
+-- Only the first 100,000 characters, so that the work for one article has a
+-- bound. What comes after them is not found.
 CREATE FUNCTION search_key(input text) RETURNS text
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
 AS $$
   SELECT replace(replace(
     regexp_replace(
-      lower(
+      replace(lower(
         -- Asking first is four times cheaper than normalizing, and nearly all
         -- text is normalized already.
-        CASE WHEN input IS NFKC NORMALIZED
-          THEN replace(input, E'\x1f', ' ')
-          ELSE normalize(replace(input, E'\x1f', ' '), NFKC)
+        CASE WHEN left(input, 100000) IS NFKC NORMALIZED
+          THEN replace(left(input, 100000), E'\x1f', ' ')
+          ELSE normalize(replace(left(input, 100000), E'\x1f', ' '), NFKC)
         END
-      ),
+      ), 'ς', 'σ'),
       '([a-zß-ɏͰ-ԯ]+|[0-9]+)', E'\x1f\\1\x1f', 'g'
     ),
     E' \x1f', E'\x1f'), E'\x1f ', E'\x1f')
@@ -42,8 +46,8 @@ $$;
 --
 -- A tsvector holds at most 1 MB and refuses more, which would keep the article
 -- from being stored at all. 100,000 characters stay below that whatever they
--- are, and only what comes after them is not found. Words are cut at 64
--- characters for the same reason: a lexeme has a limit too.
+-- are; the cut is made again here because a key can be longer than its text.
+-- Words are cut at 64 characters for the same reason: a lexeme has a limit too.
 CREATE FUNCTION search_vector(key text) RETURNS tsvector
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
 AS $$

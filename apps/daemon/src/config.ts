@@ -40,6 +40,12 @@ const configSchema = z.object({
   ROUND_MAX_SECONDS: z.coerce.number().int().positive().default(300),
 
   /**
+   * How far apart the schedule starts rounds. What falls due in the first half
+   * of the time until the next one is done now rather than a round late.
+   */
+  ROUND_INTERVAL_SECONDS: z.coerce.number().int().positive().default(3600),
+
+  /**
    * Where reads, stars and skips wait until they are written to storage, which
    * is at most once a minute. Local disk, and one that outlives the process:
    * what is in here is not in storage yet.

@@ -65,6 +65,12 @@ export type TickResult = {
 export type TickOptions = {
   /** Ignore nextFetchAt and any backoff. A disabled subscription is still skipped. */
   force?: boolean;
+  /**
+   * Also fetch what falls due within this time. For ticks that are far apart:
+   * a feed that is due a minute after one would otherwise wait for a whole
+   * other gap.
+   */
+  aheadMs?: number;
 };
 
 /** The _runs/<runId>.json record of one flush. */
@@ -293,7 +299,7 @@ export function createCollector(deps: CollectorDeps) {
     sub: CollectorSubscription,
     state: CollectorState,
     tickStart: Date,
-    force: boolean,
+    { force = false, aheadMs = 0 }: TickOptions,
   ): Promise<FetchOutcome> => {
     const saved = state.subscriptions[sub.id];
     const effective = saved?.status ?? sub.status;
@@ -310,7 +316,7 @@ export function createCollector(deps: CollectorDeps) {
       effective === "degraded" ||
       (effective === "unsupported" && implementation !== undefined);
     if (!eligible) return { kind: "skip" };
-    if (!force && saved && new Date(saved.nextFetchAt).getTime() > tickStart.getTime()) {
+    if (!force && saved && new Date(saved.nextFetchAt).getTime() > tickStart.getTime() + aheadMs) {
       return { kind: "skip" };
     }
 
@@ -519,7 +525,7 @@ export function createCollector(deps: CollectorDeps) {
 
   const tickInner = async (
     subscriptions: CollectorSubscription[],
-    force: boolean,
+    options: TickOptions,
   ): Promise<TickResult> => {
     const state = await loadState();
     const tickStart = now();
@@ -550,7 +556,7 @@ export function createCollector(deps: CollectorDeps) {
         cursor += 1;
         const sub = unique[index];
         if (sub === undefined) continue;
-        outcomes[index] = await runSubscription(sub, state, tickStart, force);
+        outcomes[index] = await runSubscription(sub, state, tickStart, options);
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, unique.length) }, () => worker()));
@@ -640,7 +646,7 @@ export function createCollector(deps: CollectorDeps) {
       tickActive = true;
       return enqueue(async () => {
         try {
-          return await tickInner(subscriptions, options?.force ?? false);
+          return await tickInner(subscriptions, options ?? {});
         } finally {
           tickActive = false;
         }

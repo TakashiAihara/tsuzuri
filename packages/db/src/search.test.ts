@@ -393,6 +393,8 @@ describeIfDb("matching", () => {
     { name: "accents", term: "café", yes: ["Café au lait"], no: ["cafe", "caf"] },
     { name: "Cyrillic", term: "москва", yes: ["Москва"], no: ["Московский"] },
     { name: "quotes and backslashes", term: "a\\'b", yes: ["a\\'b"], no: ["ab", "a'b"] },
+    { name: "Greek capitals", term: "ΣΟΦΟΣ", yes: ["ο σοφος"], no: ["σοφοι"] },
+    { name: "decomposed Korean", term: "뉴스", yes: ["한국어 뉴스".normalize("NFD")], no: ["뉴"] },
     { name: "outside the BMP", term: "𠮷野家", yes: ["𠮷野家の牛丼"], no: ["吉野家"] },
   ];
   for (const { name, term, yes, no } of cases) {
