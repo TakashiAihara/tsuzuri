@@ -318,8 +318,8 @@ export function createItemStates(deps: ItemStatesDeps) {
 
     /**
      * Mark many items read, or unread again, and answer with the ones it
-     * changed. Those that are already so keep the time they have, and handing
-     * the answer back takes back exactly this.
+     * changed. Those that are already so keep the time they have, so marking
+     * the answer unread takes back this change and none before it.
      */
     markRead: async (itemIds: string[], read: boolean): Promise<string[]> => {
       const marks = await record(itemIds, (known) => {

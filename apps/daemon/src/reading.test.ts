@@ -304,6 +304,25 @@ describeIfDb("reading", () => {
       expect(await shown("")).toEqual(["late"]);
     });
 
+    test("leaves what was being stored while the list was read", async () => {
+      await add("seen", "blog", "2026-12-01T00:00:00Z");
+      let asOf = "";
+      await handle.sql.begin(async (tx) => {
+        await tx`
+          INSERT INTO items (id, url, canonical_url, published_at)
+          VALUES (${id("in-flight")}, 'https://e.com/f', 'https://e.com/f', '2026-12-01')
+        `;
+        await tx`
+          INSERT INTO item_sources (item_id, source_id)
+          VALUES (${id("in-flight")}, ${feeds.blog as string})
+        `;
+        const shownThen = await list("");
+        expect(shownThen.items.map((item) => name(item.id))).toEqual(["seen"]);
+        asOf = shownThen.asOf;
+      });
+      expect(await mark({ read: true, until: asOf })).not.toContain("in-flight");
+    });
+
     test("can be taken back exactly", async () => {
       await add("a", "blog", "2026-12-01T00:00:00Z");
       await add("read-before", "blog", "2026-12-01T00:00:00Z");
@@ -345,6 +364,25 @@ describeIfDb("reading", () => {
       ]);
     });
 
+    test("goes by every report in one subscription, which is not collapsed", async () => {
+      // Two reports of a story can end up in one feed when a second feed
+      // delivers an item that was stored already.
+      await add("top", "blog", "2026-12-01T09:00:00Z");
+      await add("focus", "blog", "2026-12-01T05:00:00Z");
+      await add("bottom", "blog", "2026-12-01T01:00:00Z");
+      await story("bottom", "top");
+      const { asOf } = await list("");
+      expect(await shown(`sourceId=${feeds.blog}`)).toEqual(["top", "focus", "bottom"]);
+      expect(
+        await mark({
+          read: true,
+          until: asOf,
+          sourceId: feeds.blog as string,
+          newerThan: id("focus"),
+        }),
+      ).toContain("top");
+    });
+
     test("ignores an id there is no item for", async () => {
       expect(await mark({ read: true, ids: [id("nothing")], scope: "item" })).toEqual([]);
       expect(await mark({ read: true, ids: [id("nothing")] })).toEqual([]);
@@ -357,6 +395,7 @@ describeIfDb("reading", () => {
         { read: false, until: "2026-12-01T00:00:00Z" },
         { read: true, ids: [id("a").slice(0, 8)] },
         { read: true, until: "yesterday" },
+        { read: true, until: "0000-01-01T00:00:00Z" },
         { read: true, until: "2026-12-01T00:00:00Z", label: "Tech", sourceId: feeds.blog },
       ]) {
         const response = await app.fetch(

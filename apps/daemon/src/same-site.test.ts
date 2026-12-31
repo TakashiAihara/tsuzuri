@@ -33,6 +33,14 @@ describe("refuseCrossSiteWrites", () => {
     ).toBe(200);
   });
 
+  test("does not mind a port that a proxy left out or spelled out", async () => {
+    const via = (host: string, origin: string) => status("POST", { host, origin });
+    expect(await via("nas.example", "http://nas.example:8080")).toBe(200);
+    expect(await via("reader.example:443", "https://reader.example")).toBe(200);
+    expect(await via("nas.example:9000", "http://nas.example:8080")).toBe(403);
+    expect(await via("nas.example", "http://other.example:8080")).toBe(403);
+  });
+
   test("refuses a page of another site", async () => {
     const host = "reader.example:8787";
     expect(await status("POST", { "sec-fetch-site": "cross-site" })).toBe(403);

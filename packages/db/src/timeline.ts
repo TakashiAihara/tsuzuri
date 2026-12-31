@@ -211,8 +211,10 @@ export async function unreadCounts(sql: postgres.Sql, userId: string): Promise<U
 export type UnreadSelection = {
   userId: string;
   sourceIds: readonly string[] | null;
-  /** Leave out what was stored after this instant: the reader has not been shown it. */
+  /** Leave out what was stored at or after this instant: the reader has not been shown it. */
   storedUntil: string;
+  /** Whether the list shows a story as one row. */
+  collapse: boolean;
   /** Only rows below this one in a newest-first list. */
   olderThan?: string | null;
   /** Only rows above it. */
@@ -232,7 +234,7 @@ export async function unreadItemIds(
   selection: UnreadSelection,
 ): Promise<string[]> {
   const { userId, sourceIds, olderThan, newerThan } = selection;
-  const rowsOnly = Boolean(olderThan || newerThan);
+  const rowsOnly = selection.collapse && Boolean(olderThan || newerThan);
   const rows = await sql<{ id: string }[]>`
     WITH picked AS (
       SELECT i.id, ic.cluster_id
@@ -240,7 +242,7 @@ export async function unreadItemIds(
       LEFT JOIN item_clusters ic ON ic.item_id = i.id
       LEFT JOIN clusters cl ON cl.id = ic.cluster_id
       WHERE ${carriedBy(sql, sourceIds)}
-        AND i.created_at <= ${selection.storedUntil}::timestamptz
+        AND i.created_at < ${selection.storedUntil}::timestamptz
         AND NOT EXISTS (
           SELECT 1 FROM item_state st
           WHERE st.item_id = i.id AND st.user_id = ${userId} AND st.read_at IS NOT NULL
@@ -273,13 +275,26 @@ export async function withStoryMembers(
 }
 
 /**
- * The database's clock, to the microsecond it stamps rows with. What a list
- * was read at, for `storedUntil`: the daemon's own clock may be another
- * machine's.
+ * A moment by which everything stored is visible, for `storedUntil`.
+ *
+ * Not simply now: a row is stamped with the start of the transaction that
+ * writes it, and the loader writes a whole object in one. Rows of a load that
+ * is still running are older than now and in no list yet. So when a
+ * transaction of this program is open, the moment is its start.
+ *
+ * By the database's clock and to the microsecond, as rows are stamped. The
+ * daemon's own clock may be another machine's.
  */
-export async function databaseNow(sql: postgres.Sql): Promise<string> {
-  const [row] = await sql<{ now: string }[]>`
-    SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS now
+export async function visibleUntil(sql: postgres.Sql): Promise<string> {
+  const [row] = await sql<{ at: string }[]>`
+    SELECT to_char(
+      least(clock_timestamp(), min(xact_start)) AT TIME ZONE 'UTC',
+      'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+    ) AS at
+    FROM pg_stat_activity
+    WHERE datname = current_database()
+      AND application_name = current_setting('application_name')
+      AND pid <> pg_backend_pid()
   `;
-  return (row as { now: string }).now;
+  return (row as { at: string }).at;
 }

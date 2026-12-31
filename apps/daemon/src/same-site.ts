@@ -11,6 +11,9 @@ import type { MiddlewareHandler } from "hono";
  *
  * A browser says where a request comes from, and a page cannot change that. The
  * CLI, the MCP server and curl say nothing, and are let through.
+ *
+ * Not covered: a site that points its own name at this address (DNS
+ * rebinding). To the browser, and here, it is then the daemon's own page.
  */
 export const refuseCrossSiteWrites: MiddlewareHandler = async (c, next) => {
   if (c.req.method === "GET" || c.req.method === "HEAD" || fromSameSite(c.req.raw)) {
@@ -28,5 +31,15 @@ function fromSameSite(request: Request): boolean {
   if (origin === null) return true;
   // A proxy in front may have put its own name into Host.
   const hosts = [request.headers.get("host"), request.headers.get("x-forwarded-host")];
-  return URL.canParse(origin) && hosts.includes(new URL(origin).host);
+  return (
+    URL.canParse(origin) && hosts.some((host) => host !== null && names(host, new URL(origin)))
+  );
+}
+
+/** Whether a Host header names an origin. Some proxies leave the port out of it. */
+function names(host: string, origin: URL): boolean {
+  const address = `${origin.protocol}//${host}`;
+  if (!URL.canParse(address)) return false;
+  const named = new URL(address);
+  return named.host === origin.host || (named.host === host && host === origin.hostname);
 }
