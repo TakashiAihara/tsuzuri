@@ -9,7 +9,6 @@ import {
   clusterMemberIds,
   type Database,
   DEFAULT_USER_ID,
-  databaseNow,
   hybridSearch,
   type ItemDetails,
   itemDetails,
@@ -20,6 +19,7 @@ import {
   type TagStatus,
   unreadCounts,
   unreadItemIds,
+  visibleUntil,
   withStoryMembers,
 } from "@tsuzuri/db";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
@@ -163,19 +163,21 @@ const listItemsSchema = z
     error: "starred items are listed by date",
   });
 
-/** As many as one key press may plausibly mark, and a body that still parses quickly. */
-const MAX_IDS = 20_000;
+/** Within what PostgreSQL can hold: the year 0 is a date in ISO 8601 and none there. */
+const instantSchema = z.iso
+  .datetime()
+  .refine((value) => new Date(value).getTime() >= 0, "before 1970");
 
 const itemsStateSchema = z.union([
   z.strictObject({
     read: z.boolean(),
-    ids: z.array(z.string().regex(/^[0-9a-f]{64}$/, "not a full item id")).max(MAX_IDS),
+    ids: z.array(z.string().regex(/^[0-9a-f]{64}$/, "not a full item id")),
     scope: z.enum(["item", "cluster"]).default("cluster"),
   }),
   z
     .strictObject({
       read: z.literal(true),
-      until: z.iso.datetime(),
+      until: instantSchema,
       ...scopeFields,
       olderThan: z.string().optional(),
       newerThan: z.string().optional(),
@@ -408,7 +410,7 @@ export function createApi(deps: ApiDeps) {
 
     const sourceIds = await scopeOf({ sourceId, label });
     // Before the list is read, so that nothing it lacks counts as shown.
-    const asOf = await databaseNow(rawSql);
+    const asOf = await visibleUntil(rawSql);
 
     const listRecent = () =>
       listTimeline(rawSql, {
@@ -599,6 +601,8 @@ export function createApi(deps: ApiDeps) {
       userId: DEFAULT_USER_ID,
       sourceIds: await scopeOf({ sourceId, label }),
       storedUntil: until,
+      // As GET /items shows it.
+      collapse: sourceId === undefined,
       ...bounds,
     });
     return c.json({ changed: await itemStates.markRead(unread, true) });

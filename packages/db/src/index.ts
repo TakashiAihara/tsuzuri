@@ -135,7 +135,6 @@ export {
 } from "./search.ts";
 export { type DroppedSource, projectSubscriptions } from "./subscriptions.ts";
 export {
-  databaseNow,
   type ItemDetails,
   itemDetails,
   type ListedItem,
@@ -145,5 +144,6 @@ export {
   type UnreadSelection,
   unreadCounts,
   unreadItemIds,
+  visibleUntil,
   withStoryMembers,
 } from "./timeline.ts";
