@@ -86,7 +86,7 @@ export const FEEDS: Feed[] = [
         title: `${TOWN_TITLES[n % TOWN_TITLES.length]}${n >= TOWN_TITLES.length ? ` (${n})` : ""}`,
         minutesAgo: 12 + n * 340,
         summary: JA[n % JA.length] as string,
-        html: picture(n) + paragraphs(JA, 8, n),
+        html: picture(n) + paragraphs(JA, 20, n),
       }),
       "town",
     ),

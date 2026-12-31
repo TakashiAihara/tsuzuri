@@ -93,6 +93,23 @@ describe("reading from the keyboard", () => {
     expect(testing.screen.getByText("Article 1")).toBeDefined();
   });
 
+  test("keys pressed faster than the page follows all count", async () => {
+    visit("/ui/");
+    await shows("Article 0");
+    await testing.act(async () => {
+      for (let n = 0; n < 4; n++) {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", code: "KeyJ" }));
+      }
+    });
+    await shows("Body of Article 3");
+    await testing.act(async () => {
+      history.back();
+      await Bun.sleep(20);
+    });
+    expect(openArticle()).toBeNull();
+    expect(location.pathname).toBe("/ui/");
+  });
+
   test("goes on into the next page of a long list", async () => {
     visit("/ui/");
     await shows("Article 0");

@@ -130,8 +130,7 @@ test("each display mode opens an article where it can be read", async ({ page })
     const article = page.locator("[data-open] [data-article]");
     await expect(article).toHaveCount(1);
     await expect(article.locator(".article-body")).toBeVisible();
-    const y = await top(article);
-    expect([mode, y >= 40 && y < 120]).toEqual([mode, true]);
+    await expect.poll(() => top(article), `where ${mode} shows it`).toBeCloseTo(48, -1);
     if (mode === "column") await picture(page, "mode-column-open");
     await fits(page);
     await page.keyboard.press("Escape");
@@ -213,6 +212,7 @@ test.describe("in the dark", () => {
   test.use({ colorScheme: "dark" });
   test("an article is light on dark", async ({ page }) => {
     await page.goto("label/技術");
+    await expect(row(page, "追記だけのログ")).toBeVisible();
     await page.keyboard.press("j");
     await expect(openEntry(page).locator(".article-body")).toBeVisible();
     await picture(page, "dark");

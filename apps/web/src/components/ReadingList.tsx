@@ -63,6 +63,14 @@ export function ReadingList(props: {
   const current = items[index];
   const openItem = items.find((item) => item.id === openId);
 
+  /**
+   * Where the keys are by now. The address follows a moment later, and a second
+   * key pressed within that moment has to count from here.
+   */
+  const at = useRef({ id: currentId, isOpen: openId !== undefined });
+  useLayoutEffect(() => {
+    at.current = { id: currentId, isOpen: openId !== undefined };
+  }, [currentId, openId]);
   /** Whether the open article is a step of its own in the browser's history. */
   const steppedIn = useRef(false);
   const history = useRouter().history;
@@ -71,19 +79,22 @@ export function ReadingList(props: {
   const wasOpen = useRef(false);
 
   const open = (item: ReaderItem) => {
+    const { id, isOpen } = at.current;
+    at.current = { id: item.id, isOpen: true };
     scrollTo.current = "open";
     setFocusId(item.id);
-    if (item.id !== openId) {
+    if (!isOpen || item.id !== id) {
       // From one article to the next is not a step for Back: it closes the
       // article, however many were read.
-      if (openId === undefined) steppedIn.current = true;
-      changeSearch({ item: item.id }, { replace: openId !== undefined });
+      if (!isOpen) steppedIn.current = true;
+      changeSearch({ item: item.id }, { replace: isOpen });
     }
     if (!item.readAt) mark(item, { read: true });
   };
 
   const close = () => {
-    if (!openId) return;
+    if (!at.current.isOpen) return;
+    at.current.isOpen = false;
     scrollTo.current = "focus";
     // The way Back would, or Back would have a step left that changes nothing.
     if (steppedIn.current) history.back();
@@ -96,7 +107,8 @@ export function ReadingList(props: {
     // Keys come faster than pages.
     if (going.current) return;
     let list = items;
-    let target = list[index < 0 ? (by === 1 ? 0 : -1) : index + by];
+    const from = list.findIndex((item) => item.id === at.current.id);
+    let target = list[from < 0 ? (by === 1 ? 0 : -1) : from + by];
     if (!target && by === 1 && hasMore) {
       going.current = true;
       try {
@@ -104,7 +116,7 @@ export function ReadingList(props: {
       } finally {
         going.current = false;
       }
-      target = list[index + 1];
+      target = list[from + 1];
     }
     if (target) arrive(target);
     else if (by === 1 && items.length > 0) say(t.endOfList);
@@ -114,6 +126,7 @@ export function ReadingList(props: {
     scrollTo.current = "focus";
     // Beside an open article the list moves on its own; within one it cannot.
     close();
+    at.current.id = item.id;
     setFocusId(item.id);
   };
 
@@ -144,7 +157,7 @@ export function ReadingList(props: {
     focusNext: () => step(1, focus),
     focusPrevious: () => step(-1, focus),
     toggleOpen: () => {
-      if (openId) close();
+      if (at.current.isOpen) close();
       else if (current) open(current);
     },
     close,
