@@ -201,7 +201,12 @@ function forAddress(value: string, before: string): string {
   if (before.includes("?")) return encodeURIComponent(value);
   // An address itself, or the path of one.
   if (before === "" || value.startsWith("/")) return value;
-  return value.replace(/%(?![\da-f]{2})/gi, "%25").replaceAll("#", "%23");
+  // No address has a space in it, so this is a name: "What? Now".
+  if (value.includes(" ")) return encodeURIComponent(value);
+  return value
+    .replace(/%(?![\da-f]{2})/gi, "%25")
+    .replaceAll("#", "%23")
+    .replace(/\?$/, "%3F");
 }
 
 /**
