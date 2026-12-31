@@ -19,7 +19,7 @@ import { ALL } from "../reading/scope.ts";
 import { changeView, viewOf } from "../reading/view.ts";
 import { Button } from "../ui/button.tsx";
 import { useElsewhere } from "./elsewhere.ts";
-import { ReadingList } from "./ReadingList.tsx";
+import { beyond, ReadingList } from "./ReadingList.tsx";
 import { LoadError } from "./states.tsx";
 import { useFeeds, useScopeName } from "./subscriptions.ts";
 import { TopBar } from "./TopBar.tsx";
@@ -122,10 +122,7 @@ export function SearchPage() {
           headings={false}
           hasMore={false}
           loadMore={async () => items}
-          markBeyond={(item, side) => {
-            const index = items.indexOf(item);
-            markItems(side === "above" ? items.slice(0, index) : items.slice(index + 1));
-          }}
+          markBeyond={(item, side) => markItems(beyond(items, item, side))}
           empty={<p className="p-10 text-center text-muted-foreground text-sm">{t.noMatches(q)}</p>}
         />
       )}

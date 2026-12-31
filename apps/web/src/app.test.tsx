@@ -617,3 +617,26 @@ test("taking back the many marks the story of what was opened since again", asyn
   await shows("Unread again.");
   expect(daemon.changes.at(-1)).toEqual({ path: `/items/${id(2)}/state`, body: { read: true } });
 });
+
+test("nothing is above an article that is not among the results", async () => {
+  visit(`/ui/search?q=Article%205&item=${id(3)}`);
+  await shows("Body of Article 3");
+  await shows("Article 50");
+  await press("m", { ctrlKey: true });
+  await shows("Nothing to mark.");
+  expect(daemon.items.filter((entry) => entry.readAt)).toHaveLength(0);
+});
+
+test("new articles are offered in the order that has them on top, and in no other", async () => {
+  visit("/ui/");
+  await shows("Article 0");
+  daemon.items.unshift({ ...item(-5, "blog"), id: id(99), title: "Article just in" });
+  await testing.act(() => queryClient.invalidateQueries({ queryKey: ["newest"] }));
+  await testing.screen.findByRole("button", { name: "New articles" });
+  const { views } = await import("./data/settings.ts");
+  await testing.act(async () => views.set({ all: { sort: "oldest" } }));
+  await eventually(() =>
+    expect(testing.screen.queryByRole("button", { name: "New articles" })).toBeNull(),
+  );
+  await testing.act(async () => views.set({}));
+});

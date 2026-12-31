@@ -107,7 +107,7 @@ export const listQuery = (list: List) =>
 /** The newest item there is now, to tell whether a list has fallen behind. */
 export const newestQuery = (list: List) =>
   queryOptions({
-    queryKey: ["newest", scopeKey(list.scope), list.show] as const,
+    queryKey: ["newest", scopeKey(list.scope), list.show, list.sort] as const,
     queryFn: async () => {
       const { items } = await api.items({ ...listParams({ ...list, sort: "newest" }), limit: 1 });
       return items[0] ?? null;

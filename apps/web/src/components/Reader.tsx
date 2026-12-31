@@ -24,7 +24,7 @@ import { nextUnread } from "../reading/tree.ts";
 import { changeView, viewOf } from "../reading/view.ts";
 import { Button } from "../ui/button.tsx";
 import { useElsewhere } from "./elsewhere.ts";
-import { ReadingList } from "./ReadingList.tsx";
+import { beyond, ReadingList } from "./ReadingList.tsx";
 import { LoadError } from "./states.tsx";
 import { useFeeds, useScopeName, useTree } from "./subscriptions.ts";
 import { TopBar } from "./TopBar.tsx";
@@ -88,11 +88,7 @@ function ScopeReader({ scope }: { scope: Scope }) {
   const markBeyond = (item: ReaderItem, side: "above" | "below") => {
     if (!first) return;
     if (!isDated) {
-      // -1 for one that is open and not in the list, which stands above it.
-      const index = items.indexOf(item);
-      markMany(
-        unreadIds(side === "above" ? items.slice(0, Math.max(0, index)) : items.slice(index + 1)),
-      );
+      markMany(unreadIds(beyond(items, item, side)));
       return;
     }
     const older = (side === "below") === (view.sort === "newest");

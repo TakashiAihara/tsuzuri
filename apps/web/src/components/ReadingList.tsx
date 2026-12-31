@@ -353,6 +353,19 @@ export function ReadingList(props: {
   );
 }
 
+/**
+ * What is loaded above or below an item. One that is open but not in the list
+ * stands above all of it.
+ */
+export function beyond(
+  items: readonly ReaderItem[],
+  item: ReaderItem,
+  side: "above" | "below",
+): readonly ReaderItem[] {
+  const index = items.findIndex((other) => other.id === item.id);
+  return side === "above" ? items.slice(0, Math.max(0, index)) : items.slice(index + 1);
+}
+
 type Goal = {
   id: string;
   /** Open, and to be read from its top; or a row, which only has to be in sight. */
