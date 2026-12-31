@@ -44,6 +44,8 @@ export const rawItemSchema = z.object({
   contentHtml: z.string().nullable().default(null),
   /** Short teaser, if distinct from the body. */
   summary: z.string().nullable().default(null),
+  /** The picture that stands for the item in a list, if the source names one. */
+  imageUrl: z.string().nullable().default(null),
 });
 export type RawItem = z.infer<typeof rawItemSchema>;
 
@@ -61,6 +63,7 @@ export type NormalizedItem = {
   publishedAtEstimated: boolean;
   contentHtml: string | null;
   summary: string | null;
+  imageUrl: string | null;
 };
 
 /** Outcome of polling one source. */

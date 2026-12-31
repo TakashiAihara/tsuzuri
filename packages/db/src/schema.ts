@@ -84,6 +84,7 @@ export const items = pgTable(
 
     contentHtml: text("content_html"),
     summary: text("summary"),
+    imageUrl: text("image_url"),
     searchText: text("search_text").notNull().default(""),
     rawHtmlKey: text("raw_html_key"),
 

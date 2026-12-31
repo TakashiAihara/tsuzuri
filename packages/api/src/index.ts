@@ -88,6 +88,8 @@ export const itemSummarySchema = z.strictObject({
    * the only source that could have supplied one (D35).
    */
   summarySource: z.enum(["feed", "model"]),
+  /** The picture that stands for the item, when the subscription names one. */
+  imageUrl: z.string().nullable(),
   readAt: z.string().nullable(),
   starredAt: z.string().nullable(),
   /**
@@ -111,6 +113,8 @@ export const itemSchema = z.strictObject({
   publishedAtEstimated: z.boolean(),
   contentHtml: z.string().nullable(),
   summary: z.string().nullable(),
+  /** As on itemSummarySchema. */
+  imageUrl: z.string().nullable(),
   searchText: z.string(),
   rawHtmlKey: z.string().nullable(),
   fetchedAt: z.string(),
@@ -248,6 +252,8 @@ export const rankedItemSchema = z.strictObject({
   summary: z.string().nullable(),
   /** As on itemSummarySchema. */
   summarySource: z.enum(["feed", "model"]),
+  /** As on itemSummarySchema. */
+  imageUrl: z.string().nullable(),
   readAt: z.string().nullable(),
   starredAt: z.string().nullable(),
   interest: z.number(),

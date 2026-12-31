@@ -130,6 +130,55 @@ describe("feedSource: parsing", () => {
   });
 });
 
+describe("feedSource: the picture of an entry", () => {
+  async function imageOf(response: Response): Promise<string | null | undefined> {
+    const result = await feedSource.fetchItems(context(response));
+    if (result.status !== "fetched") throw new Error("expected fetched");
+    return result.items[0]?.imageUrl;
+  }
+  const rssWith = (elements: string) => xml(RSS.replace("</item>", `${elements}</item>`));
+
+  test.each([
+    ["a thumbnail", '<media:thumbnail url="https://e.com/a.png?x=1&amp;y=2"/>'],
+    [
+      "the first of several thumbnails",
+      '<media:thumbnail url="https://e.com/a.png?x=1&amp;y=2"/><media:thumbnail url="https://e.com/b.png"/>',
+    ],
+    [
+      "a thumbnail in a group",
+      '<media:group><media:thumbnail url="https://e.com/a.png?x=1&amp;y=2"/></media:group>',
+    ],
+    [
+      "media content that is a picture, not the video beside it",
+      '<media:content url="https://e.com/v.mp4" medium="video"/><media:content url="https://e.com/a.png?x=1&amp;y=2" medium="image"/>',
+    ],
+    [
+      "an enclosure that is a picture, not the audio beside it",
+      '<enclosure url="https://e.com/a.mp3" type="audio/mpeg"/><enclosure url="https://e.com/a.png?x=1&amp;y=2" type="image/png"/>',
+    ],
+    ["a podcast's episode art", '<itunes:image href="https://e.com/a.png?x=1&amp;y=2"/>'],
+  ])("takes %s", async (_name, elements) => {
+    expect(await imageOf(rssWith(elements))).toBe("https://e.com/a.png?x=1&y=2");
+  });
+
+  test("has none when the entry only shows one in its body", async () => {
+    expect(await imageOf(xml(RSS.replace("Full body", '<img src="/pixel.gif">')))).toBeNull();
+    expect(
+      await imageOf(rssWith('<enclosure url="https://e.com/a.mp3" type="audio/mpeg"/>')),
+    ).toBeNull();
+  });
+
+  test("reads it from JSON Feed", async () => {
+    const feed = JSON.parse(JSON_FEED);
+    feed.items[0].image = "https://e.com/a.png";
+    expect(
+      await imageOf(
+        new Response(JSON.stringify(feed), { headers: { "content-type": "application/json" } }),
+      ),
+    ).toBe("https://e.com/a.png");
+  });
+});
+
 describe("feedSource: change detection", () => {
   test("sends conditional headers when it has them", async () => {
     const ctx = context(xml(RSS), {

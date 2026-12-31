@@ -206,7 +206,7 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-const OPTIONAL_TEXT = ["title", "author", "guid", "content_html", "summary"] as const;
+const OPTIONAL_TEXT = ["title", "author", "guid", "content_html", "summary", "image_url"] as const;
 const STORED_TEXT: ReadonlySet<string> = new Set([
   "id",
   "url",
@@ -280,6 +280,7 @@ function checkRow(raw: Record<string, unknown>): CheckedRow {
       publishedAtEstimated: raw.published_at_estimated,
       contentHtml,
       summary,
+      imageUrl: optional.image_url ?? null,
       searchText: toSearchText(title, contentHtml, summary),
       fetchedAt: raw.fetched_at,
       sourceId: raw.source_id,

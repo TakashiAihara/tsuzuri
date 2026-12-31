@@ -16,6 +16,7 @@ function raw(overrides: Partial<RawItem> = {}): RawItem {
     publishedAtRaw: "2026-08-09T03:04:05Z",
     contentHtml: null,
     summary: null,
+    imageUrl: null,
     ...overrides,
   };
 }

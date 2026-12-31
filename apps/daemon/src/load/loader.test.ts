@@ -111,6 +111,21 @@ describeIfDb("loader", () => {
       expect(await count("loaded_objects")).toBe(2);
     });
 
+    test("reads an object written before image_url was a column beside one that has it", async () => {
+      const { image_url: _added, ...before } = ITEM_SCHEMA;
+      await storage.put(KEY_1, writeParquet([itemRow(ID_A)], before));
+      await put(KEY_2, [itemRow(ID_B, { image_url: "https://e.com/b.png" })]);
+
+      const result = await loader().loadPending();
+
+      expect(result).toMatchObject({ inserted: 2, rejected: 0, stoppedAt: null });
+      const rows = await handle.sql`SELECT id, image_url FROM items`;
+      expect(Object.fromEntries(rows.map((r) => [r.id, r.image_url]))).toEqual({
+        [ID_A]: null,
+        [ID_B]: "https://e.com/b.png",
+      });
+    });
+
     test("with nothing in storage it does nothing", async () => {
       expect(await loader().loadPending()).toEqual({
         objects: 0,

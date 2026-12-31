@@ -59,7 +59,37 @@ function getExtraEntryFields(entry: Record<string, unknown>) {
     _content: firstText(entry, ["content:encoded", "content", "description", "summary"]),
     _guid: firstText(entry, ["guid", "id"]),
     _rawDate: firstText(entry, ["pubDate", "published", "updated", "dc:date", "date"]),
+    _image: imageOf(entry),
   };
+}
+
+/** Every element of that name, whether the parser found none, one or several. */
+function all(value: unknown): Record<string, unknown>[] {
+  const list = Array.isArray(value) ? value : [value];
+  return list.filter((entry) => entry !== null && typeof entry === "object");
+}
+
+/**
+ * The picture an entry names for itself. What it merely shows in its body is
+ * not looked at: the first picture there is as often a tracking pixel or a
+ * share button.
+ */
+function imageOf(entry: Record<string, unknown>): string | null {
+  // JSON Feed.
+  const own = text(entry.image) ?? text(entry.banner_image);
+  if (own) return own;
+  // Media RSS, whose elements may sit in a group.
+  for (const media of [entry, ...all(entry["media:group"])]) {
+    const isImage = (item: Record<string, unknown>) =>
+      item["@_medium"] === "image" || String(item["@_type"] ?? "").startsWith("image/");
+    const found =
+      all(media["media:thumbnail"])[0] ??
+      all(media["media:content"]).find(isImage) ??
+      all(media.enclosure).find(isImage);
+    const url = text(found?.["@_url"]);
+    if (url) return url;
+  }
+  return text(all(entry["itunes:image"])[0]?.["@_href"]);
 }
 
 function toRawItems(entries: unknown[]): RawItem[] {
@@ -82,6 +112,7 @@ function toRawItems(entries: unknown[]): RawItem[] {
       publishedAtRaw: (entry._rawDate as string | null) ?? text(entry.published),
       contentHtml: (entry._content as string | null) ?? null,
       summary: text(entry.description),
+      imageUrl: (entry._image as string | null) ?? null,
     });
   }
 

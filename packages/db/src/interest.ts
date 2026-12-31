@@ -286,6 +286,7 @@ export type ScoredItem = {
   publishedAt: string;
   publishedAtEstimated: boolean;
   summary: string | null;
+  imageUrl: string | null;
   readAt: string | null;
   starredAt: string | null;
   interest: number;
@@ -402,6 +403,7 @@ export async function scoreItems(
            i.published_at AS "publishedAt",
            i.published_at_estimated AS "publishedAtEstimated",
            i.summary,
+           i.image_url AS "imageUrl",
            st.read_at AS "readAt",
            st.starred_at AS "starredAt",
            m.affinity_similarity AS "affinitySimilarity",
@@ -495,6 +497,7 @@ export async function explorationCandidates(
              i.published_at AS "publishedAt",
              i.published_at_estimated AS "publishedAtEstimated",
              i.summary,
+             i.image_url AS "imageUrl",
              st.read_at AS "readAt",
              st.starred_at AS "starredAt",
              ${sql.unsafe(LISTED_CLUSTER_SIZE)}::int AS "clusterSize",
@@ -526,6 +529,7 @@ export async function explorationCandidates(
            "publishedAt",
            "publishedAtEstimated",
            summary,
+           "imageUrl",
            "readAt",
            "starredAt",
            "clusterSize",

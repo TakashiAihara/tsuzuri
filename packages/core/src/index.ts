@@ -103,4 +103,4 @@ export {
   sourceKindSchema,
   sourceStatusSchema,
 } from "./types.ts";
-export { absolutizeHtml, canonicalUrl, resolveUrl } from "./url.ts";
+export { absolutizeHtml, canonicalUrl, resolveImageUrl, resolveUrl } from "./url.ts";

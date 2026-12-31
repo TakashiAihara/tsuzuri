@@ -422,6 +422,7 @@ export function createApi(deps: ApiDeps) {
         publishedAt: items.publishedAt,
         publishedAtEstimated: items.publishedAtEstimated,
         summary: items.summary,
+        imageUrl: items.imageUrl,
         readAt: itemState.readAt,
         starredAt: itemState.starredAt,
         // Same count as LISTED_CLUSTER_SIZE in @tsuzuri/db's interest.ts.
