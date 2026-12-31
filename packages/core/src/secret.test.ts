@@ -37,6 +37,10 @@ describe("namesCredential", () => {
     "PRIVATE-TOKEN",
     "access_token",
     "client_secret",
+    "accessToken",
+    "clientSecret",
+    "apiKey",
+    "privateKey",
   ])("%s does", (name) => {
     expect(namesCredential(name)).toBe(true);
   });

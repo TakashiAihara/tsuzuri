@@ -33,5 +33,6 @@ const CREDENTIAL =
   /^(proxy-)?authorization$|^cookie$|(^|[-_.])(key|token|secret|password|passwd|pwd|auth)$|api-?_?key$/i;
 
 export function namesCredential(name: string): boolean {
-  return CREDENTIAL.test(name);
+  // `accessToken` is `access-token`.
+  return CREDENTIAL.test(name.replace(/([a-z\d])([A-Z])/g, "$1-$2"));
 }

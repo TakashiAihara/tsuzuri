@@ -58,7 +58,7 @@ rows:
 fields:
   url: { template: "https://example.com/posts/{id}" }
   title: title
-  image: [images[0].url, thumbnail]
+  image: ["images[0].url", thumbnail]
   publishedAt: created_at
 ```
 
