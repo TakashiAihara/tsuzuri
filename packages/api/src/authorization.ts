@@ -9,8 +9,15 @@
 /** Well under the hour that such tokens last. */
 const KEEP_MS = 10 * 60_000;
 
-/** The headers for the next request. Rejects when the command does not work. */
-export type Authorize = () => Promise<Record<string, string>>;
+/** A command that asks a person something would otherwise hold up everything. */
+const TIMEOUT_MS = 30_000;
+
+/**
+ * The headers for the next request. Rejects when the command does not work.
+ * `fresh` is for after a refusal: the command may have printed a token with
+ * little time left.
+ */
+export type Authorize = (options?: { fresh?: boolean }) => Promise<Record<string, string>>;
 
 /** From TSUZURI_TOKEN_COMMAND, a shell command that prints a bearer token. */
 export function authorizeWith(
@@ -19,8 +26,8 @@ export function authorizeWith(
 ): Authorize {
   if (!command) return async () => ({});
   let kept: { headers: Promise<Record<string, string>>; until: number } | null = null;
-  return () => {
-    if (!kept || now() >= kept.until) {
+  return ({ fresh = false } = {}) => {
+    if (fresh || !kept || now() >= kept.until) {
       const made = { headers: run(command), until: now() + KEEP_MS };
       kept = made;
       // A failure is for whoever asked now, not for everybody for ten minutes.
@@ -34,9 +41,14 @@ export function authorizeWith(
 
 async function run(command: string): Promise<Record<string, string>> {
   // stdin is the protocol of the MCP server, and stderr is for a person.
-  const process = Bun.spawn(["sh", "-c", command], { stdin: "ignore", stderr: "inherit" });
+  const process = Bun.spawn(["sh", "-c", command], {
+    stdin: "ignore",
+    stderr: "inherit",
+    timeout: TIMEOUT_MS,
+  });
   const token = (await new Response(process.stdout).text()).trim();
   const code = await process.exited;
+  if (process.signalCode) throw new Error("TSUZURI_TOKEN_COMMAND took too long");
   if (code !== 0) throw new Error(`TSUZURI_TOKEN_COMMAND ended with exit code ${code}`);
   // Never the output itself: it may be most of a token.
   if (!/^[\x21-\x7e]+$/.test(token)) {

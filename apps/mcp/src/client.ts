@@ -37,16 +37,19 @@ export function createClient(options: ClientOptions) {
   const endpoint = options.endpoint.replace(/\/+$/, "");
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-  async function call<T>(path: string, init?: RequestInit & { signal?: AbortSignal }): Promise<T> {
+  async function send(
+    path: string,
+    init: (RequestInit & { signal?: AbortSignal }) | undefined,
+    fresh: boolean,
+  ): Promise<Response> {
     let authorization: Record<string, string>;
     try {
-      authorization = (await options.authorize?.()) ?? {};
+      authorization = (await options.authorize?.({ fresh })) ?? {};
     } catch (error) {
       throw new DaemonError(error instanceof Error ? error.message : String(error));
     }
-    let response: Response;
     try {
-      response = await fetch(`${endpoint}${path}`, {
+      return await fetch(`${endpoint}${path}`, {
         ...init,
         headers: {
           ...(init?.body ? { "content-type": "application/json" } : {}),
@@ -66,6 +69,13 @@ export function createClient(options: ClientOptions) {
         }`,
       );
     }
+  }
+
+  async function call<T>(path: string, init?: RequestInit & { signal?: AbortSignal }): Promise<T> {
+    let response = await send(path, init, false);
+    // The token may have run out. A refusal reached nobody, so asking again is
+    // safe for a change as well.
+    if (response.status === 401 && options.authorize) response = await send(path, init, true);
 
     const text = await response.text();
 

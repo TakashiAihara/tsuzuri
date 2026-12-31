@@ -462,6 +462,30 @@ describe("daemon unavailable", () => {
     expect(JSON.stringify(result.content)).toMatch(/non-JSON body/);
   });
 
+  test("asks once more with a fresh token when the one it has is refused", async () => {
+    const seenTokens: (string | null)[] = [];
+    routes["/items/x"] = (request) => {
+      const token = request.headers.get("authorization");
+      seenTokens.push(token);
+      return token === "Bearer 2"
+        ? Response.json({ item: article() })
+        : Response.json({ error: "who are you" }, { status: 401 });
+    };
+    let made = 1;
+    const client = createClient({
+      endpoint: `http://127.0.0.1:${daemon.port}`,
+      authorize: async ({ fresh } = {}) => {
+        if (fresh) made += 1;
+        return { authorization: `Bearer ${made}` };
+      },
+    });
+    expect((await client.getItem("x")).item.id).toBe(ID);
+    expect(seenTokens).toEqual(["Bearer 1", "Bearer 2"]);
+    // Refused twice is refused.
+    made = 5;
+    await expect(client.getItem("x")).rejects.toThrow("who are you");
+  });
+
   test("says the daemon is unreachable rather than failing opaquely", async () => {
     const server = createMcpServer(createClient({ endpoint: "http://127.0.0.1:1" }));
     const client = new Client({ name: "test", version: "0" });
