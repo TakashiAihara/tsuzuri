@@ -183,7 +183,12 @@ const CALLABLE: ReadonlySet<string> = new Set(
 function unknownFunction(expression: string): string | null {
   const withoutText = expression.replace(/"[^"]*"|'[^']*'/g, "''");
   for (const [, name] of withoutText.matchAll(/([\w:.-]+)\s*\(/g)) {
-    if (name !== undefined && !CALLABLE.has(name.split("::").at(-1) as string)) return name;
+    // `1-count(b)` is a subtraction.
+    const called = name
+      ?.replace(/^[\d.-]+/, "")
+      .split("::")
+      .at(-1);
+    if (called && !CALLABLE.has(called)) return called;
   }
   return null;
 }
@@ -203,7 +208,7 @@ export function compileXPath(expression: string, options: XPathOptions = {}): Co
     throw new RuleError(`"${expression}" is not XPath 1.0: ${firstLine(error)}`);
   }
   const unknown = unknownFunction(expression);
-  if (unknown) throw new RuleError(`"${expression}" calls ${unknown}(), which XPath 1.0 lacks`);
+  if (unknown) throw new RuleError(`"${expression}" calls ${unknown}(), which is not supported`);
   const compiled: CompiledXPath = {
     evaluate<O>(node: XNode<O>): XPathResult<O> {
       let result: xpath.XPathEvaluationResult;
@@ -228,4 +233,40 @@ export function compileXPath(expression: string, options: XPathOptions = {}): Co
 
 function firstLine(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).split("\n", 1)[0] ?? "";
+}
+
+const OPERATORS: ReadonlySet<string> = new Set(["and", "or", "div", "mod"]);
+
+/**
+ * A path in the expression that starts from the top of the document, or null.
+ * One in brackets of its own does not count: `(//h1)[1]` says that the top is
+ * meant.
+ */
+export function pathFromTop(expression: string): string | null {
+  const tokens = [...expression.matchAll(/"[^"]*"|'[^']*'|[\p{L}_][\p{L}\p{N}_:.-]*|\/\/?|\S/gu)];
+  /** For each open bracket, whether it is around a path on purpose. */
+  const open: boolean[] = [];
+  let before: string | undefined;
+  for (const { 0: token, index } of tokens) {
+    const isCall = before !== undefined && /^[\p{L}_]/u.test(before) && !OPERATORS.has(before);
+    if (token === "(") open.push((open.at(-1) ?? false) || !isCall);
+    else if (token === ")") open.pop();
+    const starts =
+      before === undefined || /^[(,|=<>+[-]$/.test(before) || OPERATORS.has(before as string);
+    if (token.startsWith("/") && starts && !open.at(-1)) {
+      return /^[^\s|,)\]]+/.exec(expression.slice(index))?.[0] ?? token;
+    }
+    before = token;
+  }
+  return null;
+}
+
+/**
+ * Whether the expression is a path from the top and nothing else, such as
+ * `(//h1)[1]/a`, so that it finds the same wherever it is asked.
+ */
+export function selectsFromTop(expression: string): boolean {
+  const [, inside, steps] =
+    /^\(\s*(\/[^()|]*)\)((?:\[[^\]]*\]|\/\/?[\w@*:-]+)*)$/.exec(expression) ?? [];
+  return inside !== undefined && steps !== undefined;
 }

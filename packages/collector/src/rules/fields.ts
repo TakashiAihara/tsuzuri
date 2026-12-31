@@ -99,7 +99,13 @@ export function compileFields<Row>(
           return `${where} found the same page in all ${values.length} rows, "${example.slice(0, 80)}"`;
         }
         if (field === "publishedAt" && values.every((v) => !readDate(v, rule, fetchedAt))) {
-          return `${where} found no date that can be read, for example "${example.slice(0, 80)}"`;
+          const found = tryParseFeedDate(example, {
+            maxFutureMs: Infinity,
+            minInstant: new Date(0),
+          })
+            ? "only dates too far from now to be believed"
+            : "no date that can be read";
+          return `${where} found ${found}, for example "${example.slice(0, 80)}"`;
         }
       }
       return null;
@@ -119,6 +125,9 @@ function readDate(value: string, rule: FieldRule, now: Date): Date | null {
   });
 }
 
+/** Longer than any article; `with: "$&$&"` doubles a text at every step. */
+const MAX_LENGTH = 5_000_000;
+
 function compileValue<Row>(
   field: ItemField,
   rule: FieldRule,
@@ -134,6 +143,11 @@ function compileValue<Row>(
     for (const { pattern, replacement } of replacements) {
       if (value === null) break;
       value = tidy(field, value.replace(pattern, replacement));
+      if (value !== null && value.length > MAX_LENGTH) {
+        throw new RuleError(
+          `fields.${field}: replace made it longer than ${MAX_LENGTH} characters`,
+        );
+      }
     }
     return value;
   };
@@ -145,16 +159,23 @@ function compileOrigin<Row>(
   language: SelectorLanguage<Row>,
 ): (row: Row, item: RawItem) => string | null {
   if (rule.template !== undefined) {
+    const isAddress = field === "url" || field === "image";
+    // What goes into an address is not one: `?v={h2}` means what the h2 says.
+    const inside: ItemField = isAddress ? "title" : field;
     const parts = parseTemplate(rule.template).map((part) =>
-      typeof part === "string" ? part : language(part.selector, field),
+      typeof part === "string" ? part : language(part.selector, inside),
     );
     return (row) => {
       let written = "";
       for (const part of parts) {
-        const value = typeof part === "string" ? part : tidy(field, part(row, field));
+        if (typeof part === "string") {
+          written += part;
+          continue;
+        }
+        const value = tidy(field, part(row, inside));
         // Half a URL is worse than none.
         if (value === null) return null;
-        written += value;
+        written += isAddress ? forAddress(value, written) : value;
       }
       return written;
     };
@@ -170,6 +191,17 @@ function compileOrigin<Row>(
     };
   }
   return (_row, item) => item[KEYS[field]];
+}
+
+/**
+ * A value as it goes into an address after `before`. As it is, "C# 13" and
+ * "C# 14" would both end at the "#", and be the same article.
+ */
+function forAddress(value: string, before: string): string {
+  if (before.includes("?")) return encodeURIComponent(value);
+  // An address itself, or the path of one.
+  if (before === "" || value.startsWith("/")) return value;
+  return value.replace(/%(?![\da-f]{2})/gi, "%25").replaceAll("#", "%23");
 }
 
 /**

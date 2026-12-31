@@ -5,6 +5,7 @@ import { compileJsonPath, parseJson } from "./json-path.ts";
 
 const DOCUMENT = {
   title: "top",
+  "@type": "Thing",
   data: {
     items: [
       { id: 1, tags: ["a", "b"] },
@@ -27,6 +28,7 @@ describe("compileJsonPath", () => {
     ["data.items[*].tags[*]", ["a", "b"]],
     ["data.items[1]['og:title']", ["two"]],
     ['data["items"][1]["og:title"]', ["two"]],
+    ["@type", ["Thing"]],
     ["['a.b']", ["dotted"]],
     ["['it\\'s']", ["quoted"]],
     ["@", [DOCUMENT]],

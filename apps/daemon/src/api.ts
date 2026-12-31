@@ -82,18 +82,23 @@ const urlSchema = z
   .and(storableText)
   .refine((url) => Buffer.byteLength(url) <= MAX_URL_BYTES, "too long");
 
-const everyText = (value: unknown, check: (text: string) => boolean): boolean => {
-  if (typeof value === "string") return check(value);
+/** Deeper than any rule. Without an end, a body of brackets overflows the stack. */
+const MAX_DEPTH = 20;
+const storableJson = (value: unknown, depth = 0): boolean => {
+  if (typeof value === "string") return isStorable(value);
   if (typeof value !== "object" || value === null) return true;
-  return Object.entries(value).every(([key, child]) => check(key) && everyText(child, check));
+  if (depth >= MAX_DEPTH) return false;
+  return Object.entries(value).every(
+    ([key, child]) => isStorable(key) && storableJson(child, depth + 1),
+  );
 };
 /**
  * A subscription's rule. Here only that it can be stored; what it may say is
  * for the implementation of its kind, which `subscriptions` asks.
  */
 const configSchema = z
-  .record(z.string(), z.json())
-  .refine((config) => everyText(config, isStorable), "not storable as text");
+  .record(z.string(), z.unknown())
+  .refine((config) => storableJson(config), "not storable as text, or nested too deep");
 
 const kindSchema = z.enum(["feed", "external", "rule", "plugin"]).default("feed");
 

@@ -1,11 +1,11 @@
 import type { FieldRules, ItemField, PageRule } from "@tsuzuri/core";
 import type { DefaultTreeAdapterTypes } from "parse5";
 
-import { decodeBody } from "../decode.ts";
+import { decodePage } from "../decode.ts";
 import { escapeText, htmlOf, meaningOf, outerHtml, parsePage } from "../html.ts";
 import { RuleError, type SelectorLanguage } from "./fields.ts";
 import { compileRowReader, type RowReader } from "./rows.ts";
-import { compileXPath, XNode } from "./xpath.ts";
+import { compileXPath, pathFromTop, selectsFromTop, XNode, type XPathResult } from "./xpath.ts";
 
 /** An element of a page, and what the addresses in it are relative to. */
 type PageRow = { node: XNode<DefaultTreeAdapterTypes.Node>; baseUrl: string };
@@ -21,15 +21,22 @@ const PURPOSE: Partial<Record<ItemField, "url" | "image" | "date">> = {
 const selectors: SelectorLanguage<PageRow> = (selector, field) => {
   // The most common slip in XPath, and one that looks right at first: every
   // article gets the title of the first one.
-  if (selector.startsWith("/")) {
+  const expression = compileXPath(selector, { html: true });
+  const path = pathFromTop(selector);
+  if (path !== null) {
     throw new RuleError(
-      `"${selector}" starts from the top of the page, not from the row; write ".${selector}" ` +
-        `for this row, or "(${selector})" if it is the whole page you mean`,
+      `"${path}" starts from the top of the page, not from the row; write ".${path}" ` +
+        `for this row, or "(${path})" if it is the whole page you mean`,
     );
   }
-  const expression = compileXPath(selector, { html: true });
+  // The same for every row, so looked for once a page and not once a row.
+  const once = selectsFromTop(selector)
+    ? new WeakMap<object, XPathResult<DefaultTreeAdapterTypes.Node>>()
+    : null;
   return ({ node, baseUrl }) => {
-    const result = expression.evaluate(node);
+    const page = node.ownerDocument ?? node;
+    const result = once?.get(page) ?? expression.evaluate(node);
+    once?.set(page, result);
     if ("value" in result) return field === "content" ? escapeText(result.value) : result.value;
     if (field === "content") return result.nodes.map((found) => htmlOf(found, baseUrl)).join("\n");
     const purpose = PURPOSE[field] ?? "text";
@@ -53,7 +60,7 @@ export function compileXPathRows(rule: XPathRows, fields: FieldRules): RowReader
     fields,
     language: selectors,
     split({ body, contentType, url }) {
-      const page = parsePage(decodeBody(body, contentType).text, url);
+      const page = parsePage(decodePage(body, contentType).text, url);
       const result = each.evaluate(page.tree);
       const nodes = "nodes" in result ? result.nodes : [];
       return {

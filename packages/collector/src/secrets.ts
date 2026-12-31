@@ -51,14 +51,13 @@ export function fetchSecretsFromEnv(env: Record<string, string | undefined>): Fe
 export type FilledRequest = {
   /** With the secrets in it. Goes to the network and nowhere else. */
   url: string;
-  /** The same for messages, robots.txt and whoever asks where an answer came from. */
+  /** The same for messages and for whoever asks where an answer came from. */
   shownUrl: string;
   /** Headers with a secret in them, which only its own site gets. */
   secretHeaders: Headers;
   /** The rest, which a redirect may take elsewhere. */
   plainHeaders: Headers;
-  /** The secrets in every way a site may write them back, longest first. */
-  written: readonly string[];
+  redactor: Redactor;
 };
 
 export function fillRequest(
@@ -92,92 +91,160 @@ export function fillRequest(
     filled.searchParams.set(name, fillSecrets(value, lookUp));
     shown.searchParams.set(
       name,
-      fillSecrets(value, () => "***"),
+      fillSecrets(value, () => HIDDEN),
     );
   }
-
-  // As the value is written in a header, in a URL and in JSON.
-  const written = [...used].flatMap((value) => [
-    value,
-    encodeURIComponent(value),
-    new URLSearchParams({ v: value }).toString().slice(2),
-    value.replaceAll("/", "\\/"),
-  ]);
   return {
     url: filled.toString(),
     shownUrl: shown.toString(),
     secretHeaders,
     plainHeaders,
-    written: [...new Set(written)].sort((a, b) => b.length - a.length),
+    redactor: createRedactor([...used]),
   };
 }
 
-export function redact(text: string, written: readonly string[]): string {
-  return written.reduce((rest, value) => rest.replaceAll(value, "***"), text);
-}
+const HIDDEN = "***";
+
+/** Takes the secrets of one request out of whatever comes back. */
+export type Redactor = {
+  /** Whether there is anything to take out at all. */
+  active: boolean;
+  found: (text: string) => boolean;
+  text: (text: string) => string;
+  /** The same for an error, with all that hangs on it. */
+  error: (error: unknown) => unknown;
+  /** The same for an answer, whose URL is then the one given. */
+  response: (response: Response, shownUrl: string) => Response;
+};
+
+/** Characters keys are made of that HTML has names for. */
+const NAMED: Record<string, string> = {
+  "&": "amp",
+  "+": "plus",
+  "/": "sol",
+  "=": "equals",
+  _: "lowbar",
+  "<": "lt",
+  ">": "gt",
+  '"': "quot",
+  "'": "apos",
+};
+/** No way of writing one character below is longer. */
+const LONGEST_CHARACTER = 12;
 
 /**
- * The answer as the rest of the program may see it.
- *
- * What is fetched is stored, and an API that is given a key in the URL likes to
- * answer with that URL: in its links, in an error. So nothing past this point
- * has a secret in it, wherever the site put it.
+ * One character of a secret in every way a site may write it back: as it is,
+ * in a URL, in JSON, in HTML. Taken out before anything is parsed, because
+ * after that `\u002B` is a plus again.
  */
-export function withoutSecrets(
-  response: Response,
-  shownUrl: string,
-  written: readonly string[],
-): Response {
-  if (written.length === 0) return response;
-  const headers = new Headers();
-  for (const [name, value] of response.headers) {
-    // The body below is not compressed any more, nor as long.
-    if (name === "content-encoding" || name === "content-length") continue;
-    headers.set(name, redact(value, written));
-  }
-  const empty = response.status === 204 || response.status === 304;
-  const clean = new Response(empty ? null : response.body?.pipeThrough(redactor(written)), {
-    status: response.status,
-    headers,
-  });
-  Object.defineProperty(clean, "url", { value: shownUrl });
-  return clean;
+function writtenCharacter(character: string): string {
+  const code = character.charCodeAt(0);
+  const hex = code
+    .toString(16)
+    .padStart(2, "0")
+    .replace(/[a-f]/g, (digit) => `[${digit}${digit.toUpperCase()}]`);
+  const ways = [
+    `\\\\?${RegExp.escape(character)}`,
+    `%(?:25){0,2}${hex}`,
+    `\\\\u00${hex}`,
+    `&#[xX]0{0,4}${hex};`,
+    `&#0{0,4}${code};`,
+  ];
+  const name = NAMED[character];
+  if (name) ways.push(`&${name};`);
+  return `(?:${ways.join("|")})`;
 }
 
-/** Piece by piece, so that whoever reads it can still stop at a size. */
-function redactor(written: readonly string[]): TransformStream<Uint8Array, Uint8Array> {
-  // One less than the longest: that much may be the start of a secret that the
-  // next piece ends.
-  const held = (written[0]?.length ?? 1) - 1;
-  // Byte for byte whatever the encoding is. Secrets are ASCII.
-  let rest = "";
-  return new TransformStream({
-    transform(chunk, controller) {
-      rest = redact(rest + Buffer.from(chunk).toString("latin1"), written);
-      const ready = rest.length - held;
-      if (ready <= 0) return;
-      controller.enqueue(new Uint8Array(Buffer.from(rest.slice(0, ready), "latin1")));
-      rest = rest.slice(ready);
-    },
-    flush(controller) {
-      if (rest) controller.enqueue(new Uint8Array(Buffer.from(rest, "latin1")));
-    },
-  });
-}
+export function createRedactor(secrets: readonly string[]): Redactor {
+  const longestFirst = secrets.toSorted((a, b) => b.length - a.length);
+  const pattern = new RegExp(
+    // Without a secret, what matches nothing.
+    longestFirst.map((secret) => [...secret].map(writtenCharacter).join("")).join("|") || "(?!)",
+    "g",
+  );
+  const active = secrets.length > 0;
+  const text = (value: string) => value.replace(pattern, HIDDEN);
+  const found = (value: string) => value.search(pattern) >= 0;
 
-/** Everything an error says: Bun, for one, puts the URL in a property as well. */
-export function redactError(error: unknown, written: readonly string[]): unknown {
-  if (written.length === 0 || !(error instanceof Error)) return error;
-  const fields = error as unknown as Record<string, unknown>;
-  for (const name of new Set(["message", "stack", ...Object.getOwnPropertyNames(error)])) {
-    const value = fields[name];
-    if (typeof value !== "string") continue;
-    Object.defineProperty(error, name, {
-      value: redact(value, written),
-      configurable: true,
-      writable: true,
+  const isClean = (error: Error): boolean =>
+    [...new Set(["message", "stack", ...Object.getOwnPropertyNames(error)])].every((name) => {
+      const value = (error as unknown as Record<string, unknown>)[name];
+      return typeof value !== "string" || !found(value);
+    }) && !(error.cause instanceof Error && !isClean(error.cause));
+
+  const error = (value: unknown): unknown => {
+    if (!active || !(value instanceof Error) || isClean(value)) return value;
+    // Another one, because Bun's own cannot be changed, and because it puts the
+    // URL in more places than the message.
+    const clean = new Error(text(value.message));
+    clean.name = value.name;
+    return clean;
+  };
+
+  /** Piece by piece, so that whoever reads it can still stop at a size. */
+  const body = (source: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> => {
+    const reader = source.getReader();
+    // As much of the end as may be the start of a secret that goes on in the
+    // next piece.
+    const held = (longestFirst[0]?.length ?? 0) * LONGEST_CHARACTER;
+    // Byte for byte whatever the encoding is. Secrets are ASCII.
+    let rest = "";
+    const take = (length: number): Uint8Array => {
+      let ready = "";
+      let at = 0;
+      for (const match of rest.matchAll(pattern)) {
+        if (match.index >= length) break;
+        ready += rest.slice(at, match.index) + HIDDEN;
+        at = match.index + match[0].length;
+      }
+      if (at < length) {
+        ready += rest.slice(at, length);
+        at = length;
+      }
+      rest = rest.slice(at);
+      return new Uint8Array(Buffer.from(ready, "latin1"));
+    };
+    return new ReadableStream({
+      async pull(controller) {
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) {
+              if (rest) controller.enqueue(take(rest.length));
+              controller.close();
+              return;
+            }
+            rest += Buffer.from(value).toString("latin1");
+            if (rest.length > held) {
+              controller.enqueue(take(rest.length - held));
+              return;
+            }
+          }
+        } catch (cause) {
+          // An answer that breaks off says which URL it was.
+          controller.error(error(cause));
+        }
+      },
+      cancel: (reason) => reader.cancel(reason),
     });
-  }
-  redactError(error.cause, written);
-  return error;
+  };
+
+  const response = (answer: Response, shownUrl: string): Response => {
+    if (!active) return answer;
+    const headers = new Headers();
+    for (const [name, value] of answer.headers) {
+      // The body below is not compressed any more, nor as long.
+      if (name === "content-encoding" || name === "content-length") continue;
+      headers.set(name, text(value));
+    }
+    const empty = [204, 205, 304].includes(answer.status) || answer.body === null;
+    const clean = new Response(empty ? null : body(answer.body as ReadableStream<Uint8Array>), {
+      status: answer.status,
+      headers,
+    });
+    Object.defineProperty(clean, "url", { value: shownUrl });
+    return clean;
+  };
+
+  return { active, found, text, error, response };
 }

@@ -69,8 +69,45 @@ export function decodeJson(input: Uint8Array, contentType: string | null): strin
 }
 
 export function decodeBody(input: Uint8Array, contentType?: string | null): DecodeResult {
-  let bytes = input;
+  const head = headOf(input, SNIFF_BYTES);
+  return decodeAs(input, [
+    XML_DECLARATION_ENCODING.exec(head)?.[1],
+    HTML_META_CHARSET.exec(head)?.[1],
+    charsetOf(contentType),
+  ]);
+}
 
+/** Whoever leaves the declaration further down than this has scripts before it. */
+const PAGE_SNIFF_BYTES = 32 * 1024;
+const NOT_MARKUP = /<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?(?:<\/\1|$)/gi;
+
+/**
+ * The same for a page, where the header comes first: that is how browsers do
+ * it, and a page that looks right in one was made with that in mind.
+ */
+export function decodePage(input: Uint8Array, contentType?: string | null): DecodeResult {
+  const head = headOf(input, PAGE_SNIFF_BYTES).replace(NOT_MARKUP, " ");
+  return decodeAs(input, [
+    charsetOf(contentType),
+    HTML_META_CHARSET.exec(head)?.[1],
+    XML_DECLARATION_ENCODING.exec(head)?.[1],
+  ]);
+}
+
+/**
+ * The declaration is ASCII-compatible in every encoding we care about, so
+ * looking for it as latin1 is safe even when the body is not.
+ */
+function headOf(bytes: Uint8Array, length: number): string {
+  return new TextDecoder("latin1" as EncodingLabel).decode(bytes.subarray(0, length));
+}
+
+function charsetOf(contentType: string | null | undefined): string | undefined {
+  return contentType ? CONTENT_TYPE_CHARSET.exec(contentType)?.[1] : undefined;
+}
+
+/** With the first of these encodings that there is, unless a BOM says it. */
+function decodeAs(bytes: Uint8Array, declared: (string | undefined)[]): DecodeResult {
   if (startsWith(bytes, UTF8_BOM)) {
     return { text: decodeWith(bytes.subarray(3), "utf-8") ?? "", encoding: "utf-8" };
   }
@@ -81,21 +118,11 @@ export function decodeBody(input: Uint8Array, contentType?: string | null): Deco
     return { text: decodeWith(bytes.subarray(2), "utf-16be") ?? "", encoding: "utf-16be" };
   }
 
-  // The declaration is ASCII-compatible in every encoding we care about, so
-  // sniffing it as latin1 is safe even when the body is not.
-  const head = new TextDecoder("latin1" as EncodingLabel).decode(bytes.subarray(0, SNIFF_BYTES));
-
-  const declared =
-    XML_DECLARATION_ENCODING.exec(head)?.[1] ??
-    HTML_META_CHARSET.exec(head)?.[1] ??
-    (contentType ? CONTENT_TYPE_CHARSET.exec(contentType)?.[1] : undefined);
-
-  if (declared) {
-    const label = declared.toLowerCase();
+  for (const encoding of declared) {
+    if (!encoding) continue;
+    const label = encoding.toLowerCase();
     const decoded = decodeWith(bytes, label);
     if (decoded !== null) return { text: decoded, encoding: label };
   }
-
-  bytes = input;
   return { text: decodeWith(bytes, "utf-8") ?? "", encoding: "utf-8" };
 }

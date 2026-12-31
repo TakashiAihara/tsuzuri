@@ -160,11 +160,78 @@ describe("a page with an XPath rule", () => {
     expect(result.items[0]?.title).toBe("日本");
   });
 
-  test("a deeply nested page is no problem", async () => {
-    const depth = 3000;
-    const page = `${"<div>".repeat(depth)}<ul id="news"><li><a href="/1"><h2>x</h2></a>`;
+  test("a page nested deeper than browsers go is read as flat from there on", async () => {
+    const nested = (depth: number) =>
+      `${"<div>".repeat(depth)}<ul id="news"><li><a href="/1"><h2>x</h2></a>`;
     const rule = { rows: RULE.rows, fields: { url: ".//a", title: ".//h2" } };
-    expect(await items(page, rule)).toHaveLength(1);
+    expect(await items(nested(400), rule)).toHaveLength(1);
+    const whole = { rows: { type: "xpath", each: "//body" }, fields: { url: ".//a", title: "." } };
+    const [item] = await items(nested(20_000), {
+      ...whole,
+      fields: { ...whole.fields, content: "." },
+    });
+    expect(item).toMatchObject({ url: "https://example.com/1", title: "x" });
+  });
+
+  test("several selected at once come in the order they are on the page", async () => {
+    const page = `<ul id="news"><li><a href="/1">x</a><div><p>one</p></div><h3>two</h3></ul>`;
+    const rule = { rows: RULE.rows, fields: { url: ".//a", title: ".//h3 | .//p" } };
+    expect((await items(page, rule))[0]?.title).toBe("one");
+  });
+
+  test("lines and blocks are words apart", async () => {
+    const page = `<ul id="news"><li><a href="/1">A<br>B</a><p>One.</p><p>T<b>w</b>o.</p></ul>`;
+    const rule = { rows: RULE.rows, fields: { url: ".//a", title: ".//a", summary: "." } };
+    expect((await items(page, rule))[0]).toMatchObject({ title: "A B", summary: "A B One. Two." });
+  });
+
+  test("the header says the encoding, then the page, comments aside", async () => {
+    const page = (head: string) => `${head}<ul id="news"><li><a href="/1">日本</a></ul>`;
+    const rule = { rows: RULE.rows, fields: { url: ".//a", title: ".//a" } };
+    const title = async (body: string, type: string) => {
+      const response = new Response(body, { headers: { "content-type": type } });
+      const result = await pageSource.fetchItems(context(response, rule));
+      return result.status === "fetched" ? result.items[0]?.title : result;
+    };
+    const wrong = '<meta charset="Shift_JIS">';
+    expect(await title(page(wrong), "text/html; charset=utf-8")).toBe("日本");
+    expect(await title(page(`<!-- ${wrong} -->`), "text/html")).toBe("日本");
+  });
+
+  test.each([
+    ['<img src="/a.png" data-lazy="true">', "https://example.com/a.png"],
+    ['<img src="/a.png" data-src="data:image/gif;base64,AA">', "https://example.com/a.png"],
+    ['<img src="/blank.gif" data-srcset="/a.png 1x, /b.png 2x">', "https://example.com/a.png"],
+    ['<img srcset="/w_1,h_2/a.png 1x,/b.png 2x">', "https://example.com/w_1,h_2/a.png"],
+    ["<span>https://img.example/a.png</span>", "https://img.example/a.png"],
+    ["<span>a picture</span>", null],
+  ])("the picture in %s", async (inside, image) => {
+    const page = `<ul id="news"><li><a href="/1">x</a><p>${inside}</p></ul>`;
+    const rule = { rows: RULE.rows, fields: { url: ".//a", image: "p/*" } };
+    expect((await items(page, rule))[0]?.imageUrl).toBe(image as string);
+  });
+
+  test("a body has what the page shows late in its place", async () => {
+    const page = `<ul id="news"><li><a href="/1">x</a><p><img src="/blank.gif"
+      srcset="/blank.gif 1x" data-srcset="/a.png 1x,/b.png 2x"><iframe data-src="/v"></iframe></p></ul>`;
+    const rule = { rows: RULE.rows, fields: { url: ".//a", content: "p" } };
+    expect((await items(page, rule))[0]?.contentHtml).toBe(
+      '<p><img src="https://example.com/a.png" ' +
+        'srcset="https://example.com/a.png 1x, https://example.com/b.png 2x">' +
+        '<iframe src="https://example.com/v"></iframe></p>',
+    );
+  });
+
+  test("articles without a page of their own get an address made of their heading", async () => {
+    const page = "<h2>C# 13</h2><p>x</p><h2>C# 12</h2>";
+    const rule = {
+      rows: { type: "xpath", each: "//h2" },
+      fields: { url: { template: "https://example.com/log?v={.}" }, title: "." },
+    };
+    expect((await items(page, rule)).map((item) => item.url)).toEqual([
+      "https://example.com/log?v=C%23%2013",
+      "https://example.com/log?v=C%23%2012",
+    ]);
   });
 });
 
@@ -191,7 +258,7 @@ describe("a rule that does not fit", () => {
   });
 
   test("a document too large to be a list is not read", async () => {
-    expect(await failure(`${PAGE}${" ".repeat(10_000_000)}`)).toMatch(/more than 10000000/);
+    expect(await failure(`${PAGE}${" ".repeat(10_000_000)}`)).toMatch(/larger than 10000000 bytes/);
   });
 
   test("one row among others that has no link is left out", async () => {
@@ -216,6 +283,16 @@ describe("a rule that does not fit", () => {
       /fields\.title: "\/\/h2" starts from the top.*"\.\/\/h2"/,
     ],
     [
+      "the same inside a function",
+      { rows: RULE.rows, fields: { url: ".//a", title: "normalize-space(//h2)" } },
+      /"\/\/h2" starts from the top/,
+    ],
+    [
+      "the same as an alternative",
+      { rows: RULE.rows, fields: { url: ".//a", title: ".//h3 | //h2" } },
+      /"\/\/h2" starts from the top/,
+    ],
+    [
       "rows that are a value",
       { rows: { type: "xpath", each: "count(//li)" }, fields: { url: "a" } },
       /rows\.each.*has to select/,
@@ -223,6 +300,14 @@ describe("a rule that does not fit", () => {
     ["a kind of rows there is not", { rows: { type: "css" }, fields: { url: "a" } }, /rows\.type/],
   ])("is refused when it is written with %s", (_name, rule, message) => {
     expect(() => pageSource.checkConfig?.(rule)).toThrow(message);
+  });
+
+  test("asking the whole page for every row takes no longer than asking it once", async () => {
+    const rows = Array.from({ length: 3000 }, (_, n) => `<li><a href="/${n}">x</a><h2>${n}</h2>`);
+    const rule = { rows: RULE.rows, fields: { url: ".//a", author: "(//h2)[last()]" } };
+    const found = await items(`<ul id="news">${rows.join("")}</ul>`, rule);
+    expect(found).toHaveLength(3000);
+    expect(found[0]?.author).toBe("2999");
   });
 
   test("the whole page can still be meant", async () => {

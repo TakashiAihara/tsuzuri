@@ -1,3 +1,5 @@
+import type { ItemField } from "@tsuzuri/core";
+
 import { textFromMarkup } from "../html.ts";
 import type { SelectorLanguage } from "./fields.ts";
 import { compileXPath, XNode } from "./xpath.ts";
@@ -46,9 +48,16 @@ export const feedSelectors: SelectorLanguage<XNode> = (selector) => {
   const expression = compileXPath(selector);
   return (entry, field) => {
     const result = expression.evaluate(entry);
-    const values = "nodes" in result ? result.nodes.map((node) => node.text) : [result.value];
+    const values = "nodes" in result ? result.nodes.map(textFor(field)) : [result.value];
     // The first that says something: an empty element is no answer.
     const value = values.find((text) => text.trim() !== "");
     return value === undefined ? null : textFromMarkup(value, field);
   };
 };
+
+/**
+ * An Atom entry can have its body as elements. The parser has lost the order
+ * between them and the text around them, so there is nothing to put together.
+ */
+const textFor = (field: ItemField) => (node: XNode) =>
+  field === "content" && node.childNodes.some((child) => child.isElement) ? "" : node.text;

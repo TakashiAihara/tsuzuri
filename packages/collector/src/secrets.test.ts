@@ -62,15 +62,11 @@ describe("a request with secrets", () => {
   });
 
   const secrets: FetchSecrets = new Map([["KEY", { value: VALUE, origin: base }]]);
-  const checked: string[] = [];
   const fetcher = createFetcher({
     userAgent: "tsuzuri-test/0",
     timeoutMs: 5_000,
     hostMinIntervalMs: 0,
-    checkTarget: async (url) => {
-      checked.push(url);
-      return { ok: true };
-    },
+    checkTarget: async () => ({ ok: true }),
     secrets,
   });
   const inHeader = { headers: { authorization: `Bearer ${ref("KEY")}`, "x-plain": "1" } };
@@ -78,7 +74,6 @@ describe("a request with secrets", () => {
 
   test("the site gets the values, the rest of the program does not", async () => {
     seen.length = 0;
-    checked.length = 0;
     answer = (request) =>
       new Response(JSON.stringify({ next: request.url, sent: request.headers.get("x-key") }), {
         headers: { "x-echo": VALUE, etag: '"1"' },
@@ -89,7 +84,6 @@ describe("a request with secrets", () => {
     expect(new URLSearchParams(seen[0]?.query).get("key")).toBe(VALUE);
     expect(seen[0]?.headers.get("x-key")).toBe(VALUE);
     expect(response.url).toBe(`${base}/list?a=b&key=***&page=1`);
-    expect(checked).toEqual([`${base}/list?a=b&key=***&page=1`]);
     expect(response.headers.get("x-echo")).toBe("***");
     expect(response.headers.get("etag")).toBe('"1"');
     expect(await response.json()).toEqual({
@@ -114,6 +108,65 @@ describe("a request with secrets", () => {
       );
     const response = await fetcher(base, { additions: inHeader });
     expect(await response.text()).toBe("é *** 日本語");
+  });
+
+  test.each([
+    ["JSON with letters escaped", "s3cr3t\\/with\\u002Bsigns"],
+    ["JSON with small ones", "s3cr3t\\u002fwith\\u002bsigns"],
+    ["HTML", "s3cr3t&#x2F;with&#43;signs"],
+    ["HTML with names", "s3cr3t&sol;with&plus;signs"],
+    ["a URL", "s3cr3t%2fwith%2bsigns"],
+    ["a URL in a URL", "s3cr3t%252Fwith%252Bsigns"],
+  ])("one written as %s is found", async (_name, written) => {
+    answer = () => new Response(`<${written}>`);
+    expect(await (await fetcher(base, { additions: inHeader })).text()).toBe("<***>");
+  });
+
+  test("of two secrets where one begins like the other, nothing is left", async () => {
+    const both = createFetcher({
+      userAgent: "tsuzuri-test/0",
+      timeoutMs: 5_000,
+      hostMinIntervalMs: 0,
+      checkTarget: async () => ({ ok: true }),
+      secrets: new Map([
+        ["A", { value: "abcdef", origin: base }],
+        ["B", { value: "abcdefTAIL", origin: base }],
+      ]),
+    });
+    answer = () =>
+      new Response(
+        new ReadableStream({
+          async start(controller) {
+            for (const piece of [`${"-".repeat(300)}abcdef`, "TAIL|abcdef|", "x"]) {
+              controller.enqueue(new TextEncoder().encode(piece));
+              await Bun.sleep(5);
+            }
+            controller.close();
+          },
+        }),
+      );
+    const additions = { headers: { "x-a": ref("A"), "x-b": ref("B") } };
+    const response = await both(base, { additions });
+    expect(await response.text()).toBe(`${"-".repeat(300)}***|***|x`);
+  });
+
+  test("an answer that breaks off does not say one", async () => {
+    // Bun names the URL in what it says about it.
+    answer = () => new Response("not gzip", { headers: { "content-encoding": "gzip" } });
+    const failed = await fetcher(base, { additions: inQuery })
+      .then((response) => response.text())
+      .catch((error: Error) => error);
+    expect(failed).toBeInstanceOf(Error);
+    expect(Bun.inspect(failed)).toContain("ZlibError");
+    expect(Bun.inspect(failed)).not.toContain("s3cr3t");
+  });
+
+  test("a large answer takes no time to look through", async () => {
+    answer = () => new Response(`${"s3cr3t/with ".repeat(800_000)}${VALUE}`);
+    const startedAt = performance.now();
+    const text = await (await fetcher(base, { additions: inHeader })).text();
+    expect(text).toEndWith("s3cr3t/with ***");
+    expect(performance.now() - startedAt).toBeLessThan(3000);
   });
 
   test("an answer without a body is passed on", async () => {
@@ -146,6 +199,15 @@ describe("a request with secrets", () => {
     expect(seen[2]?.headers.get("x-plain")).toBe("1");
   });
 
+  test("one in the address is not taken to another site", async () => {
+    seen.length = 0;
+    answer = (request) => Response.redirect(`${elsewhere}/new${new URL(request.url).search}`);
+    await expect(fetcher(`${base}/old`, { additions: inQuery })).rejects.toThrow(
+      `${base}/old?key=***&page=1 leads to ${elsewhere} with a secret in the address`,
+    );
+    expect(seen.map(({ path }) => path)).toEqual(["/old"]);
+  });
+
   test("where a redirect repeats one, nothing says so", async () => {
     answer = (request) => {
       const { pathname, search } = new URL(request.url);
@@ -172,7 +234,7 @@ describe("a request with secrets", () => {
       secrets: new Map([["KEY", { value: VALUE, origin: url }]]),
     });
     const error = await failing(url, { additions: inQuery }).catch((e: Error) => e);
-    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/connect/i);
     expect(Bun.inspect(error)).not.toContain("s3cr3t");
     expect(Bun.inspect(error)).not.toContain(encodeURIComponent(VALUE));
   });

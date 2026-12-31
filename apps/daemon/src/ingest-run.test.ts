@@ -1158,6 +1158,17 @@ describeIfDb("ingest through the collector and the loader", () => {
       expect(await count("items")).toBe(0);
     });
 
+    test("a rule nested without an end is a 400 and no overflow", async () => {
+      const config = `{"a":${"[".repeat(50_000)}${"]".repeat(50_000)}}`;
+      const response = await app.request("/sources/preview", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: `{"url":"${FEED}","config":${config}}`,
+      });
+      expect(response.status).toBe(400);
+      expect(await response.text()).toContain("nested too deep");
+    });
+
     test("says what is wrong: with the request, with the rule, with the site", async () => {
       const answer = async (body: unknown) => {
         const response = await post("/sources/preview", body);

@@ -9,6 +9,13 @@ import {
 
 import { decodeBody } from "./decode.ts";
 import { fetchDocument } from "./fetch-document.ts";
+import {
+  openable,
+  type ReadableDocument,
+  type ReadResult,
+  readApart,
+  readable,
+} from "./read-apart.ts";
 import { parseRule } from "./rules/check.ts";
 import { entryTree, feedSelectors } from "./rules/feed-entry.ts";
 import { type CompiledFields, compileFields, RuleError } from "./rules/fields.ts";
@@ -96,7 +103,10 @@ function imageOf(entry: Record<string, unknown>): string | null {
   const isImage = (item: Record<string, unknown>) =>
     item["@_medium"] === "image" || String(item["@_type"] ?? "").startsWith("image/");
   // Media RSS, whose elements may sit in a group.
-  for (const media of [entry, ...all(entry["media:group"])]) {
+  const groups = [entry, ...all(entry["media:group"])];
+  // A video or a sound has its picture inside it.
+  const contents = groups.flatMap((group) => all(group["media:content"]));
+  for (const media of [...groups, ...contents]) {
     const candidates = [
       ...all(media["media:thumbnail"]),
       ...all(media["media:content"]).filter(isImage),
@@ -108,9 +118,14 @@ function imageOf(entry: Record<string, unknown>): string | null {
     }
   }
   // Atom, which writes an enclosure as one of the entry's links.
-  const enclosure = all(entry.link).find((link) => link["@_rel"] === "enclosure" && isImage(link));
-  if (enclosure) return text(enclosure["@_href"]);
-  return text(all(entry["itunes:image"])[0]?.["@_href"]);
+  const enclosures = all(entry.link).filter(
+    (link) => link["@_rel"] === "enclosure" && isImage(link),
+  );
+  for (const link of [...enclosures, ...all(entry["itunes:image"])]) {
+    const url = text(link["@_href"]);
+    if (url) return url;
+  }
+  return null;
 }
 
 type Fields = CompiledFields<XNode>;
@@ -137,12 +152,10 @@ function toRawItems(entries: unknown[], fields: Fields | null, fetchedAt: Date):
       summary: text(entry.description),
       imageUrl: (entry._image as string | null) ?? null,
     };
-    if (fields) {
-      const tree = entryTree(entry._entry as Record<string, unknown>);
-      items.push({ ...fields.fill(tree, item, fetchedAt), delivered: item });
-    } else {
-      items.push(item);
-    }
+    const filled = fields
+      ? fields.fill(entryTree(entry._entry as Record<string, unknown>), item, fetchedAt)
+      : item;
+    items.push({ ...filled, delivered: item });
   }
 
   return items;
@@ -151,6 +164,31 @@ function toRawItems(entries: unknown[], fields: Fields | null, fetchedAt: Date):
 function looksLikeJson(body: string, contentType: string | null): boolean {
   if (contentType?.includes("json")) return true;
   return body.trimStart().startsWith("{");
+}
+
+/** Read a feed, with its fields filled the way the rule says. */
+export function readFeed(rule: FeedRule, document: ReadableDocument): ReadResult {
+  const fields = compileRule(rule);
+  const { contentType, url: baseUrl } = document;
+  const { text: decoded } = decodeBody(document.body, contentType);
+
+  let entries: unknown[];
+  try {
+    // Without a base the parser drops links that are relative.
+    const options = { ...PARSER_OPTIONS, baseUrl, getExtraEntryFields };
+    const feed = looksLikeJson(decoded, contentType)
+      ? extractFromJson(decoded, options)
+      : extractFromXml(decoded, options);
+    entries = feed?.entries ?? [];
+  } catch (error) {
+    return { error: `parse failed: ${error instanceof Error ? error.message : String(error)}` };
+  }
+
+  const fetchedAt = new Date();
+  const items = toRawItems(entries, fields, fetchedAt);
+  const misfit = fields?.misfit(items, fetchedAt);
+  if (misfit) return { error: misfit };
+  return openable(items, baseUrl, { required: rule.fields?.url !== undefined });
 }
 
 export const feedSource = defineSource({
@@ -165,10 +203,9 @@ export const feedSource = defineSource({
 
   async fetchItems(ctx): Promise<FetchResult> {
     let rule: FeedRule;
-    let fields: Fields | null;
     try {
       rule = parseRule(feedRuleSchema, ctx.config);
-      fields = compileRule(rule);
+      compileRule(rule);
     } catch (error) {
       if (!(error instanceof RuleError)) throw error;
       return { status: "failed", error: error.message, retryable: false };
@@ -176,39 +213,13 @@ export const feedSource = defineSource({
 
     const document = await fetchDocument(ctx, rule.fetch ? { additions: rule.fetch } : {});
     if (document.status !== "fetched") return document;
-    const { contentType } = document;
-    const { text: decoded } = decodeBody(document.body, contentType);
-
-    let entries: unknown[];
-    try {
-      // Without a base the parser drops links that are relative.
-      const options = { ...PARSER_OPTIONS, baseUrl: ctx.url, getExtraEntryFields };
-      const feed = looksLikeJson(decoded, contentType)
-        ? extractFromJson(decoded, options)
-        : extractFromXml(decoded, options);
-      entries = feed?.entries ?? [];
-    } catch (error) {
-      return {
-        status: "failed",
-        error: `parse failed: ${error instanceof Error ? error.message : String(error)}`,
-        // A malformed document will stay malformed until the publisher fixes
-        // it, but publishers do fix it, so keep polling on the normal schedule.
-        retryable: true,
-      };
-    }
-
-    const fetchedAt = new Date();
-    const items = toRawItems(entries, fields, fetchedAt);
-    const misfit = fields?.misfit(items, fetchedAt);
-    // Kept trying like a feed that does not parse: either side may be put right.
-    if (misfit) return { status: "failed", error: misfit, retryable: true };
-
-    return {
-      status: "fetched",
-      // No URL means no identity and nothing to open. Skipping one entry beats
-      // failing the whole feed.
-      items: items.filter((item) => item.url),
-      ...document.validators,
-    };
+    const read = rule.fields
+      ? await readApart({ kind: "feed", rule, document: readable(document) }, ctx.signal)
+      : readFeed(rule, document);
+    // A malformed document will stay malformed until the publisher fixes it,
+    // but publishers do fix it, so keep polling on the normal schedule. The
+    // same goes for a rule that does not fit: either side may be put right.
+    if ("error" in read) return { status: "failed", error: read.error, retryable: true };
+    return { status: "fetched", items: read.items, ...document.validators };
   },
 });

@@ -3,14 +3,7 @@ import type { RequestAdditions } from "@tsuzuri/core";
 import { createDeadline, type Deadline } from "./deadline.ts";
 import { checkFetchTarget } from "./fetch-target.ts";
 import { ALLOW_ALL, parseRobots, productToken, type RobotsRules } from "./robots.ts";
-import {
-  type FetchSecrets,
-  type FilledRequest,
-  fillRequest,
-  redact,
-  redactError,
-  withoutSecrets,
-} from "./secrets.ts";
+import { type FetchSecrets, type FilledRequest, fillRequest } from "./secrets.ts";
 
 /**
  * The HTTP client every source is given.
@@ -153,8 +146,8 @@ export function createFetcher(options: FetcherOptions): Fetcher {
       url,
       shownUrl,
       secretHeaders,
-      written,
-    }: Pick<FilledRequest, "url" | "shownUrl" | "secretHeaders" | "written">,
+      redactor,
+    }: Pick<FilledRequest, "url" | "shownUrl" | "secretHeaders" | "redactor">,
     init: RequestInit & { headers: Headers },
     robots: boolean,
     signal: AbortSignal,
@@ -164,9 +157,9 @@ export function createFetcher(options: FetcherOptions): Fetcher {
     let target = url;
     let shown = shownUrl;
     for (let hop = 0; ; hop += 1) {
-      const allowed = await checkTarget(shown);
+      const allowed = await checkTarget(target);
       if (!allowed.ok) throw new BlockedTargetError(shown, allowed.reason ?? "not permitted");
-      if (robots) await askRobots(shown, signal, deadlines);
+      if (robots) await askRobots(target, shown, signal, deadlines);
 
       await held(deadlines, () => waitForTurn(new URL(target).host, signal));
       // A credential is for the site the rule names. Where that site sends us
@@ -192,7 +185,14 @@ export function createFetcher(options: FetcherOptions): Fetcher {
           );
         }
         target = new URL(location, target).toString();
-        shown = redact(target, written);
+        shown = redactor.text(target);
+        // Sites that move like to send everything along, the key as well.
+        if (new URL(target).origin !== origin && redactor.found(target)) {
+          throw new Error(
+            `${shownUrl} leads to ${new URL(shown).origin} with a secret in the address, ` +
+              "and is not followed there; subscribe to the new address if it is right",
+          );
+        }
       } finally {
         await response.body?.cancel().catch(() => {});
       }
@@ -200,7 +200,12 @@ export function createFetcher(options: FetcherOptions): Fetcher {
   }
 
   /** Throws unless the site's robots.txt lets this crawler fetch the URL. */
-  async function askRobots(url: string, signal: AbortSignal, deadlines: Deadline[]): Promise<void> {
+  async function askRobots(
+    url: string,
+    shownUrl: string,
+    signal: AbortSignal,
+    deadlines: Deadline[],
+  ): Promise<void> {
     const { origin, pathname, search } = new URL(url);
     let known = robotsOf.get(origin);
     while (!known || known.until <= performance.now()) {
@@ -229,7 +234,7 @@ export function createFetcher(options: FetcherOptions): Fetcher {
     if ("unreachable" in known) {
       throw new Error(`${origin}/robots.txt could not be read: ${known.unreachable}`);
     }
-    if (!known.rules.allows(pathname + search)) throw new RobotsDisallowedError(url, token);
+    if (!known.rules.allows(pathname + search)) throw new RobotsDisallowedError(shownUrl, token);
   }
 
   /**
@@ -304,9 +309,9 @@ export function createFetcher(options: FetcherOptions): Fetcher {
     const deadlines = outer ? [own, outer] : [own];
     try {
       const sent = await send(request, { ...init, headers }, robots, signal, deadlines);
-      return withoutSecrets(sent.response, sent.shownUrl, request.written);
+      return request.redactor.response(sent.response, sent.shownUrl);
     } catch (error) {
-      throw redactError(error, request.written);
+      throw request.redactor.error(error);
     }
   };
 }

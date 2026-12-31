@@ -42,7 +42,7 @@ function take(value: unknown, step: Step): unknown[] {
 /** `[0]`, `[-1]`, `[*]`, `['any name']`. */
 const BRACKET = /\[\s*(?:(\*)|(-?\d+)|'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")\s*\]/y;
 /** `.name` and `.*`. A hyphen is a letter here, because there is no arithmetic. */
-const DOT = /\.(?:(\*)|([\p{L}\p{N}_$-]+))/uy;
+const DOT = /\.(?:(\*)|([\p{L}\p{N}_$@-]+))/uy;
 
 function parseSteps(path: string): Step[] {
   // `title` is short for `@.title`, and `[0]` for `@[0]`.
