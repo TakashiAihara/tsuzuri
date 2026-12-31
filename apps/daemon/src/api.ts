@@ -1006,12 +1006,13 @@ export function createApi(deps: ApiDeps) {
     });
   }
 
-  app.post("/items/count", async (c) => {
+  app.post("/items/find", async (c) => {
     const body = z
       .strictObject({ target: targetSchema })
       .safeParse(await c.req.json().catch(() => undefined));
     if (!body.success) return c.json({ error: z.treeifyError(body.error) }, 400);
-    return c.json({ count: (await targetOf(body.data.target)).length });
+    const ids = await targetOf(body.data.target);
+    return c.json({ count: ids.length, ids: ids.length > MAX_TAGGED_AT_ONCE ? null : ids });
   });
 
   /**

@@ -109,7 +109,7 @@ const daemon = Bun.serve({
     if (url.pathname === "/tags" && request.method === "GET") {
       return Response.json({ tags: [go, rust] });
     }
-    if (url.pathname === "/items/count") return Response.json({ count: 42 });
+    if (url.pathname === "/items/find") return Response.json({ count: 42, ids: [] });
     if (/^\/(tags|items\/tags|tag-ops)(\/|$)/.test(url.pathname)) {
       return Response.json({ op: OPERATION, changed: 2 });
     }

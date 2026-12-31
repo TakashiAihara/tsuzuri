@@ -14,7 +14,7 @@ import {
   interestStatusSchema,
   itemResponseSchema,
   itemStateResponseSchema,
-  itemsCountSchema,
+  itemsFoundSchema,
   itemsResponseSchema,
   llmStatusSchema,
   rankedItemsResponseSchema,
@@ -469,8 +469,9 @@ describeIfDb("api contract", () => {
     });
     const { id } = await parsed(tagCreatedSchema, "/tags", send("POST", { name: "later" }));
     const target = { ids: [ITEM_ID] };
-    expect(await parsed(itemsCountSchema, "/items/count", send("POST", { target }))).toEqual({
+    expect(await parsed(itemsFoundSchema, "/items/find", send("POST", { target }))).toEqual({
       count: 1,
+      ids: [ITEM_ID],
     });
     const put = await parsed(
       tagOperationSchema,

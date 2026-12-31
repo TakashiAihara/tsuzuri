@@ -485,9 +485,16 @@ export type ItemsTarget =
 /** As POST /items/tags takes it. */
 export type TagItemsRequest = { target: ItemsTarget; add?: TagRef[]; remove?: TagRef[] };
 
-/** How many articles a target is, for saying so before changing them. */
-export const itemsCountSchema = z.strictObject({ count: z.number() });
-export type ItemsCount = z.infer<typeof itemsCountSchema>;
+/**
+ * Which articles a target is, for saying so before changing them, or for going
+ * on with the same ones after a change that takes them out of the list. Without
+ * the ids when there are more than one change takes.
+ */
+export const itemsFoundSchema = z.strictObject({
+  count: z.number(),
+  ids: z.array(z.string()).nullable(),
+});
+export type ItemsFound = z.infer<typeof itemsFoundSchema>;
 /** Most articles one change to tags takes. */
 export const MAX_TAGGED_AT_ONCE = 20_000;
 

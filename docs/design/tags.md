@@ -46,7 +46,7 @@ A tag that the operation made goes away with it, unless something else has come 
 - A list is what `GET /items` shows for the same scope, up to the `asOf` it answered with. Of an unread list, what was read since is still included: reading on does not take rows out of a selection.
 - A search is every article that holds all of the words. What a search shows beside those, being near in meaning or holding only some of the words, has no end, and a list of the best fifty cannot be meant by "all".
 - What is recorded is which articles they were, one event each, and only where it makes a difference. Putting a tag on an article where only a model had it makes one: it is the person's word from then on.
-- 20,000 articles at once at most. `POST /items/count` says how many a target is.
+- 20,000 articles at once at most. `POST /items/find` says which articles a target is, and how many.
 
 Measured on 100,000 articles: tagging 20,000 takes about a second, writing them to storage 0.3 seconds and 2 MB, merging and undoing about a second, and a rebuild of 80,000 tag events two seconds.
 

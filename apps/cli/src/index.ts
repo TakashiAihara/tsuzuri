@@ -7,7 +7,7 @@ import type {
   IngestRunResponse,
   ItemResponse,
   ItemSummary,
-  ItemsCount,
+  ItemsFound,
   ItemsResponse,
   ItemsTarget,
   RankedItem,
@@ -847,7 +847,7 @@ for (const [name, change] of [
     .action(async (tag: string, ids: string[], opts: TargetOptions) => {
       const target = await targetOf(ids, opts);
       if (opts.dryRun) {
-        const { count } = await call<ItemsCount>(globals(), "/items/count", {
+        const { count } = await call<ItemsFound>(globals(), "/items/find", {
           method: "POST",
           raw: JSON.stringify({ target }),
         });

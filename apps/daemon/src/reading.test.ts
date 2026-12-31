@@ -440,7 +440,7 @@ describeIfDb("reading", () => {
     const tag = async (target: ItemsTarget, label: string) =>
       (await post<TagOperation>("/items/tags", { target, add: [{ name: label }] })).changed;
     const count = async (target: ItemsTarget) =>
-      (await post<{ count: number }>("/items/count", { target })).count;
+      (await post<{ count: number }>("/items/find", { target })).count;
     const tags = async () => (await get<TagsResponse>("/tags")).tags;
     const idOf = async (label: string) =>
       (await tags()).find((one) => one.name === label)?.id as string;
