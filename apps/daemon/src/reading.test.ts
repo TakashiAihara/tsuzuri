@@ -414,6 +414,25 @@ describeIfDb("reading", () => {
     });
   });
 
+  test("reading one report says which others of its story were read with it", async () => {
+    await add("one", "blog", "2026-07-02T00:00:00Z");
+    await add("two", "wire", "2026-07-01T00:00:00Z");
+    await story("one", "two");
+    const change = async (body: object) => {
+      const response = await app.fetch(
+        new Request(`http://test/items/${id("one")}/state`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+      );
+      return ((await response.json()) as { story: string[] }).story;
+    };
+    expect(await change({ read: true })).toEqual([id("two")]);
+    expect(await change({ starred: true })).toEqual([]);
+    expect(await change({ read: false, scope: "item" })).toEqual([]);
+  });
+
   test("search is restricted by label, and its hits say whether they are read", async () => {
     await add("findme-one", "blog", "2026-12-01T00:00:00Z");
     await add("findme-two", "wire", "2026-12-01T00:00:00Z");

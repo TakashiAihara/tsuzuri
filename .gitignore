@@ -14,3 +14,7 @@ compose.override.yml
 
 # Default SPOOL_DIR (./spool)
 /spool/
+
+# What the browser tests leave
+/apps/web/e2e/results/
+/apps/web/e2e/screenshots/

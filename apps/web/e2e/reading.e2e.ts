@@ -1,0 +1,273 @@
+import { expect, type Locator, type Page, test } from "@playwright/test";
+
+/** Pictures of what the tests saw, for whoever wants to look instead of read. */
+const picture = (page: Page, name: string) =>
+  page.screenshot({ path: `e2e/screenshots/${name}.png` });
+
+const openEntry = (page: Page) => page.locator("li[data-open]");
+const row = (page: Page, title: string) =>
+  page.getByRole("listitem").filter({ hasText: title }).first();
+
+/** Where an element is on the screen. */
+async function top(locator: Locator): Promise<number> {
+  const box = await locator.boundingBox();
+  if (!box) throw new Error("not on the page");
+  return box.y;
+}
+
+/** Everything unread again, as the tests before left it otherwise. */
+async function unreadAll(page: Page): Promise<void> {
+  const { items } = await (await page.request.get("/items?unread=false&limit=500")).json();
+  await page.request.post("/items/state", {
+    data: { read: false, scope: "item", ids: items.map((item: { id: string }) => item.id) },
+  });
+}
+
+async function fits(page: Page): Promise<void> {
+  const [content, screen] = await page.evaluate(() => [
+    document.documentElement.scrollWidth,
+    document.documentElement.clientWidth,
+  ]);
+  expect(content).toBeLessThanOrEqual(screen as number);
+}
+
+test.beforeEach(async ({ page }) => {
+  await unreadAll(page);
+  // What the page complains about would otherwise pass unseen.
+  page.on("pageerror", (error) => expect(error, "an error on the page").toBeNull());
+});
+
+test("a morning's reading without touching the mouse", async ({ page }) => {
+  await page.goto("label/暮らし");
+  await expect(page.getByRole("heading", { name: "暮らし" })).toBeVisible();
+  await expect(page.getByRole("link", { name: /^暮らし/ })).toContainText("12");
+  await picture(page, "magazine");
+
+  await page.keyboard.press("j");
+  await expect(openEntry(page)).toContainText("桟橋の朝市");
+  // The article begins just below the bar, wherever its row was.
+  await expect.poll(() => top(openEntry(page))).toBeCloseTo(48, -1);
+  await picture(page, "article");
+
+  // Space goes down the article a screen at a time, and from its end to the next.
+  const first = await openEntry(page).getAttribute("data-item");
+  const heights: number[] = [];
+  while ((await openEntry(page).getAttribute("data-item")) === first) {
+    heights.push(await page.evaluate(() => window.scrollY));
+    expect(heights.length, "Space never came to the next article").toBeLessThan(20);
+    await page.keyboard.press("Space");
+    await page.waitForTimeout(60);
+  }
+  expect(heights.length).toBeGreaterThan(2);
+  expect(heights).toEqual(heights.toSorted((a, b) => a - b));
+  await expect(openEntry(page)).toContainText("坂の上の図書室");
+  await expect.poll(() => top(openEntry(page))).toBeCloseTo(48, -1);
+
+  // Two are read, and the sidebar says so.
+  await expect(page.getByRole("link", { name: /^暮らし/ })).toContainText("10");
+
+  // On through the rest, each at the top of the screen.
+  for (let n = 0; n < 6; n++) {
+    await page.keyboard.press("j");
+    await expect.poll(() => top(openEntry(page))).toBeCloseTo(48, -1);
+  }
+  await page.keyboard.press("Escape");
+  await expect(openEntry(page)).toHaveCount(0);
+  // Closed, its row is still in sight.
+  await expect(page.locator("li[aria-current]")).toBeInViewport();
+});
+
+test("a finished label leads to the next one", async ({ page }) => {
+  await page.goto("label/暮らし");
+  await expect(row(page, "桟橋の朝市")).toBeVisible();
+  await page.keyboard.press("Shift+A");
+  await expect(page.getByText("未読はありません。")).toBeVisible();
+  await expect(page.getByText("12 件を既読にしました")).toBeVisible();
+  await picture(page, "finished");
+
+  await page.keyboard.press("z");
+  await expect(row(page, "桟橋の朝市")).toBeVisible();
+
+  await page.keyboard.press("Shift+A");
+  await expect(page.getByRole("button", { name: /続けて/ })).toBeVisible();
+  await page.keyboard.press("j");
+  await expect(page).not.toHaveURL(/%E6%9A%AE%E3%82%89%E3%81%97/);
+  await page.keyboard.press("j");
+  await expect(openEntry(page)).toHaveCount(1);
+});
+
+test("a long list goes on by itself", async ({ page }) => {
+  await page.goto("label/ニュース");
+  await page.keyboard.press("1");
+  const rows = page.locator("li[data-item]");
+  await expect(rows).toHaveCount(50);
+  await page.mouse.move(700, 500);
+  await expect(async () => {
+    await page.mouse.wheel(0, 4_000);
+    await expect(rows).toHaveCount(60, { timeout: 500 });
+  }).toPass();
+});
+
+const MODES = [
+  ["1", "list"],
+  ["2", "expanded"],
+  ["3", "column"],
+  ["4", "card"],
+  ["5", "magazine"],
+] as const;
+
+test("each display mode opens an article where it can be read", async ({ page }) => {
+  await page.goto("");
+  await expect(row(page, "桟橋の朝市")).toBeVisible();
+  for (const [key, mode] of MODES) {
+    await page.keyboard.press(key);
+    if (mode === "expanded") await expect(page.locator(".article-body").first()).toBeVisible();
+    await picture(page, `mode-${mode}`);
+    await fits(page);
+
+    await page.keyboard.press("j");
+    await page.keyboard.press("j");
+    const article = page.locator("[data-open] [data-article]");
+    await expect(article).toHaveCount(1);
+    await expect(article.locator(".article-body")).toBeVisible();
+    await expect.poll(() => top(article), `where ${mode} shows it`).toBeCloseTo(48, -1);
+    if (mode === "column") await picture(page, "mode-column-open");
+    await fits(page);
+    await page.keyboard.press("Escape");
+  }
+});
+
+test("a label keeps its own display mode and order", async ({ page }) => {
+  await page.goto("label/技術");
+  await page.keyboard.press("1");
+  await page.getByRole("button", { name: "表示", exact: true }).click();
+  await picture(page, "view-menu");
+  await page.getByRole("menuitemradio", { name: "古い順" }).click();
+  const first = page.locator("li[data-item]").first();
+  await expect(first).toContainText(/Eleven months|A queue|What an|\(1[0-4]\)/);
+
+  await page.reload();
+  await expect(first).toContainText(/Eleven months|A queue|What an|\(1[0-4]\)/);
+  await page.keyboard.press("g");
+  await page.keyboard.press("a");
+  await expect(page.getByRole("heading", { name: "すべての記事" })).toBeVisible();
+  // The list of everything is as it was.
+  await expect(page.locator("li[data-item] img").first()).toBeVisible();
+});
+
+test("search finds an article, and it reads like a list", async ({ page }) => {
+  await page.goto("");
+  await page.keyboard.press("/");
+  await page.keyboard.type("航海日誌");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".keyword").first()).toHaveText("航海日誌");
+  await picture(page, "search");
+  await page.keyboard.press("j");
+  await expect(openEntry(page).locator(".article-body")).toContainText("航海日誌");
+});
+
+test("the jump box and the list of keys open from the keyboard", async ({ page }) => {
+  await page.goto("");
+  await expect(row(page, "桟橋の朝市")).toBeVisible();
+  await page.keyboard.press("?");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await picture(page, "help");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press(".");
+  await page.keyboard.type("エンジ");
+  await picture(page, "jump");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "架空エンジニアリング日誌" })).toBeVisible();
+});
+
+test("an article that attacks the page is only text", async ({ page }) => {
+  await page.goto("label/技術");
+  await row(page, "悪さをする記事").click();
+  const body = openEntry(page).locator(".article-body");
+  await expect(body).toContainText("この記事は悪さをしようとします");
+  await expect(body.locator("script, style, iframe, [style], [id], [onerror]")).toHaveCount(0);
+  await expect(body.getByText("video.example の埋め込み")).toBeVisible();
+  // The rest of the page is still there and still on top.
+  await page.getByRole("link", { name: /^すべての記事/ }).click();
+  await expect(page.getByRole("heading", { name: "すべての記事" })).toBeVisible();
+  expect(
+    await page.evaluate(() => (window as unknown as { pwned?: string }).pwned),
+  ).toBeUndefined();
+});
+
+test("a script that got past the sanitiser would not run", async ({ page }) => {
+  await page.goto("");
+  await page.evaluate(() => {
+    const image = document.createElement("div");
+    image.innerHTML = `<img src="/missing.png" onerror="window.pwned = 'yes'">`;
+    document.body.append(image);
+  });
+  await page.waitForTimeout(300);
+  expect(
+    await page.evaluate(() => (window as unknown as { pwned?: string }).pwned),
+  ).toBeUndefined();
+});
+
+test.describe("in the dark", () => {
+  test.use({ colorScheme: "dark" });
+  test("an article is light on dark", async ({ page }) => {
+    await page.goto("label/技術");
+    await expect(row(page, "追記だけのログ")).toBeVisible();
+    await page.keyboard.press("j");
+    await expect(openEntry(page).locator(".article-body")).toBeVisible();
+    await picture(page, "dark");
+  });
+});
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("reads with a thumb, and Back closes the article", async ({ page }) => {
+    await page.goto("");
+    await expect(row(page, "桟橋の朝市")).toBeVisible();
+    await picture(page, "phone-list");
+    await fits(page);
+
+    await page.getByRole("button", { name: "購読" }).tap();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await picture(page, "phone-menu");
+    await page.getByRole("dialog").getByRole("link", { name: /^技術/ }).tap();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "技術" })).toBeVisible();
+
+    await row(page, "追記だけのログ").getByRole("link").tap();
+    await expect(openEntry(page).locator(".article-body")).toBeVisible();
+    await expect.poll(() => top(openEntry(page))).toBeCloseTo(48, -1);
+    await picture(page, "phone-article");
+    // Its code and its table are wider than the screen.
+    await fits(page);
+
+    await page.getByRole("button", { name: "次へ" }).tap();
+    await expect(openEntry(page)).not.toContainText("追記だけのログから今の状態を作り直す");
+    await fits(page);
+    await page.goBack();
+    await expect(openEntry(page)).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "技術" })).toBeVisible();
+
+    // Another view of the same page is somewhere else too: the menu goes away.
+    await page.goto("");
+    await page.getByRole("button", { name: "購読" }).tap();
+    await page.getByRole("dialog").getByRole("link", { name: "スター付き" }).tap();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test("no display mode is wider than the screen", async ({ page }) => {
+    for (const [key, mode] of MODES) {
+      await page.goto("");
+      await expect(page.locator("li[data-item]").first()).toBeVisible();
+      await page.keyboard.press(key);
+      await page.keyboard.press("j");
+      await expect(page.locator("[data-open] .article-body").first()).toBeVisible();
+      await fits(page);
+      if (mode === "card") {
+        await page.goBack();
+        await picture(page, "phone-card");
+      }
+    }
+  });
+});

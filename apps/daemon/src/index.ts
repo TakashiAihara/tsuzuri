@@ -11,6 +11,7 @@ import { createEnrichmentService } from "./enrich/enrichment.ts";
 import { createInterestService } from "./enrich/interest.ts";
 import { createIngestion } from "./ingestion.ts";
 import { toSeedEntries } from "./seed.ts";
+import { createUi } from "./ui.ts";
 
 const config = loadConfig();
 const { db, sql, close } = createDatabase({ url: config.DATABASE_URL });
@@ -201,6 +202,8 @@ const app = createApi({
   collector,
   loads,
 });
+app.route("/ui", createUi());
+app.get("/", (c) => c.redirect("/ui/"));
 const server = Bun.serve({ hostname: config.HOST, port: config.PORT, fetch: app.fetch });
 
 console.error(`tsuzuri daemon listening on http://${config.HOST}:${config.PORT}`);
