@@ -370,7 +370,12 @@ export const itemResponseSchema = z.strictObject({
   ...listedFields,
 });
 export type ItemResponse = z.infer<typeof itemResponseSchema>;
-export const itemStateResponseSchema = z.strictObject({ state: itemStateSchema });
+export const itemStateResponseSchema = z.strictObject({
+  state: itemStateSchema,
+  /** The other reports of the same story that the read was carried to. */
+  story: z.array(z.string()),
+});
+export type ItemStateResponse = z.infer<typeof itemStateResponseSchema>;
 
 /** Which items a change to many of them touched: handed back, it undoes the change. */
 export const changedItemsResponseSchema = z.strictObject({ changed: z.array(z.string()) });

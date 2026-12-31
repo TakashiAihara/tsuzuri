@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <title>tsuzuri</title>
+  <rect x="4" y="3" width="24" height="26" rx="3" fill="#2f5d8c" />
+  <path d="M10 3v26" stroke="#fff" stroke-width="1.6" stroke-dasharray="3 3.2" />
+  <path d="M14.5 11h9M14.5 16h9M14.5 21h6" stroke="#fff" stroke-width="2" stroke-linecap="round" />
+</svg>
