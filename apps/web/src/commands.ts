@@ -52,8 +52,13 @@ const ONCE = new Set<CommandName>([
 
 const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
 
-/** On a dialog or a menu. An article cannot carry it: sanitize() leaves no data attributes. */
-export const OWN_KEYS = { "data-own-keys": "" };
+/**
+ * On a dialog or a menu, which has keys of its own. Of ours only those for the
+ * subscriptions work there, and only where they are what it shows. An article
+ * cannot carry this: sanitize() leaves no data attributes.
+ */
+export const ownKeys = (shows: "subscriptions" | "other" = "other") => ({ "data-own-keys": shows });
+const TREE = new Set<CommandName>(["treeNext", "treePrevious", "treeOpen", "treeToggle"]);
 
 export function useKeyboard(): void {
   useEffect(() => {
@@ -67,8 +72,8 @@ export function useKeyboard(): void {
         if (event.key === "Escape") target.blur();
         return;
       }
-      // A dialog or a menu has keys of its own.
-      if (document.querySelector("[data-own-keys]")) return;
+      const over = document.querySelector<HTMLElement>("[data-own-keys]")?.dataset.ownKeys;
+      if (over === "other") return;
       // Someone who tabbed to a button, a link or a player means that one.
       if (event.key === "Enter" && target?.matches("button, summary, a[href]")) return;
       if (event.key === " " && target?.matches("button, summary, video, audio")) return;
@@ -77,6 +82,7 @@ export function useKeyboard(): void {
       prefix = null;
       clearTimeout(timer);
       if (resolution.kind === "none") return;
+      if (over && !(resolution.kind === "command" && TREE.has(resolution.command.do))) return;
       event.preventDefault();
       if (resolution.kind === "prefix") {
         prefix = resolution.prefix;

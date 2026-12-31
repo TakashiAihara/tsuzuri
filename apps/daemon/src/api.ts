@@ -653,7 +653,7 @@ export function createApi(deps: ApiDeps) {
       .select()
       .from(itemState)
       .where(and(eq(itemState.userId, DEFAULT_USER_ID), eq(itemState.itemId, resolved.id)));
-    return c.json({ state });
+    return c.json({ state, story: others });
   });
 
   const searchSchema = z

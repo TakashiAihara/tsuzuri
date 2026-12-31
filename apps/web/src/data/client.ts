@@ -2,6 +2,7 @@ import type {
   ChangedItemsResponse,
   ItemResponse,
   ItemStatePatch,
+  ItemStateResponse,
   ItemsResponse,
   ItemsStatePatch,
   RankedItemsResponse,
@@ -60,6 +61,6 @@ export const api = {
   search: (params: { q: string; label?: string; sourceId?: string; limit: number }) =>
     call<SearchResponse>(`/search?${query(params)}`),
   mark: (id: string, change: ItemStatePatch) =>
-    post<{ state: unknown }>(`/items/${id}/state`, change),
+    post<ItemStateResponse>(`/items/${id}/state`, change),
   markMany: (change: ItemsStatePatch) => post<ChangedItemsResponse>("/items/state", change),
 };

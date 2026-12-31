@@ -38,6 +38,7 @@ export function installDom(url: string): () => void {
     "history",
     "localStorage",
     "sessionStorage",
+    "EventTarget",
     "Element",
     "HTMLElement",
     "HTMLIFrameElement",

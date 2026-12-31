@@ -640,3 +640,46 @@ test("new articles are offered in the order that has them on top, and in no othe
   );
   await testing.act(async () => views.set({}));
 });
+
+test("a story that is read is read in every report of it on the page", async () => {
+  (daemon.items[4] as ItemSummary).title = "Article 1";
+  visit("/ui/");
+  await shows("Article 0");
+  await press("n");
+  await press("n");
+  await press("m");
+  await eventually(() =>
+    expect(
+      testing.screen
+        .getAllByText("Article 1")
+        .map((title) => title.closest("[data-item]")?.textContent?.includes("Unread")),
+    ).toEqual([false, false]),
+  );
+});
+
+test("on a narrow screen the keys for the subscriptions bring them out", async () => {
+  const wide = window.matchMedia;
+  window.matchMedia = ((query: string) => ({ ...wide(query), matches: false })) as typeof wide;
+  try {
+    visit("/ui/");
+    await shows("Article 0");
+    await press("J", { shiftKey: true });
+    await testing.screen.findByRole("dialog");
+    await press("J", { shiftKey: true });
+    // The keys of the list rest meanwhile.
+    await press("j");
+    expect(openArticle()).toBeNull();
+    await press("O", { shiftKey: true });
+    await eventually(() => expect(testing.screen.queryByRole("dialog")).toBeNull());
+    expect(location.pathname).toBe("/ui/label/News");
+  } finally {
+    window.matchMedia = wide;
+  }
+});
+
+test("the starred list of a label is at the label", async () => {
+  visit("/ui/label/Tech?show=starred");
+  await shows("Nothing starred here.");
+  const at = document.querySelector("nav [aria-current=page]");
+  expect(at?.textContent).toContain("Tech");
+});

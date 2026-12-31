@@ -2,7 +2,7 @@ import { Dialog as Primitive } from "radix-ui";
 import type { ReactNode } from "react";
 
 import { cn } from "../cn.ts";
-import { OWN_KEYS } from "../commands.ts";
+import { ownKeys } from "../commands.ts";
 
 export function Dialog(props: {
   open: boolean;
@@ -20,7 +20,7 @@ export function Dialog(props: {
       <Primitive.Portal>
         <Primitive.Overlay className="fixed inset-0 z-40 bg-black/40" />
         <Primitive.Content
-          {...OWN_KEYS}
+          {...ownKeys(props.drawer ? "subscriptions" : "other")}
           aria-describedby={undefined}
           className={cn(
             "fixed z-50 bg-background text-foreground shadow-xl outline-none",

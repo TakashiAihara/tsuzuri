@@ -60,7 +60,8 @@ export function Sidebar() {
   const line = (key: string, scope: Scope) => ({
     lineKey: key,
     scope,
-    isHere: !isStarred && here !== null && sameScope(scope, here),
+    // Starred of everything has a line of its own.
+    isHere: here !== null && sameScope(scope, here) && !(isStarred && here.kind === "all"),
     isCursor: cursor === key,
   });
   const feedLine = (node: FeedNode, parent: string | null) => (

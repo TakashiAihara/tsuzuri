@@ -87,6 +87,12 @@ function countAgain(): void {
   recount = setTimeout(() => queryClient.invalidateQueries(unreadQuery), 400);
 }
 
+function saveRead(ids: readonly string[], isRead: boolean): void {
+  if (ids.length === 0) return;
+  const saved = { value: isRead ? new Date().toISOString() : null, at: now() };
+  change(ids, "read", (local) => ({ ...local, saved }));
+}
+
 type Markable = Pick<ReaderItem, "id" | "readAt" | "starredAt">;
 
 /** As it is by now. What was drawn is a moment behind when keys come fast. */
@@ -134,8 +140,10 @@ export function mark(item: Markable, wanted: Mark): void {
   };
   const patch = Object.fromEntries(changes.map(({ kind, on }) => [kind, on]));
   send(() => api.mark(item.id, patch)).then(
-    () => {
+    ({ story }) => {
       settle(true);
+      // The daemon carries a read to the other reports of the same story.
+      if (wanted.read !== undefined) saveRead(story, wanted.read);
       countAgain();
     },
     (error: Error) => {
@@ -170,8 +178,7 @@ export async function markMany(patch: ItemsStatePatch): Promise<number | null> {
       say(t.nothingToMark);
       return 0;
     }
-    const saved = { value: new Date().toISOString(), at: now() };
-    change(changed, "read", (local) => ({ ...local, saved }));
+    saveRead(changed, true);
     undoable = { ids: changed, sent };
     say(t.marked(changed.length), { label: t.undo, run: undo });
     countAgain();
@@ -194,15 +201,15 @@ export async function undo(): Promise<void> {
       const some = ids.slice(start, start + UNDO_AT_ONCE);
       await send(() => api.markMany({ read: false, ids: some, scope: "item" }));
     }
+    saveRead(ids, false);
     // An article that was opened since took the other reports of its story with
     // it, and those are unread again now. Only the daemon knows which they are.
     const all = marks.get();
     for (const id of last.ids) {
       const read = touched.has(id) ? all.get(id)?.read : undefined;
-      if (read && latest(read, null, 0)) await send(() => api.mark(id, { read: true }));
+      if (!read || !latest(read, null, 0)) continue;
+      saveRead((await send(() => api.mark(id, { read: true }))).story, true);
     }
-    const saved = { value: null, at: now() };
-    change(ids, "read", (local) => ({ ...local, saved }));
     // A list asked for since is missing them. One from before has them, and
     // would lose what was read in it if it were fetched again.
     await queryClient.invalidateQueries({

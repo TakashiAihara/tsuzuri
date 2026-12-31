@@ -265,7 +265,7 @@ export function ReadingList(props: {
       // Not drawn yet, or short only because its text is on the way: not read
       // to its end.
       if (id !== openId || !article || article.querySelector("[data-loading]")) return;
-      if (article.getBoundingClientRect().bottom > window.innerHeight + 8) pageBy(1);
+      if (article.getBoundingClientRect().bottom > screenEnd() + 8) pageBy(1);
       else step(1, open);
     },
     pageUp: () => pageBy(-1),
@@ -379,6 +379,12 @@ function isFocusWithin(...ids: (string | null)[]): boolean {
   return entry != null && ids.includes(entry);
 }
 
+/** Where the screen ends for reading: the bar for a thumb lies over the rest. */
+function screenEnd(): number {
+  const bar = document.querySelector<HTMLElement>("[data-touch-bar]");
+  return window.innerHeight - (bar?.offsetHeight ?? 0);
+}
+
 /** Presses closer together than this are a run through the list, and not an answer. */
 const QUICK_MS = 300;
 
@@ -486,7 +492,10 @@ function LoadMore(props: {
 /** What the keys do, for a thumb. Only while an article is open, and only on a small screen. */
 function TouchBar({ item }: { item: ReaderItem }) {
   return (
-    <div className="fixed inset-x-0 bottom-0 z-20 flex border-border border-t bg-background pb-[env(safe-area-inset-bottom)] md:hidden">
+    <div
+      data-touch-bar
+      className="fixed inset-x-0 bottom-0 z-20 flex border-border border-t bg-background pb-[env(safe-area-inset-bottom)] md:hidden"
+    >
       <Button size="touch" onClick={() => run({ do: "previous" })}>
         <ChevronUp />
         {t.previous}

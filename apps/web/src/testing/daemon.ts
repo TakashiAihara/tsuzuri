@@ -79,9 +79,13 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
     const item = items.find((candidate) => candidate.id === id);
     if (item && state) {
       const { read, starred } = body as ItemStatePatch;
-      if (read !== undefined) item.readAt = read ? "2026-12-31T00:00:00.000Z" : null;
+      // Items of one title are one story.
+      const story = items.filter((other) => other !== item && other.title === item.title);
+      if (read !== undefined) {
+        for (const one of [item, ...story]) one.readAt = read ? "2026-12-31T00:00:00.000Z" : null;
+      }
       if (starred !== undefined) item.starredAt = starred ? "2026-12-31T00:00:00.000Z" : null;
-      return { state: {} };
+      return { state: {}, story: read === undefined ? [] : story.map((other) => other.id) };
     }
     if (item) {
       const { readAt, starredAt, sourceIds, imageUrl } = item;

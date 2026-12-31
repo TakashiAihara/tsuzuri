@@ -48,6 +48,9 @@ export function Shell({ children }: { children: ReactNode }) {
           },
         }),
       undo,
+      // On a narrow screen the subscriptions are put away, and come out for their keys.
+      treeNext: () => overlay.set({ kind: "drawer" }),
+      treePrevious: () => overlay.set({ kind: "drawer" }),
       textLarger: () => changeText(1),
       textSmaller: () => changeText(-1),
       textReset: () => changeText("reset"),
