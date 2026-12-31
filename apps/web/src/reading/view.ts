@@ -1,4 +1,4 @@
-import { type Scope, scopeKey } from "./scope.ts";
+import { type Scope, type Show, scopeKey } from "./scope.ts";
 
 /**
  * How a list looks: display mode, order and grouping, kept per scope.
@@ -24,8 +24,13 @@ export type Views = Readonly<Record<string, Partial<View>>>;
 
 export const DEFAULT_VIEW: View = { mode: "magazine", sort: "newest", group: "date" };
 
-export function viewOf(views: Views, scope: Scope): View {
-  return { ...DEFAULT_VIEW, ...views.all, ...views[scopeKey(scope)] };
+/** Starred items are listed by date only: the daemon does not rank them. */
+export const sortsOf = (show: Show): readonly Sort[] =>
+  show === "starred" ? SORTS.filter((sort) => sort !== "score") : SORTS;
+
+export function viewOf(views: Views, scope: Scope, show: Show = "unread"): View {
+  const view = { ...DEFAULT_VIEW, ...views.all, ...views[scopeKey(scope)] };
+  return sortsOf(show).includes(view.sort) ? view : { ...view, sort: DEFAULT_VIEW.sort };
 }
 
 export function changeView(views: Views, scope: Scope, change: Partial<View>): Views {

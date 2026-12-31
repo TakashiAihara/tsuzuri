@@ -556,3 +556,32 @@ test("a mark right after a step is for the article that was stepped to", async (
   await eventually(() => expect(daemon.items[1]?.starredAt).not.toBeNull());
   expect(daemon.items[0]?.starredAt).toBeNull();
 });
+
+test("marks pressed faster than the page follows take each other back", async () => {
+  visit("/ui/");
+  await shows("Article 0");
+  await testing.act(async () => {
+    for (const key of ["j", "m", "f", "f"]) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key, code: `Key${key.toUpperCase()}` }));
+    }
+  });
+  await eventually(() =>
+    expect(daemon.changes.map((change) => change.body)).toEqual([
+      { read: true },
+      { read: false },
+      { starred: true },
+      { starred: false },
+    ]),
+  );
+});
+
+test("a starred list is by date, whatever order everything else has", async () => {
+  (daemon.items[1] as ItemSummary).starredAt = "2026-12-30T00:00:00.000Z";
+  visit("/ui/?show=starred");
+  const { views } = await import("./data/settings.ts");
+  await testing.act(async () => views.set({ all: { sort: "score" } }));
+  await shows("Article 1");
+  // By interest there are no days to head.
+  expect(testing.screen.getAllByRole("heading", { level: 2 }).length).toBeGreaterThan(2);
+  await testing.act(async () => views.set({}));
+});

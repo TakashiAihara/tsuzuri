@@ -4,14 +4,14 @@ import { run } from "../commands.ts";
 import { views } from "../data/settings.ts";
 import { useStore } from "../data/store.ts";
 import { t } from "../i18n.ts";
-import type { Scope } from "../reading/scope.ts";
+import type { Scope, Show } from "../reading/scope.ts";
 import {
   changeView,
   followDefault,
   GROUPS,
   hasOwnView,
   MODES,
-  SORTS,
+  sortsOf,
   type View,
   viewOf,
 } from "../reading/view.ts";
@@ -19,9 +19,10 @@ import { Button } from "../ui/button.tsx";
 import { Menu, MenuChoice, MenuItem, MenuLine } from "../ui/menu.tsx";
 
 /** How this scope looks. A search has no order of its own to choose. */
-export function ViewMenu({ scope, modeOnly }: { scope: Scope; modeOnly?: boolean }) {
+export function ViewMenu(props: { scope: Scope; show?: Show; modeOnly?: boolean }) {
+  const { scope, show = "unread", modeOnly } = props;
   const all = useStore(views);
-  const view = viewOf(all, scope);
+  const view = viewOf(all, scope, show);
   const change = (part: Partial<View>) => views.set((current) => changeView(current, scope, part));
   return (
     <Menu
@@ -47,7 +48,7 @@ export function ViewMenu({ scope, modeOnly }: { scope: Scope; modeOnly?: boolean
           <MenuChoice
             title={t.view}
             value={view.sort}
-            options={SORTS.map((sort) => ({ value: sort, label: t.sort[sort] }))}
+            options={sortsOf(show).map((sort) => ({ value: sort, label: t.sort[sort] }))}
             onChange={(sort) => change({ sort })}
           />
           <MenuLine />

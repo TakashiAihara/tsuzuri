@@ -15,7 +15,7 @@ import {
 import { useChangeSearch, useReaderSearch } from "../address.ts";
 import { cn } from "../cn.ts";
 import { isHeld, run, useCommands } from "../commands.ts";
-import { mark } from "../data/marks.ts";
+import { mark, toggleRead, toggleStar } from "../data/marks.ts";
 import { itemQuery, type ReaderItem } from "../data/queries.ts";
 import { say } from "../data/toast.ts";
 import { locale, t } from "../i18n.ts";
@@ -273,8 +273,8 @@ export function ReadingList(props: {
       window.open(item.url, "_blank", "noopener,noreferrer");
       mark(item, { read: true });
     }),
-    toggleRead: withHere((item) => mark(item, { read: !item.readAt })),
-    toggleStar: withHere((item) => mark(item, { starred: !item.starredAt })),
+    toggleRead: withHere(toggleRead),
+    toggleStar: withHere(toggleStar),
     markBelowRead: withHere((item) => props.markBeyond(item, "below")),
     markAboveRead: withHere((item) => props.markBeyond(item, "above")),
   });

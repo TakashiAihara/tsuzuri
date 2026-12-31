@@ -57,8 +57,7 @@ const RANKED_PAGE = 200;
 const SEARCH_LIMIT = 100;
 const POLL_MS = 60_000;
 
-/** Starred items are listed by date only. */
-const isRanked = (list: List) => list.sort === "score" && list.show !== "starred";
+const isRanked = (list: List) => list.sort === "score";
 
 function listParams(list: List): Omit<ListParams, "limit"> {
   return {

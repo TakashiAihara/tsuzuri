@@ -42,7 +42,7 @@ function ScopeReader({ scope }: { scope: Scope }) {
   const { show = "unread", item: openId } = useReaderSearch();
   const changeSearch = useChangeSearch();
   const go = useGo();
-  const view = viewOf(useStore(views), scope);
+  const view = viewOf(useStore(views), scope, show);
   const list: List = { scope, show, sort: view.sort };
   const feeds = useFeeds();
   const tree = useTree();
@@ -59,7 +59,8 @@ function ScopeReader({ scope }: { scope: Scope }) {
   const loadMore = useCallback(async () => {
     // Whoever asks while a page is on its way waits for that one.
     const { data, isError } = await fetchNextPage({ cancelRefetch: false });
-    return isError ? null : (data?.pages.flatMap((page) => page.items) ?? NONE);
+    if (isError) return null;
+    return data?.pages.flatMap((page) => withMarks(page.items, page.asked, marks.get())) ?? NONE;
   }, [fetchNextPage]);
   const first = data?.pages[0];
 
@@ -186,7 +187,7 @@ function ScopeReader({ scope }: { scope: Scope }) {
         >
           <RefreshCw />
         </Button>
-        <ViewMenu scope={scope} />
+        <ViewMenu scope={scope} show={show} />
       </TopBar>
 
       {arrived && (

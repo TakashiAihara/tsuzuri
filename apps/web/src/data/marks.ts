@@ -87,17 +87,34 @@ function countAgain(): void {
   recount = setTimeout(() => queryClient.invalidateQueries(unreadQuery), 400);
 }
 
-export function mark(item: Pick<ReaderItem, "id" | "readAt" | "starredAt">, wanted: Mark): void {
+type Markable = Pick<ReaderItem, "id" | "readAt" | "starredAt">;
+
+/** As it is by now. What was drawn is a moment behind when keys come fast. */
+function current(item: Markable): { read: boolean; starred: boolean } {
+  const local = marks.get().get(item.id);
+  const is = (waiting: Local["waiting"] | undefined, drawnAs: string | null) =>
+    (waiting?.length ? waiting.at(-1)?.value : drawnAs) != null;
+  return {
+    read: is(local?.read.waiting, item.readAt),
+    starred: is(local?.starred.waiting, item.starredAt),
+  };
+}
+
+export const toggleRead = (item: Markable): void => mark(item, { read: !current(item).read });
+export const toggleStar = (item: Markable): void => mark(item, { starred: !current(item).starred });
+
+export function mark(item: Markable, wanted: Mark): void {
   // Read or put back by hand is no longer a matter of undoing the many.
   if (wanted.read !== undefined) touched.add(item.id);
 
+  const is = current(item);
   const changes = (
     [
-      ["read", wanted.read, item.readAt],
-      ["starred", wanted.starred, item.starredAt],
+      ["read", wanted.read, is.read],
+      ["starred", wanted.starred, is.starred],
     ] as const
-  ).flatMap(([kind, on, is]) =>
-    on === undefined || on === (is !== null)
+  ).flatMap(([kind, on, was]) =>
+    on === undefined || on === was
       ? []
       : [{ kind, on, waiting: { value: on ? new Date().toISOString() : null } }],
   );
