@@ -1,0 +1,241 @@
+import type { Source } from "@tsuzuri/api";
+import type { MouseEvent, ReactNode } from "react";
+import { useState } from "react";
+
+import { sanitize } from "../article/sanitize.ts";
+import { cn } from "../cn.ts";
+import type { ReaderItem } from "../data/queries.ts";
+import { locale, t } from "../i18n.ts";
+import { fullDate, shortAge } from "../reading/dates.ts";
+import { feedName } from "../reading/tree.ts";
+import type { Mode } from "../reading/view.ts";
+import { ReadButton, StarButton } from "./Article.tsx";
+
+/** A closed article, in each of the ways a list can look. */
+
+type RowProps = {
+  item: ReaderItem;
+  feeds: ReadonlyMap<string, Source>;
+  onOpen: () => void;
+};
+
+export function Row({ mode, ...props }: RowProps & { mode: Exclude<Mode, "expanded"> }) {
+  const Shape = SHAPES[mode];
+  return <Shape {...props} />;
+}
+
+const SHAPES = { list: ListRow, magazine: MagazineRow, card: CardRow, column: ColumnRow };
+
+function ListRow({ item, feeds, onOpen }: RowProps) {
+  return (
+    <Clickable onOpen={onOpen} className="flex h-10 items-center gap-3 px-3 text-sm">
+      <Dot item={item} />
+      <span className="hidden w-36 shrink-0 truncate text-muted-foreground text-xs sm:block">
+        {names(item, feeds)}
+      </span>
+      <span className="min-w-0 grow truncate">
+        <Title item={item} onOpen={onOpen} />
+        {item.summary && (
+          <span className="ml-2 hidden text-muted-foreground md:inline">{item.summary}</span>
+        )}
+      </span>
+      <Others item={item} />
+      <Age item={item} />
+      <Tools item={item} />
+    </Clickable>
+  );
+}
+
+function MagazineRow({ item, feeds, onOpen }: RowProps) {
+  return (
+    <Clickable onOpen={onOpen} className="flex gap-3 px-3 py-3 md:gap-4 md:px-4">
+      <Dot item={item} className="mt-2" />
+      <div className="min-w-0 grow">
+        <Title
+          item={item}
+          onOpen={onOpen}
+          className="line-clamp-3 text-[0.95rem] md:line-clamp-2"
+        />
+        <Meta item={item} feeds={feeds} />
+        <Excerpt item={item} className="line-clamp-2" />
+      </div>
+      <Picture item={item} className="h-16 w-24 rounded-md md:h-24 md:w-40" />
+      <Tools item={item} className="flex-col" />
+    </Clickable>
+  );
+}
+
+function CardRow({ item, feeds, onOpen }: RowProps) {
+  return (
+    <Clickable
+      onOpen={onOpen}
+      className="flex h-full flex-col overflow-hidden rounded-lg border border-border"
+    >
+      <Picture item={item} className="aspect-video w-full" />
+      <div className="flex min-w-0 grow flex-col p-3">
+        <div className="flex gap-2">
+          <Dot item={item} className="mt-2" />
+          <Title item={item} onOpen={onOpen} className="line-clamp-3" />
+        </div>
+        <Excerpt item={item} className={item.imageUrl ? "line-clamp-2" : "line-clamp-6"} />
+        <div className="mt-auto flex items-end justify-between pt-1">
+          <Meta item={item} feeds={feeds} />
+          <Tools item={item} className="-mr-2 -mb-2" />
+        </div>
+      </div>
+    </Clickable>
+  );
+}
+
+function ColumnRow({ item, feeds, onOpen }: RowProps) {
+  return (
+    <Clickable onOpen={onOpen} className="flex gap-2 px-3 py-2.5 text-sm">
+      <Dot item={item} className="mt-1.5" />
+      <div className="min-w-0 grow">
+        <Title item={item} onOpen={onOpen} className="line-clamp-2" />
+        <Meta item={item} feeds={feeds} />
+      </div>
+      <Picture item={item} className="size-12 rounded" />
+    </Clickable>
+  );
+}
+
+/**
+ * A click anywhere on a row opens it. The title inside is a link for whoever
+ * does not use a mouse, so the row itself needs no role.
+ */
+function Clickable(props: { onOpen: () => void; className: string; children: ReactNode }) {
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the title is the accessible way in
+    // biome-ignore lint/a11y/useKeyWithClickEvents: as above
+    <div
+      onClick={(event) => {
+        // Not when the mouse was selecting text.
+        if (!event.defaultPrevented && !window.getSelection()?.toString()) props.onOpen();
+      }}
+      className={cn("group/row cursor-pointer hover:bg-muted", props.className)}
+    >
+      {props.children}
+    </div>
+  );
+}
+
+function Title(props: { item: ReaderItem; onOpen: () => void; className?: string }) {
+  const { item } = props;
+  return (
+    <a
+      href={item.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={cn(item.readAt ? "text-muted-foreground" : "font-semibold", props.className)}
+      onClick={(event: MouseEvent) => {
+        event.stopPropagation();
+        // With a modifier it is a link like any other, and leads to the original.
+        if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+        event.preventDefault();
+        props.onOpen();
+      }}
+    >
+      {item.title ?? item.url}
+    </a>
+  );
+}
+
+function Dot({ item, className }: { item: ReaderItem; className?: string }) {
+  return (
+    <span className={cn("size-1.5 shrink-0 rounded-full", !item.readAt && "bg-primary", className)}>
+      {!item.readAt && <span className="sr-only">{t.show.unread}</span>}
+    </span>
+  );
+}
+
+function Meta({ item, feeds }: Omit<RowProps, "onOpen">) {
+  return (
+    <p className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 text-muted-foreground text-xs">
+      <span className="max-w-full truncate">{names(item, feeds)}</span>
+      <Age item={item} />
+      <Others item={item} />
+      {item.exploration && <span>{t.explored}</span>}
+    </p>
+  );
+}
+
+function Excerpt({ item, className }: { item: ReaderItem; className: string }) {
+  const style = cn("mt-1.5 text-muted-foreground text-sm leading-relaxed", className);
+  if (item.snippet) {
+    const html = sanitize().snippet(item.snippet);
+    // biome-ignore lint/security/noDangerouslySetInnerHtml: the marks around the words that matched; sanitize() leaves nothing else
+    return <p className={style} dangerouslySetInnerHTML={{ __html: html }} />;
+  }
+  return item.summary && <p className={style}>{item.summary}</p>;
+}
+
+function Age({ item }: { item: ReaderItem }) {
+  return (
+    <time
+      dateTime={item.publishedAt}
+      title={item.publishedAtEstimated ? t.estimatedDate : fullDate(item.publishedAt, locale)}
+      className="shrink-0 text-muted-foreground text-xs tabular-nums"
+    >
+      {item.publishedAtEstimated && "≈"}
+      {shortAge(item.publishedAt, locale)}
+    </time>
+  );
+}
+
+function Others({ item }: { item: ReaderItem }) {
+  const others = (item.clusterSize ?? 1) - 1;
+  if (others < 1) return null;
+  return (
+    <span
+      title={t.otherReports(others)}
+      className="shrink-0 rounded-full bg-accent px-1.5 text-muted-foreground text-xs"
+    >
+      +{others}
+    </span>
+  );
+}
+
+/** Decoration beside a title, so nothing is said about it, and nothing is left when it fails. */
+function Picture({ item, className }: { item: ReaderItem; className: string }) {
+  const [failed, setFailed] = useState(false);
+  if (!item.imageUrl || failed) return null;
+  return (
+    <img
+      src={item.imageUrl}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      onError={() => setFailed(true)}
+      className={cn("shrink-0 bg-muted object-cover", className)}
+    />
+  );
+}
+
+/** Shown under the mouse. On a phone an article is marked where it is read. */
+function Tools({ item, className }: { item: ReaderItem; className?: string }) {
+  return (
+    <span className={cn("flex shrink-0 items-center", className)}>
+      <span
+        className={cn(
+          !item.starredAt &&
+            "opacity-0 focus-within:opacity-100 group-hover/row:opacity-100 pointer-coarse:hidden",
+        )}
+      >
+        <StarButton item={item} />
+      </span>
+      <span className="opacity-0 focus-within:opacity-100 group-hover/row:opacity-100 pointer-coarse:hidden">
+        <ReadButton item={item} />
+      </span>
+    </span>
+  );
+}
+
+function names(item: ReaderItem, feeds: ReadonlyMap<string, Source>): string {
+  return item.sourceIds
+    .flatMap((id) => {
+      const feed = feeds.get(id);
+      return feed ? [feedName(feed)] : [];
+    })
+    .join(", ");
+}

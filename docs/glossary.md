@@ -108,7 +108,9 @@ Phase P3. Defined here so the terms are fixed before anything implements them.
 
 - API contract is the set of Zod schemas in `packages/api` describing the daemon's JSON responses. Clients take their types from it; the daemon is tested against it. It is not a third source of truth precisely because of that test — without it the schemas would drift from the handlers as freely as the hand-written copies they replaced.
 - daemon is the only writer. Every interface is a client of its JSON API, which is what stops one of them growing behaviour the others lack.
-- CLI, web UI and MCP server are those clients. The web UI is P4.
+- CLI, web UI and MCP server are those clients.
+- scope is what a list in the web UI is of: everything, a label or a feed. Type `Scope` in `apps/web/src/reading/scope.ts`. Not the `scope` of a mark in the API, which says whether a read is carried to the story's other reports.
+- view is how a scope's list looks: display mode, order and headings. Kept in the browser. Type `View` in `apps/web/src/reading/view.ts`.
 - MCP server is the agent-facing interface. It is designed rather than transliterated from the CLI, because an agent's useful granularity is not a human's.
 - list response is any MCP result carrying more than one article. Ids in them are abbreviated to twelve characters, which every tool accepts in place of a full id because the daemon resolves unique prefixes. The rule is that none of them carry article body text: full text costs a deliberate `get_article` call, so a broad query cannot exhaust an agent's context before it has chosen what to read. What they do carry is whatever the agent needs to choose — for `search_articles`, id, title, summary, score, url, published time and a bounded match snippet; `list_sources` carries subscription fields instead.
 - exporter sends one article somewhere outside tsuzuri, chosen by configuration and defaulting to none. Distinct from notifier, and the distinction is the unit: a notifier delivers a digest on a schedule, an exporter delivers one article on request.
