@@ -14,7 +14,7 @@ import {
 
 import { useChangeSearch, useReaderSearch } from "../address.ts";
 import { cn } from "../cn.ts";
-import { run, useCommands } from "../commands.ts";
+import { isHeld, run, useCommands } from "../commands.ts";
 import { mark } from "../data/marks.ts";
 import { itemQuery, type ReaderItem } from "../data/queries.ts";
 import { say } from "../data/toast.ts";
@@ -68,102 +68,153 @@ export function ReadingList(props: {
   const currentId = openId ?? focusId;
   const index = items.findIndex((item) => item.id === currentId);
   const openItem = openId ? (items.find((item) => item.id === openId) ?? elsewhere) : undefined;
-  const current = items[index] ?? openItem;
+
+  const { history } = useRouter();
+  /** The same as focusId, for a key that comes before the next render. */
+  const focused = useRef(focusId);
+  /** On the way out of an article by a step back, which takes the browser a moment. */
+  const leaving = useRef(false);
+  /** Opened while on the way out: its address has to wait until there. */
+  const queued = useRef<string | null>(null);
 
   /**
-   * Where the keys are by now. The address follows a moment later, and a second
-   * key pressed within that moment has to count from here.
+   * Where the keys are by now. What is drawn follows the address a moment
+   * later, and a second key pressed within that moment has to count from here.
    */
-  const at = useRef({ id: currentId, isOpen: openId !== undefined });
-  useLayoutEffect(() => {
-    at.current = { id: currentId, isOpen: openId !== undefined };
-  }, [currentId, openId]);
-  const router = useRouter();
-  /** Whether the open article is a step of its own in the browser's history. */
-  const steppedIn = useRef(router.state.location.state.opened === true);
+  const where = (): { id: string | null; isOpen: boolean } => {
+    if (queued.current) return { id: queued.current, isOpen: true };
+    const id = leaving.current ? null : new URLSearchParams(history.location.search).get("item");
+    return { id: id ?? focused.current, isOpen: id !== null };
+  };
+  const here = (): ReaderItem | undefined => {
+    const { id } = where();
+    return items.find((item) => item.id === id) ?? (elsewhere?.id === id ? elsewhere : undefined);
+  };
+  const moveTo = (id: string | null) => {
+    focused.current = id;
+    setFocusId(id);
+  };
+
   /**
-   * Where to scroll once it is drawn. The row by itself does not do: the
-   * address follows a moment after the rest, and until then the article that is
-   * being left is still the open one.
+   * Where to scroll once it is drawn. The row by itself does not do: until the
+   * address has followed, the article that is being left is still the open one.
    */
   const goal = useRef<Goal | null>(openId ? { id: openId, isOpen: true, hadFocus: false } : null);
   const wasOpen = useRef(false);
+  const wasAlone = useRef(false);
+
+  /** Opening is a step of its own for Back, noted with the step: a reload keeps it. */
+  const enter = (id: string) => changeSearch({ item: id }, { state: { opened: true } });
 
   const open = (item: ReaderItem) => {
-    const { id, isOpen } = at.current;
-    at.current = { id: item.id, isOpen: true };
-    goal.current = { id: item.id, isOpen: true, hadFocus: isFocusWithin(id, item.id) };
-    toldEnd.current = 0;
-    setFocusId(item.id);
+    const { id, isOpen } = where();
     if (!isOpen || item.id !== id) {
+      goal.current = { id: item.id, isOpen: true, hadFocus: isFocusWithin(id, item.id) };
+      toldEnd.current = 0;
+      moveTo(item.id);
+      if (leaving.current) queued.current = item.id;
+      else if (!isOpen) enter(item.id);
       // From one article to the next is not a step for Back: it closes the
       // article, however many were read.
-      if (!isOpen) steppedIn.current = true;
-      changeSearch({ item: item.id }, { replace: isOpen, state: { opened: steppedIn.current } });
+      else {
+        const { opened } = history.location.state;
+        changeSearch({ item: item.id }, { replace: true, state: { opened: opened === true } });
+      }
     }
     mark(item, { read: true });
   };
 
   const close = () => {
-    const { id, isOpen } = at.current;
-    if (!isOpen) return;
-    at.current = { id, isOpen: false };
-    if (id) goal.current = { id, isOpen: false, hadFocus: isFocusWithin(id) };
-    // The way Back would, or Back would have a step left that changes nothing.
-    if (steppedIn.current) router.history.back();
-    else changeSearch({ item: undefined }, { replace: true });
-    steppedIn.current = false;
+    const { id, isOpen } = where();
+    if (!isOpen || !id) return;
+    // One that is not in the list has no row to come back to.
+    goal.current = items.some((item) => item.id === id)
+      ? { id, isOpen: false, hadFocus: isFocusWithin(id) }
+      : null;
+    moveTo(id);
+    if (queued.current) queued.current = null;
+    else if (history.location.state.opened) {
+      // The way Back would, or Back would have a step left that changes nothing.
+      leaving.current = true;
+      history.back();
+    } else changeSearch({ item: undefined }, { replace: true });
   };
+
+  useLayoutEffect(() => {
+    if (openId) return;
+    leaving.current = false;
+    const next = queued.current;
+    queued.current = null;
+    if (next) enter(next);
+  });
 
   /** When the reader was last told that this was the end, or 0. */
   const toldEnd = useRef(0);
-  const atEnd = () => {
+  const atEnd = (isRepeat: boolean) => {
     const now = Date.now();
     const since = now - toldEnd.current;
-    // A key that is held down must not run on through the next list.
-    if (props.goOn && toldEnd.current && since > HELD_MS) return props.goOn.go();
+    // Neither a key that is held down nor a quick row of presses runs on into
+    // the next list.
+    const isMeant = !isRepeat && since > QUICK_MS;
+    if (props.goOn && toldEnd.current && isMeant) return props.goOn.go();
+    if (isMeant || !toldEnd.current) {
+      say(props.goOn ? t.endOfListOn(props.goOn.name) : t.endOfList);
+    }
     toldEnd.current = now;
-    if (since > HELD_MS) say(props.goOn ? t.endOfListOn(props.goOn.name) : t.endOfList);
   };
 
+  const isMounted = useRef(false);
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
   const going = useRef(false);
   const step = async (by: 1 | -1, arrive: (item: ReaderItem) => void) => {
-    // Keys come faster than pages.
-    if (going.current) return;
+    const isRepeat = isHeld();
     let list = items;
-    const from = list.findIndex((item) => item.id === at.current.id);
+    const { id } = where();
+    const from = list.findIndex((item) => item.id === id);
     let target = list[from < 0 ? (by === 1 ? 0 : -1) : from + by];
     if (!target && by === 1 && hasMore) {
+      // Keys come faster than pages.
+      if (going.current) return;
       going.current = true;
       const loaded = await loadMore();
       going.current = false;
-      // The end of the list says what went wrong.
-      if (!loaded) return;
+      // The end of the list says what went wrong. Whoever went elsewhere
+      // meanwhile is not called back.
+      if (!loaded || !isMounted.current || where().id !== id) return;
       list = loaded;
       target = list[from + 1];
     }
     if (target) arrive(target);
-    else if (by === 1) atEnd();
+    else if (by === 1) atEnd(isRepeat);
   };
 
   const focus = (item: ReaderItem) => {
     // Beside an open article the list moves on its own; within one it cannot.
     close();
-    at.current = { id: item.id, isOpen: false };
+    moveTo(item.id);
     goal.current = { id: item.id, isOpen: false, hadFocus: false };
     toldEnd.current = 0;
-    setFocusId(item.id);
   };
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: these are what moves the page; goal says whether it was meant to
   useLayoutEffect(() => {
-    // Closed by Back: the row it leaves is where the reader was.
+    const isAlone = openItem !== undefined && openItem === elsewhere;
     const to =
       goal.current ??
+      // Closed by Back: the row it leaves is where the reader was.
       (wasOpen.current && !openId && focusId
         ? { id: focusId, isOpen: false, hadFocus: false }
-        : null);
+        : // Its page of the list has come, and it takes its place there.
+          wasAlone.current && !isAlone && openItem
+          ? { id: openItem.id, isOpen: true, hadFocus: false }
+          : null);
     wasOpen.current = openId !== undefined;
+    wasAlone.current = isAlone;
     if (!to || to.id !== currentId || to.isOpen !== (openId !== undefined)) return;
     const row = document.querySelector<HTMLElement>(`[data-item="${to.id}"]`);
     if (!row) return;
@@ -178,7 +229,7 @@ export function ReadingList(props: {
         : row.querySelector<HTMLElement>("a[href]");
       next?.focus({ preventScroll: true });
     }
-  }, [openId, focusId, mode, items]);
+  }, [openId, focusId, mode, items, elsewhere]);
 
   // The next body is there before it is asked for, and so is the next page.
   useEffect(() => {
@@ -188,39 +239,44 @@ export function ReadingList(props: {
     if (hasMore && index >= items.length - 10) loadMore();
   }, [index, openId, items, hasMore, loadMore, client]);
 
+  /** With nothing here, the next article is in the next list. */
+  const goOn = () => {
+    if (!isHeld()) props.goOn?.go();
+  };
+  /** Do something with the article the keys are on, if there is one. */
+  const withHere = (act: (item: ReaderItem) => void) => () => {
+    const item = here();
+    if (item) act(item);
+  };
   useCommands({
-    next: () => (items.length === 0 ? props.goOn?.go() : step(1, open)),
-    previous: () => step(-1, open),
-    focusNext: () => step(1, focus),
-    focusPrevious: () => step(-1, focus),
-    toggleOpen: () => {
-      if (at.current.isOpen) close();
-      else if (current) open(current);
-    },
+    next: () => (items.length === 0 ? goOn() : void step(1, open)),
+    previous: () => void step(-1, open),
+    focusNext: () => void step(1, focus),
+    focusPrevious: () => void step(-1, focus),
+    toggleOpen: () => (where().isOpen ? close() : withHere(open)()),
     close,
     pageDown: () => {
-      const article = openId ? document.querySelector("[data-open] [data-article]") : null;
-      if (!article) {
-        const start = current ?? items[0];
-        if (start) open(start);
-        else props.goOn?.go();
-        return;
+      const { id, isOpen } = where();
+      if (!isOpen) {
+        const start = here() ?? items[0];
+        return start ? open(start) : goOn();
       }
-      // Short only because its text is on the way, and not read to the end.
-      if (article.querySelector("[data-loading]")) return;
+      const article = document.querySelector("[data-open] [data-article]");
+      // Not drawn yet, or short only because its text is on the way: not read
+      // to its end.
+      if (id !== openId || !article || article.querySelector("[data-loading]")) return;
       if (article.getBoundingClientRect().bottom > window.innerHeight + 8) pageBy(1);
       else step(1, open);
     },
     pageUp: () => pageBy(-1),
-    openOriginal: () => {
-      if (!current) return;
-      window.open(current.url, "_blank", "noopener,noreferrer");
-      mark(current, { read: true });
-    },
-    toggleRead: () => current && mark(current, { read: !current.readAt }),
-    toggleStar: () => current && mark(current, { starred: !current.starredAt }),
-    markBelowRead: () => current && props.markBeyond(current, "below"),
-    markAboveRead: () => current && props.markBeyond(current, "above"),
+    openOriginal: withHere((item) => {
+      window.open(item.url, "_blank", "noopener,noreferrer");
+      mark(item, { read: true });
+    }),
+    toggleRead: withHere((item) => mark(item, { read: !item.readAt })),
+    toggleStar: withHere((item) => mark(item, { starred: !item.starredAt })),
+    markBelowRead: withHere((item) => props.markBeyond(item, "below")),
+    markAboveRead: withHere((item) => props.markBeyond(item, "above")),
   });
 
   // The same functions on every render, so that a step redraws the two rows it
@@ -310,8 +366,8 @@ function isFocusWithin(...ids: (string | null)[]): boolean {
   return entry != null && ids.includes(entry);
 }
 
-/** A held key repeats faster than this, and nobody means two presses closer together. */
-const HELD_MS = 300;
+/** Presses closer together than this are a run through the list, and not an answer. */
+const QUICK_MS = 300;
 
 const CARDS = "grid grid-cols-[repeat(auto-fill,minmax(min(100%,16rem),1fr))] gap-3 p-3";
 

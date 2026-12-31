@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import type { ItemsStatePatch } from "@tsuzuri/api";
 import { ArrowUp, CheckCheck, RefreshCw } from "lucide-react";
-import { useCallback, useMemo } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import { useChangeSearch, useGo, useReaderSearch } from "../address.ts";
 import { cn } from "../cn.ts";
@@ -20,7 +20,7 @@ import {
 import { views } from "../data/settings.ts";
 import { useStore } from "../data/store.ts";
 import { t } from "../i18n.ts";
-import { type Scope, SHOWS, scopeKey, scopeParams } from "../reading/scope.ts";
+import { type Scope, SHOWS, type Show, scopeKey, scopeParams } from "../reading/scope.ts";
 import { nextUnread } from "../reading/tree.ts";
 import { changeView, viewOf } from "../reading/view.ts";
 import { Button } from "../ui/button.tsx";
@@ -103,6 +103,15 @@ function ScopeReader({ scope }: { scope: Scope }) {
     });
   };
 
+  /** What is on the page by now, for whoever waited for the daemon. */
+  const showing = useRef<Show | null>(null);
+  useLayoutEffect(() => {
+    showing.current = show;
+    return () => {
+      showing.current = null;
+    };
+  }, [show]);
+
   const markAll = async () => {
     if (!first) return;
     const count = await markMany(
@@ -112,7 +121,7 @@ function ScopeReader({ scope }: { scope: Scope }) {
     );
     // What was read one by one stays, to go back to. A list that was dismissed
     // as a whole is finished.
-    if (count && show === "unread") refresh();
+    if (count && show === "unread" && showing.current === show) refresh();
   };
 
   const onward = tree && nextUnread(tree, scope);

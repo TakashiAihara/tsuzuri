@@ -32,6 +32,10 @@ export function useCommands(handlers: Handlers, role: "page" | "fallback" = "pag
   }, [role]);
 }
 
+let held = false;
+/** Whether the command being carried out comes from a key that is held down. */
+export const isHeld = (): boolean => held;
+
 export function run(command: Command): void {
   const handler = mounted.find((handlers) => handlers.current[command.do])?.current[command.do];
   (handler as ((command: Command) => void) | undefined)?.(command);
@@ -82,7 +86,12 @@ export function useKeyboard(): void {
         return;
       }
       if (event.repeat && ONCE.has(resolution.command.do)) return;
-      run(resolution.command);
+      held = event.repeat;
+      try {
+        run(resolution.command);
+      } finally {
+        held = false;
+      }
     };
 
     // A click leaves the focus on the button, and Space would press it again

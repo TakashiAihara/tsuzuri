@@ -432,10 +432,105 @@ test("read to its end, a list says where it goes on, and goes there on another p
   await press("j");
   await shows(/Once more goes on to News/);
   // Held down, it stays.
-  await press("j");
+  await Bun.sleep(320);
+  await press("j", { repeat: true });
   expect(location.pathname).toBe("/ui/label/Tech");
   await Bun.sleep(320);
   await press("j");
   await shows("Article 1");
   expect(location.pathname).toBe("/ui/label/News");
+});
+
+describe("what comes late does not change where the reader went meanwhile", () => {
+  test("a page of a list that was left opens nothing", async () => {
+    visit("/ui/");
+    await shows("Article 0");
+    for (let n = 0; n < 37; n++) await press("n");
+    const release = daemon.holdLists();
+    for (let n = 0; n < 14; n++) await press("n");
+    await press("j");
+    await testing.act(async () => testing.screen.getByRole("link", { name: /^News/ }).click());
+    release();
+    await eventually(() => expect(location.pathname).toBe("/ui/label/News"));
+    await shows("Article 1");
+    await testing.act(() => Bun.sleep(30));
+    expect(openArticle()).toBeNull();
+    expect(daemon.changes).toEqual([]);
+  });
+
+  test("a list marked read closes nothing in the next one, and can still be taken back", async () => {
+    visit("/ui/label/Tech");
+    await shows("Article 0");
+    const release = daemon.holdChanges();
+    await press("A", { shiftKey: true });
+    await testing.act(async () => testing.screen.getByRole("link", { name: /^News/ }).click());
+    await shows("Article 1");
+    await press("j");
+    await shows("Body of Article 1");
+    await testing.act(async () => release());
+    await shows(/^Marked 30/);
+    expect(openArticle()).toBe(id(1));
+
+    await press("g");
+    await press("a");
+    await shows("Article 3");
+    await press("z");
+    await shows("Article 0");
+  });
+});
+
+describe("Back", () => {
+  test("after Forward into an article, closing it is a step back again", async () => {
+    visit("/ui/label/Tech");
+    await shows("Article 0");
+    await press("g");
+    await press("a");
+    await shows("Article 1");
+    await press("j");
+    await shows("Body of Article 0");
+    await press("Escape");
+    await eventually(() => expect(openArticle()).toBeNull());
+    await testing.act(async () => {
+      history.forward();
+      await Bun.sleep(20);
+    });
+    await shows("Body of Article 0");
+    await press("Escape");
+    await eventually(() => expect(openArticle()).toBeNull());
+    await back();
+    expect(location.pathname).toBe("/ui/label/Tech");
+  });
+
+  test("an article opened while the one before is closing is one step", async () => {
+    visit("/ui/");
+    await shows("Article 0");
+    await press("j");
+    await shows("Body of Article 0");
+    await testing.act(async () => {
+      for (const [key, code] of [
+        ["Escape", "Escape"],
+        ["j", "KeyJ"],
+      ] as const) {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key, code }));
+      }
+      await Bun.sleep(20);
+    });
+    await shows("Body of Article 1");
+    await press("Escape");
+    await eventually(() => expect(openArticle()).toBeNull());
+    expect(location.search).toBe("");
+  });
+});
+
+test("a mark right after a step is for the article that was stepped to", async () => {
+  visit("/ui/");
+  await shows("Article 0");
+  await press("j");
+  await shows("Body of Article 0");
+  await testing.act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", code: "KeyJ" }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", code: "KeyF" }));
+  });
+  await eventually(() => expect(daemon.items[1]?.starredAt).not.toBeNull());
+  expect(daemon.items[0]?.starredAt).toBeNull();
 });

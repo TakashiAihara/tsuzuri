@@ -10,7 +10,15 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
   const changes: { path: string; body: unknown }[] = [];
   let failing = false;
   let listsFail = false;
-  let held: Promise<void> | null = null;
+  const held: { lists?: Promise<void> | undefined; changes?: Promise<void> | undefined } = {};
+  const hold = (what: keyof typeof held) => (): (() => void) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    held[what] = promise;
+    return () => {
+      held[what] = undefined;
+      resolve();
+    };
+  };
 
   const inScope = (item: ItemSummary, scope: { label?: string | null; sourceId?: string | null }) =>
     item.sourceIds.some((id) => {
@@ -100,21 +108,16 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
       listsFail = value;
     },
     /** Answer lists as they are now, but not before the returned function is called. */
-    holdLists: (): (() => void) => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      held = promise;
-      return () => {
-        held = null;
-        resolve();
-      };
-    },
+    holdLists: hold("lists"),
+    holdChanges: hold("changes"),
     fetch: async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const url = new URL(String(input), "http://reader.test");
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
       try {
         // A copy, as over a wire.
         const response = Response.json(structuredClone(answer(init?.method ?? "GET", url, body)));
-        if (url.pathname === "/items") await held;
+        if (url.pathname === "/items") await held.lists;
+        if (init?.method === "POST") await held.changes;
         return response;
       } catch (error) {
         return Response.json({ error: (error as Error).message }, { status: 500 });

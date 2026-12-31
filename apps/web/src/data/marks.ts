@@ -129,7 +129,7 @@ export function mark(item: Pick<ReaderItem, "id" | "readAt" | "starredAt">, want
 }
 
 /** What the last change to many items was about, for taking it back. */
-let undoable: { ids: string[]; at: number } | null = null;
+let undoable: { ids: string[]; sent: number } | null = null;
 /** Marked one by one since then. Taking back the many leaves these alone. */
 let touched = new Set<string>();
 
@@ -144,6 +144,7 @@ export async function markMany(patch: ItemsStatePatch): Promise<number | null> {
   const since = new Set<string>();
   const before = touched;
   touched = since;
+  const sent = now();
   try {
     const { changed } = await send(() => api.markMany(patch));
     if (changed.length === 0) {
@@ -152,10 +153,9 @@ export async function markMany(patch: ItemsStatePatch): Promise<number | null> {
       say(t.nothingToMark);
       return 0;
     }
-    const at = now();
-    const saved = { value: new Date().toISOString(), at };
+    const saved = { value: new Date().toISOString(), at: now() };
     change(changed, "read", (local) => ({ ...local, saved }));
-    undoable = { ids: changed, at };
+    undoable = { ids: changed, sent };
     say(t.marked(changed.length), { label: t.undo, run: undo });
     countAgain();
     return changed.length;
@@ -179,13 +179,14 @@ export async function undo(): Promise<void> {
     }
     const saved = { value: null, at: now() };
     change(ids, "read", (local) => ({ ...local, saved }));
-    // A list fetched in between is missing them. One from before has them, and
+    // A list asked for since is missing them. One from before has them, and
     // would lose what was read in it if it were fetched again.
     await queryClient.invalidateQueries({
       queryKey: ["list"],
       predicate: ({ state }) =>
         state.fetchStatus === "fetching" ||
-        ((state.data as ListData | undefined)?.pages.some((page) => page.asked > last.at) ?? false),
+        ((state.data as ListData | undefined)?.pages.some((page) => page.asked > last.sent) ??
+          false),
     });
     countAgain();
     say(t.undone);
