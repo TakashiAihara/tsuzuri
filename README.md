@@ -152,7 +152,7 @@ Off by default, and there is no default model: choosing one commits the database
 
 `openai-compatible` covers Ollama, LM Studio, vLLM, OpenRouter and OpenAI itself. Pick a multilingual model if you read anything other than English.
 
-The model must produce at most 2,000 dimensions, which is pgvector's ceiling for an HNSW index. Wider models are refused at startup with that explanation rather than failing later at index creation — OpenAI's `text-embedding-3-large` is 3,072 natively, and needs `EMBEDDING_DIMENSIONS` set to something within the limit.
+The model must produce at most 4,000 dimensions, which is what fits in a row. Wider models are refused at startup rather than failing at the first article. Embeddings are stored in half precision, 2 KB each at 1,024 dimensions, and a search compares with every one of them.
 
 ```bash
 EMBEDDING_PROVIDER=openai-compatible \

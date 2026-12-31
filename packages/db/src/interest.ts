@@ -405,7 +405,7 @@ export async function scoreItems(
                -- item ages, which would order the least relevant items
                -- backwards. Flooring at zero collapses them into one tie that
                -- published_at breaks.
-               GREATEST(0, 1 - (e.embedding <=> c.centroid))
+               GREATEST(0, 1 - (e.embedding <=> c.centroid::halfvec))
                * (c.positive_weight / (c.positive_weight + c.skipped_weight))
              ) AS affinity_similarity
       FROM items i

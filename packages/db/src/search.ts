@@ -220,10 +220,10 @@ async function runSearch(
       : sql`
           SELECT id, row_number() OVER (ORDER BY distance) AS rank
           FROM (
-            SELECT e.item_id AS id, e.embedding <=> ${queryVector}::vector AS distance
+            SELECT e.item_id AS id, e.embedding <=> ${queryVector}::halfvec AS distance
             FROM item_embeddings e
             WHERE EXISTS (SELECT 1 FROM items i WHERE i.id = e.item_id AND ${where})
-            ORDER BY e.embedding <=> ${queryVector}::vector
+            ORDER BY e.embedding <=> ${queryVector}::halfvec
             LIMIT ${depth}
           ) v
           WHERE distance < ${maxDistance}

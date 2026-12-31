@@ -17,12 +17,10 @@ export {
   writeSimhash,
 } from "./clustering.ts";
 export {
-  createEmbeddingIndex,
   createEmbeddingTable,
   type EmbeddingCounts,
   type EmbeddingModelRow,
   embeddingCounts,
-  embeddingIndexExists,
   ensureItemEmbeddings,
   insertEmbeddings,
   instant,

@@ -26,7 +26,6 @@ import { createInterestClusters, rebuildInterestClusters } from "./interest.ts";
 type SqlLike = postgres.Sql | postgres.TransactionSql;
 
 const TABLE = "item_embeddings";
-const INDEX = "item_embeddings_hnsw";
 
 export type EmbeddingModelRow = {
   provider: string;
@@ -62,28 +61,23 @@ export function instant(at: Date): string {
 }
 
 /**
- * Widest vector pgvector will build an HNSW index over.
+ * Widest embedding that fits in a row.
  *
- * The `vector` type stores up to 16,000 dimensions but indexes at most 2,000;
- * past that, CREATE INDEX fails with "column cannot have more than 2000
- * dimensions for hnsw index". The table would be created and the index would
- * not, which is a state worth refusing rather than reaching.
- *
- * This is not hypothetical: OpenAI's text-embedding-3-large is 3,072
- * dimensions natively.
+ * They are stored in the row itself, two bytes to a dimension, and a row has to
+ * fit in a page of 8 KB. Refused before the table is made, because the first
+ * insert would be a late moment to find out.
  */
-export const HNSW_MAX_DIMENSIONS = 2_000;
+export const MAX_DIMENSIONS = 4_000;
 
 function assertDimension(dimensions: number): number {
   if (!Number.isInteger(dimensions) || dimensions <= 0) {
     throw new Error(`refusing to build a vector column with dimension ${dimensions}`);
   }
-  if (dimensions > HNSW_MAX_DIMENSIONS) {
+  if (dimensions > MAX_DIMENSIONS) {
     throw new Error(
-      `this model produces ${dimensions}-dimensional vectors, but pgvector indexes at most ` +
-        `${HNSW_MAX_DIMENSIONS}. Choose a model with fewer dimensions, or set ` +
-        "EMBEDDING_DIMENSIONS if the model supports shortening its output " +
-        "(OpenAI's text-embedding-3 family does).",
+      `this model produces ${dimensions}-dimensional vectors, and at most ${MAX_DIMENSIONS} ` +
+        "can be stored. Choose a model with fewer dimensions, or set EMBEDDING_DIMENSIONS if " +
+        "the model supports shortening its output.",
     );
   }
   return dimensions;
@@ -116,22 +110,15 @@ export async function writeEmbeddingModel(
 /**
  * Create the vector table at a given dimension, if it is not already there.
  *
- * The HNSW index is created with the table rather than after the first
- * backfill. Steady-state inserts maintain it incrementally, and the case where
- * building it in bulk is worth the extra code -- a full re-embed -- goes
- * through rebuildItemEmbeddings(), which drops it first for exactly that
- * reason.
- *
- * vector_cosine_ops because ranking is by cosine distance. Whether a provider
- * returns normalised vectors is not something this code can know, and cosine is
- * the operator that does not care.
+ * No index: a search compares with every embedding. See
+ * 0012_halfvec_embeddings.sql, which brings older tables to this form.
  */
 export async function createEmbeddingTable(sql: SqlLike, dimensions: number): Promise<void> {
   const n = assertDimension(dimensions);
   await sql.unsafe(`
     CREATE TABLE IF NOT EXISTS ${TABLE} (
       item_id    text PRIMARY KEY REFERENCES items (id) ON DELETE CASCADE,
-      embedding  vector(${n}) NOT NULL,
+      embedding  halfvec(${n}) STORAGE PLAIN NOT NULL,
       created_at timestamptz NOT NULL DEFAULT now()
     )
   `);
@@ -139,7 +126,6 @@ export async function createEmbeddingTable(sql: SqlLike, dimensions: number): Pr
 
 export async function ensureItemEmbeddings(sql: postgres.Sql, dimensions: number): Promise<void> {
   await createEmbeddingTable(sql, dimensions);
-  await createEmbeddingIndex(sql);
   // The interest profile lives in the same vector space and is built at the
   // same dimension, so the two tables are created together. Keeping the pair in
   // one place is what stops a restart finding vectors with no profile table to
@@ -172,15 +158,9 @@ export async function itemEmbeddingsDimension(sql: SqlLike): Promise<number | nu
  * Destructive by definition: vectors produced by one model are meaningless
  * against a query embedded by another, so a model switch cannot preserve them.
  *
- * The index is dropped first and left off. Building HNSW over a populated table
- * is markedly cheaper than maintaining it across a backfill of every article
- * the reader has ever stored, so the caller creates it again once the backfill
- * finishes -- see ensureItemEmbeddings().
- *
  * All of it in one transaction. PostgreSQL is happy to roll DDL back, and the
- * intermediate states are ones nothing should ever observe: an index dropped
- * but the column not yet widened, or rows discarded while the recorded model
- * still claims the old dimension.
+ * intermediate states are ones nothing should ever observe: rows discarded
+ * while the column still has the old dimension.
  *
  * Idempotent, so an interrupted rebuild is resumable: the table is already
  * empty and already at the target dimension, and running this again is a no-op
@@ -190,14 +170,17 @@ export async function rebuildItemEmbeddings(sql: postgres.Sql, dimensions: numbe
   const n = assertDimension(dimensions);
 
   await sql.begin(async (tx) => {
-    await tx.unsafe(`DROP INDEX IF EXISTS ${INDEX}`);
-
     if (await itemEmbeddingsExists(tx)) {
       // TRUNCATE before ALTER: altering the dimension of a populated column
       // fails ("expected N dimensions, not M"), and every row is being
       // discarded anyway.
       await tx.unsafe(`TRUNCATE ${TABLE}`);
-      await tx.unsafe(`ALTER TABLE ${TABLE} ALTER COLUMN embedding TYPE vector(${n})`);
+      // Changing the type puts the storage back to the type's default.
+      await tx.unsafe(`
+        ALTER TABLE ${TABLE}
+          ALTER COLUMN embedding TYPE halfvec(${n}),
+          ALTER COLUMN embedding SET STORAGE PLAIN
+      `);
     } else {
       await createEmbeddingTable(tx, n);
     }
@@ -212,20 +195,6 @@ export async function rebuildItemEmbeddings(sql: postgres.Sql, dimensions: numbe
     // against the old model's idea of what the reader likes.
     await rebuildInterestClusters(tx, n);
   });
-}
-
-/** Build the HNSW index if the rebuild left it off. */
-export async function createEmbeddingIndex(sql: SqlLike): Promise<void> {
-  await sql.unsafe(`
-    CREATE INDEX IF NOT EXISTS ${INDEX} ON ${TABLE} USING hnsw (embedding vector_cosine_ops)
-  `);
-}
-
-export async function embeddingIndexExists(sql: SqlLike): Promise<boolean> {
-  const rows = await sql<{ exists: boolean }[]>`
-    SELECT to_regclass(${INDEX}) IS NOT NULL AS exists
-  `;
-  return rows[0]?.exists ?? false;
 }
 
 /**
@@ -271,7 +240,7 @@ export async function insertEmbeddings(
   const vectors = rows.map((row) => row.vector);
   await sql`
     INSERT INTO item_embeddings (item_id, embedding)
-    SELECT id, vec::vector FROM UNNEST(${ids}::text[], ${vectors}::text[]) AS t(id, vec)
+    SELECT id, vec::halfvec FROM UNNEST(${ids}::text[], ${vectors}::text[]) AS t(id, vec)
     ON CONFLICT (item_id) DO UPDATE
       SET embedding = EXCLUDED.embedding, created_at = now()
   `;
