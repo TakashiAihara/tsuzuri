@@ -71,7 +71,7 @@ export type InterestService = {
   rank: (options: {
     limit: number;
     unreadOnly: boolean;
-    sourceId: string | null;
+    sourceIds: readonly string[] | null;
     collapse: boolean;
   }) => Promise<RankedPage>;
 };
@@ -361,7 +361,7 @@ export function createInterestService(deps: {
         userId,
         limit: ranked,
         unreadOnly: options.unreadOnly,
-        sourceId: options.sourceId,
+        sourceIds: options.sourceIds,
         recencyHalfLifeHours: config.INTEREST_RECENCY_HALFLIFE_HOURS,
         estimatedFactor: config.INTEREST_ESTIMATED_DATE_FACTOR,
         windowDays: config.INTEREST_WINDOW_DAYS,
@@ -376,7 +376,7 @@ export function createInterestService(deps: {
         userId,
         limit: options.limit - scored.length,
         unreadOnly: options.unreadOnly,
-        sourceId: options.sourceId,
+        sourceIds: options.sourceIds,
         windowDays: config.INTEREST_WINDOW_DAYS,
         exclude: scored.map((item) => item.id),
         collapse: options.collapse,

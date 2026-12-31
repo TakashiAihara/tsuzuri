@@ -69,6 +69,19 @@ export type SourcePatch = {
   labels?: { add?: string[]; remove?: string[] };
 };
 
+/**
+ * What every listing says about an item beside its text. The same three on a
+ * search hit, so that a client can draw one row for both.
+ */
+const listedFields = {
+  readAt: z.string().nullable(),
+  starredAt: z.string().nullable(),
+  /** The subscriptions that carry it, the one it came from first. */
+  sourceIds: z.array(z.string()),
+  /** The picture its subscription names, or else the first one in the body. */
+  imageUrl: z.string().nullable(),
+};
+
 /** An item in a listing: no body, because listings are read in bulk. */
 export const itemSummarySchema = z.strictObject({
   id: z.string(),
@@ -88,10 +101,7 @@ export const itemSummarySchema = z.strictObject({
    * the only source that could have supplied one (D35).
    */
   summarySource: z.enum(["feed", "model"]),
-  /** The picture that stands for the item, when the subscription names one. */
-  imageUrl: z.string().nullable(),
-  readAt: z.string().nullable(),
-  starredAt: z.string().nullable(),
+  ...listedFields,
   /**
    * How many items report the same story, this one included. 1 means it is
    * alone, or clustering is off. Above 1, a collapsed listing is showing this
@@ -113,7 +123,7 @@ export const itemSchema = z.strictObject({
   publishedAtEstimated: z.boolean(),
   contentHtml: z.string().nullable(),
   summary: z.string().nullable(),
-  /** As on itemSummarySchema. */
+  /** The picture its subscription names. What a list shows is in `listedFields`. */
   imageUrl: z.string().nullable(),
   searchText: z.string(),
   rawHtmlKey: z.string().nullable(),
@@ -171,6 +181,7 @@ export const searchHitSchema = z.strictObject({
   summary: z.string().nullable(),
   /** As on itemSummarySchema. */
   summarySource: z.enum(["feed", "model"]),
+  ...listedFields,
   snippet: z.string().nullable(),
   rrf: z.number(),
   textRank: z.number().nullable(),
@@ -252,10 +263,7 @@ export const rankedItemSchema = z.strictObject({
   summary: z.string().nullable(),
   /** As on itemSummarySchema. */
   summarySource: z.enum(["feed", "model"]),
-  /** As on itemSummarySchema. */
-  imageUrl: z.string().nullable(),
-  readAt: z.string().nullable(),
-  starredAt: z.string().nullable(),
+  ...listedFields,
   interest: z.number(),
   affinitySimilarity: z.number(),
   exploration: z.boolean(),
@@ -300,7 +308,15 @@ export const rebuildInterestResponseSchema = z.strictObject({
 
 export const sourcesResponseSchema = z.strictObject({ sources: z.array(sourceSchema) });
 export const sourceResponseSchema = z.strictObject({ source: sourceSchema });
-export const itemsResponseSchema = z.strictObject({ items: z.array(itemSummarySchema) });
+/**
+ * `asOf` is when the list was read, by the database's clock. Marking the list
+ * read hands it back as `until`, so that what arrived since stays unread.
+ */
+export const itemsResponseSchema = z.strictObject({
+  items: z.array(itemSummarySchema),
+  asOf: z.string(),
+});
+export type ItemsResponse = z.infer<typeof itemsResponseSchema>;
 /**
  * A ranked listing.
  *
@@ -311,12 +327,32 @@ export const itemsResponseSchema = z.strictObject({ items: z.array(itemSummarySc
 export const rankedItemsResponseSchema = z.strictObject({
   items: z.array(rankedItemSchema),
   scoring: scoringStateSchema,
+  /** As on itemsResponseSchema. */
+  asOf: z.string(),
 });
+export type RankedItemsResponse = z.infer<typeof rankedItemsResponseSchema>;
 export const itemResponseSchema = z.strictObject({
   item: itemSchema,
   enrichment: itemEnrichmentSchema,
+  ...listedFields,
 });
+export type ItemResponse = z.infer<typeof itemResponseSchema>;
 export const itemStateResponseSchema = z.strictObject({ state: itemStateSchema });
+
+/** Which items a change to many of them touched: handed back, it undoes the change. */
+export const changedItemsResponseSchema = z.strictObject({ changed: z.array(z.string()) });
+export type ChangedItemsResponse = z.infer<typeof changedItemsResponseSchema>;
+
+/**
+ * How many rows each list would show with only the unread. Labels and
+ * subscriptions with nothing unread are left out.
+ */
+export const unreadResponseSchema = z.strictObject({
+  total: z.number(),
+  labels: z.array(z.strictObject({ label: z.string(), unread: z.number() })),
+  sources: z.array(z.strictObject({ id: z.string(), unread: z.number() })),
+});
+export type UnreadResponse = z.infer<typeof unreadResponseSchema>;
 
 export const importOpmlResponseSchema = z.strictObject({
   imported: z.number(),
@@ -486,3 +522,26 @@ export type ItemStatePatch = {
    */
   scope?: "item" | "cluster";
 };
+
+/**
+ * A change to many items, as POST /items/state takes it: either the items by
+ * name, or the unread ones of a list.
+ */
+export type ItemsStatePatch =
+  | {
+      read: boolean;
+      ids: string[];
+      /** As on ItemStatePatch. */
+      scope?: "item" | "cluster";
+    }
+  | {
+      read: true;
+      /** The `asOf` of the list. */
+      until: string;
+      /** One of the two, or neither for everything. */
+      sourceId?: string;
+      label?: string;
+      /** Only what is below, or above, this item in a newest-first list. */
+      olderThan?: string;
+      newerThan?: string;
+    };

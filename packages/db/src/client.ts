@@ -28,6 +28,10 @@ export function createDatabase(options: CreateDatabaseOptions) {
     // for one-shot admin queries buys nothing.
     prepare: true,
     onnotice: () => {},
+    // Compiling a query takes PostgreSQL longer than running it on tables of
+    // this size: counting what is unread among 100,000 items took 1.0 s with
+    // JIT and 0.1 s without.
+    connection: { jit: "off" },
   });
 
   const db = drizzle(sql, { schema });

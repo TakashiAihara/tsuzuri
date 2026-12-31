@@ -53,7 +53,7 @@ tsuzuri feed label <id> news tech         # file a feed under labels; --remove t
 tsuzuri feed disable <id>                 # stop fetching it, keep its articles; enable to resume
 tsuzuri feed export > subscriptions.opml  # labels become folders
 tsuzuri fetch --all
-tsuzuri read
+tsuzuri read                              # what is unread; --label news for one label
 tsuzuri search "機械学習"                   # works without any AI configured
 tsuzuri read --by score                   # ranked by what you actually read (opt-in)
 tsuzuri show <id>

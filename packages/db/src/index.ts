@@ -134,3 +134,16 @@ export {
   textScores,
 } from "./search.ts";
 export { type DroppedSource, projectSubscriptions } from "./subscriptions.ts";
+export {
+  type ItemDetails,
+  itemDetails,
+  type ListedItem,
+  listTimeline,
+  type TimelineOptions,
+  type UnreadCounts,
+  type UnreadSelection,
+  unreadCounts,
+  unreadItemIds,
+  visibleUntil,
+  withStoryMembers,
+} from "./timeline.ts";

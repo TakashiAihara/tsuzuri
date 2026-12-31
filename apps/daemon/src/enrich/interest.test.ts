@@ -146,7 +146,7 @@ describeIfDb("createInterestService", () => {
     const page = await interest.rank({
       limit: 10,
       unreadOnly: false,
-      sourceId: null,
+      sourceIds: null,
       collapse: false,
     });
     expect(page.scoring.active).toBe(true);
@@ -180,7 +180,7 @@ describeIfDb("createInterestService", () => {
     const before = await interest.rank({
       limit: 10,
       unreadOnly: false,
-      sourceId: null,
+      sourceIds: null,
       collapse: false,
     });
     const rustBefore = before.items.find((item) => item.id === "rust-c")?.interest as number;
@@ -201,7 +201,7 @@ describeIfDb("createInterestService", () => {
     const after = await interest.rank({
       limit: 10,
       unreadOnly: false,
-      sourceId: null,
+      sourceIds: null,
       collapse: false,
     });
     const rustAfter = after.items.find((item) => item.id === "rust-c")?.interest as number;
@@ -254,7 +254,7 @@ describeIfDb("createInterestService", () => {
     const page = await interest.rank({
       limit: 5,
       unreadOnly: false,
-      sourceId: null,
+      sourceIds: null,
       collapse: false,
     });
     const explored = page.items.filter((item) => item.exploration);
@@ -280,7 +280,7 @@ describeIfDb("createInterestService", () => {
     const page = await interest.rank({
       limit: 7,
       unreadOnly: false,
-      sourceId: null,
+      sourceIds: null,
       collapse: false,
     });
     expect(page.items).toHaveLength(Object.keys(VECTORS).length);
@@ -304,7 +304,7 @@ describeIfDb("createInterestService", () => {
     const page = await interest.rank({
       limit: 10,
       unreadOnly: false,
-      sourceId: null,
+      sourceIds: null,
       collapse: false,
     });
     expect(page.scoring.active).toBe(false);
@@ -321,7 +321,7 @@ describeIfDb("createInterestService", () => {
     const page = await interest.rank({
       limit: 10,
       unreadOnly: false,
-      sourceId: null,
+      sourceIds: null,
       collapse: false,
     });
     expect(page.scoring.active).toBe(false);
