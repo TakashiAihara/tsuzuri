@@ -36,8 +36,10 @@ jobs:
             -e POSTGRES_DB=tsuzuri \
             -p 5432:5432 \
             tsuzuri-postgres
+          # Over TCP: the image first runs a temporary server that only listens
+          # on the socket, and asking there says ready before the real one is up.
           for i in $(seq 1 60); do
-            if docker exec tsuzuri-postgres pg_isready -U tsuzuri -d tsuzuri >/dev/null 2>&1; then
+            if docker exec tsuzuri-postgres pg_isready -h localhost -U tsuzuri -d tsuzuri >/dev/null 2>&1; then
               echo "ready after ${i}s"; exit 0
             fi
             sleep 1

@@ -37,6 +37,7 @@ import { createClusteringService } from "./enrich/clustering.ts";
 import { createEmbeddingService } from "./enrich/embeddings.ts";
 import { createEnrichmentService } from "./enrich/enrichment.ts";
 import { createInterestService } from "./enrich/interest.ts";
+import { createItemStates } from "./item-state.ts";
 import { createLoader } from "./load/loader.ts";
 import { createLoadRunner } from "./load/runner.ts";
 import { createSubscriptions } from "./subscriptions.ts";
@@ -160,6 +161,12 @@ describeIfDb("api contract", () => {
       interest,
       clustering,
       subscriptions: createSubscriptions({ sql: handle.sql, storage, log: () => {} }),
+      itemStates: createItemStates({
+        sql: handle.sql,
+        storage,
+        spoolDir: join(storageDir, ".spool"),
+        log: () => {},
+      }),
       collector: createCollector({ storage, fetcher: collectorFetcher, degradeAfterFailures: 3 }),
       loads: createLoadRunner(createLoader({ sql: handle.sql, storage, log: () => {} })),
     };
@@ -232,6 +239,18 @@ describeIfDb("api contract", () => {
       body: JSON.stringify({ read: true }),
     });
     expect(body.state.readAt).not.toBeNull();
+  });
+
+  test("POST /items/:id/state with nothing to change is refused", async () => {
+    const response = await app.fetch(
+      new Request(`http://test/items/${ITEM_ID}/state`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scope: "item" }),
+      }),
+    );
+    expect(response.status).toBe(400);
+    errorResponseSchema.parse(await response.json());
   });
 
   test("GET /search", async () => {
@@ -627,6 +646,12 @@ describeIfDb("api contract with a stuck object", () => {
       clustering: createClusteringService({ sql: handle.sql, config, embeddings }),
       enrichment: createEnrichmentService({ sql: handle.sql, config, interest, provider: null }),
       subscriptions: createSubscriptions({ sql: handle.sql, storage, log: () => {} }),
+      itemStates: createItemStates({
+        sql: handle.sql,
+        storage,
+        spoolDir: join(dir, ".spool"),
+        log: () => {},
+      }),
       collector: createCollector({
         storage,
         fetcher: async () => new Response(""),

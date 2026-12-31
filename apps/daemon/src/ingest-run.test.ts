@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { doctorStorageSchema } from "@tsuzuri/api";
@@ -105,6 +105,7 @@ describeIfDb("ingest through the collector and the loader", () => {
   let collector: ReturnType<typeof createIngestion>["collector"];
   let loads: ReturnType<typeof createIngestion>["loads"];
   let subscriptions: ReturnType<typeof createIngestion>["subscriptions"];
+  let itemStates: ReturnType<typeof createIngestion>["itemStates"];
   /** Every URL the fake fetcher was asked for, in order. */
   let fetched: string[];
   /** While set, every fetch waits for it before answering. */
@@ -144,7 +145,7 @@ describeIfDb("ingest through the collector and the loader", () => {
   });
 
   beforeEach(async () => {
-    await handle.sql`TRUNCATE items, sources, loaded_objects CASCADE`;
+    await handle.sql`TRUNCATE items, item_state, sources, loaded_objects CASCADE`;
     dir = await mkdtemp(join(tmpdir(), "tsuzuri-ingest-run-"));
     storage = fileStorage(dir);
     fetched = [];
@@ -160,19 +161,21 @@ describeIfDb("ingest through the collector and the loader", () => {
       sql: handle.sql,
       storage,
       fetcher,
-      config: { ...config, DEGRADE_AFTER_FAILURES: 3 },
+      config: { ...config, DEGRADE_AFTER_FAILURES: 3, SPOOL_DIR: join(dir, ".spool") },
       log: () => {},
       flushIntervalMs,
     });
     collector = ingestion.collector;
     loads = ingestion.loads;
     subscriptions = ingestion.subscriptions;
+    itemStates = ingestion.itemStates;
     return createApi({
       db: handle.db,
       sql: handle.sql,
       config: { ...config, ...over },
       ...services,
       subscriptions: ingestion.subscriptions,
+      itemStates: ingestion.itemStates,
       collector: ingestion.collector,
       loads: ingestion.loads,
     });
@@ -218,6 +221,15 @@ describeIfDb("ingest through the collector and the loader", () => {
   async function listed(): Promise<ListedItem[]> {
     const body = await json<{ items: ListedItem[] }>(await get("/items?unread=false&limit=50"));
     return body.items.map(({ id, title, readAt }) => ({ id, title, readAt }));
+  }
+
+  /** Every mark on every item. */
+  async function marked() {
+    return [
+      ...(await handle.sql`
+        SELECT item_id, read_at, starred_at, skipped_at, updated_at FROM item_state ORDER BY item_id
+      `),
+    ];
   }
 
   async function count(table: "items" | "item_sources" | "loaded_objects"): Promise<number> {
@@ -592,40 +604,90 @@ describeIfDb("ingest through the collector and the loader", () => {
       expect(await count("items")).toBe(4);
     });
 
-    test("rebuilds items, links and read state: the items table can be dropped except what item_state holds", async () => {
+    test("brings back what was read, starred and skipped, together with the items", async () => {
       await subscribe(FEED);
       await ingest("?all=true");
-      const before = await listed();
-      expect(before).toHaveLength(3);
+      const [alpha, beta, gamma] = await listed();
+      for (const [item, change] of [
+        [alpha, { read: true }],
+        [beta, { read: true, starred: true }],
+        [beta, { read: false }],
+        [gamma, { skipped: true }],
+      ] as const) {
+        expect((await post(`/items/${item?.id}/state`, change)).status).toBe(200);
+      }
+      const statesBefore = await marked();
+      const itemsBefore = await listed();
+      expect(itemsBefore.map((item) => item.readAt !== null)).toEqual([true, false, false]);
+      expect(statesBefore).toHaveLength(3);
+      // Part of it in storage, part of it still waiting on local disk.
+      await itemStates.flush();
+      await post(`/items/${gamma?.id}/state`, { starred: true });
+      const expected = await marked();
+      expect(expected).not.toEqual(statesBefore);
 
-      const beta = before.find((item) => item.title === "Numbat migration");
-      const marked = await post(`/items/${beta?.id}/state`, { read: true });
-      expect(marked.status).toBe(200);
-      const beforeRead = await listed();
-      expect(beforeRead.filter((item) => item.readAt !== null).map((item) => item.title)).toEqual([
-        "Numbat migration",
-      ]);
-
-      await handle.sql`
-        DELETE FROM item_sources WHERE item_id NOT IN (SELECT item_id FROM item_state)
-      `;
-      await handle.sql`DELETE FROM items WHERE id NOT IN (SELECT item_id FROM item_state)`;
-      await handle.sql`DELETE FROM loaded_objects`;
-      expect(await count("items")).toBe(1);
-      expect(await count("item_sources")).toBe(1);
-      expect(await listed()).toHaveLength(1);
+      await handle.sql`TRUNCATE items, item_state, loaded_objects CASCADE`;
+      expect(await listed()).toEqual([]);
 
       const response = await post("/rebuild");
 
       expect(response.status).toBe(200);
       expect(await json<LoadResultBody>(response)).toEqual({
         objects: 1,
-        inserted: 2,
-        linked: 2,
+        inserted: 3,
+        linked: 3,
         rejected: 0,
         stoppedAt: null,
       });
-      expect(await listed()).toEqual(beforeRead);
+      expect(await marked()).toEqual(expected);
+      expect(await listed()).toEqual(itemsBefore);
+    });
+
+    test("an item the load did not get to is shown as read once it is there", async () => {
+      await subscribe(FEED);
+      await ingest("?all=true");
+      const [alpha] = await listed();
+      await post(`/items/${alpha?.id}/state`, { read: true });
+      const itemsBefore = await listed();
+      await handle.sql`TRUNCATE items, item_state, loaded_objects CASCADE`;
+      const stuck = "items/dt=2000-01-01/20000101T000000Z-00000000.parquet";
+      await storage.put(stuck, "not parquet");
+      expect((await json<LoadResultBody>(await post("/rebuild"))).stoppedAt?.key).toBe(stuck);
+      expect(await listed()).toEqual([]);
+
+      await rm(join(dir, stuck));
+      await loads.load();
+
+      expect(await listed()).toEqual(itemsBefore);
+    });
+
+    test("when what was read cannot be read back, it fails and changes nothing", async () => {
+      await subscribe(FEED);
+      await ingest("?all=true");
+      const [alpha] = await listed();
+      await post(`/items/${alpha?.id}/state`, { read: true });
+      const itemsBefore = await listed();
+      await storage.put("events/dt=2026-11-20/x-item-state.parquet", "not parquet");
+
+      const response = await post("/rebuild");
+
+      expect(response.status).toBe(500);
+      expect((await json<{ error: string }>(response)).error).toContain("x-item-state.parquet");
+      expect(await listed()).toEqual(itemsBefore);
+    });
+
+    test("a mark the local disk does not take is a 503 in JSON, and is not shown", async () => {
+      await subscribe(FEED);
+      await ingest("?all=true");
+      const [alpha] = await listed();
+      await rm(join(dir, ".spool"), { recursive: true });
+      await writeFile(join(dir, ".spool"), "in the way");
+
+      const response = await post(`/items/${alpha?.id}/state`, { read: true });
+
+      expect(response.status).toBe(503);
+      expect((await json<{ error: string }>(response)).error).toContain(".spool");
+      expect((await listed())[0]?.readAt).toBeNull();
     });
 
     test("it brings the sources fetch state back from _state/collector.json", async () => {
@@ -696,9 +758,11 @@ describeIfDb("ingest through the collector and the loader", () => {
       expect(patched.status).toBe(200);
       const items = await listed();
       await post(`/items/${items[0]?.id}/state`, { read: true });
+      await post(`/items/${items[1]?.id}/state`, { starred: true });
 
       const sourcesBefore = await sourcesShown();
       const itemsBefore = await listed();
+      const marksBefore = await marked();
       const links = async () => [
         ...(await handle.sql`
           SELECT item_id, source_id, first_seen_at FROM item_sources ORDER BY 1, 2
@@ -713,10 +777,7 @@ describeIfDb("ingest through the collector and the loader", () => {
       );
       expect(linksBefore).toHaveLength(6);
 
-      // Items somebody marked stay: their state is not in storage before step 4.
-      await handle.sql`DELETE FROM sources`;
-      await handle.sql`DELETE FROM items WHERE id NOT IN (SELECT item_id FROM item_state)`;
-      await handle.sql`DELETE FROM loaded_objects`;
+      await handle.sql`TRUNCATE items, item_state, sources, loaded_objects CASCADE`;
       expect(await sourcesShown()).toEqual([]);
       expect(await count("item_sources")).toBe(0);
 
@@ -726,16 +787,19 @@ describeIfDb("ingest through the collector and the loader", () => {
       expect(await json<LoadResultBody>(response)).toMatchObject({ linked: 6, stoppedAt: null });
       expect(await sourcesShown()).toEqual(sourcesBefore);
       expect(await listed()).toEqual(itemsBefore);
+      expect(await marked()).toEqual(marksBefore);
       expect(await links()).toEqual(linksBefore);
     });
 
     test("a new daemon on an empty database shows the same reader without a rebuild", async () => {
       await importOpml(opml);
       await ingest("?all=true");
+      await post(`/items/${(await listed())[0]?.id}/state`, { read: true });
       const sourcesBefore = await sourcesShown();
       const itemsBefore = await listed();
+      expect(itemsBefore[0]?.readAt).not.toBeNull();
 
-      await handle.sql`TRUNCATE items, sources, loaded_objects CASCADE`;
+      await handle.sql`TRUNCATE items, item_state, sources, loaded_objects CASCADE`;
       app = build();
       await loads.load();
 

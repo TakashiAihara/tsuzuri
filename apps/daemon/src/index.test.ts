@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDatabase, DEFAULT_USER_ID, migrate } from "@tsuzuri/db";
-import { fileStorage, readSubscriptionEvents } from "@tsuzuri/store";
+import { fileStorage, readItemStateEvents, readSubscriptionEvents } from "@tsuzuri/store";
 
 /**
  * The daemon as a process, for what only its entry point decides: whether it
@@ -34,7 +34,7 @@ describeIfDb("the daemon process", () => {
     await migrate(handle.sql);
   });
   beforeEach(async () => {
-    await handle.sql`TRUNCATE items, sources, loaded_objects CASCADE`;
+    await handle.sql`TRUNCATE items, item_state, sources, loaded_objects CASCADE`;
     // Subscribed to before there were events, and due.
     await handle.sql`
       INSERT INTO sources (user_id, kind, url)
@@ -61,6 +61,7 @@ describeIfDb("the daemon process", () => {
         ...process.env,
         DATABASE_URL: DATABASE_URL as string,
         TSUZURI_STORAGE: `file://${dir}`,
+        SPOOL_DIR: join(dir, ".spool"),
         PORT: String(port),
         FETCH_ALLOW_PRIVATE_TARGETS: "true",
         ...env,
@@ -132,6 +133,67 @@ describeIfDb("the daemon process", () => {
       expect(await readSubscriptionEvents(storage)).toHaveLength(1);
       expect(await storage.list("_state/")).toEqual([]);
       expect(await storage.list("_runs/")).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("does not start when it could not keep what is read", async () => {
+    dir = await mkdtemp(join(tmpdir(), "tsuzuri-daemon-"));
+    try {
+      await writeFile(join(dir, ".spool"), "in the way");
+      const daemon = Bun.spawn(["bun", "run", `${import.meta.dir}/index.ts`], {
+        env: {
+          ...process.env,
+          DATABASE_URL: DATABASE_URL as string,
+          TSUZURI_STORAGE: `file://${dir}`,
+          SPOOL_DIR: join(dir, ".spool"),
+          COLLECTOR_ENABLED: "false",
+        },
+        stdout: "ignore",
+        stderr: "pipe",
+      });
+      expect(await daemon.exited).not.toBe(0);
+      expect(await new Response(daemon.stderr).text()).toContain("cannot use the spool");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("what was read is in storage once the daemon has stopped", async () => {
+    dir = await mkdtemp(join(tmpdir(), "tsuzuri-daemon-"));
+    try {
+      const listed = async (base: string) =>
+        (
+          (await (await fetch(`${base}/items?unread=false`)).json()) as {
+            items: { id: string; readAt: string | null }[];
+          }
+        ).items;
+      const { result, code } = await withDaemon({}, async (base) => {
+        await until(
+          async () => (await fetch(`${base}/ingest/run`, { method: "POST" })).status === 200,
+        );
+        const [item] = await listed(base);
+        const marking = await fetch(`${base}/items/${item?.id}/state`, {
+          method: "POST",
+          body: JSON.stringify({ read: true }),
+        });
+        expect(marking.status).toBe(200);
+        return listed(base);
+      });
+      expect(code).toBe(0);
+      expect(result[0]?.readAt).not.toBeNull();
+      expect(await readItemStateEvents(fileStorage(dir))).toMatchObject([
+        { kind: "read", itemId: result[0]?.id },
+      ]);
+
+      // The next one finds an empty database.
+      await handle.sql`TRUNCATE items, item_state, sources, loaded_objects CASCADE`;
+      const next = await withDaemon({}, async (base) => {
+        await until(async () => (await listed(base)).length > 0);
+        return listed(base);
+      });
+      expect(next.result).toEqual(result);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

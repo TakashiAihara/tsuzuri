@@ -316,7 +316,7 @@ program
 
 program
   .command("rebuild")
-  .description("rebuild subscriptions and items in PostgreSQL from storage")
+  .description("rebuild subscriptions, items, reads and stars in PostgreSQL from storage")
   .action(async () => {
     const result = await call<RebuildResponse>(globals(), "/rebuild", { method: "POST" });
     if (globals().json) return printJson(result);

@@ -107,15 +107,14 @@ export const itemSources = pgTable(
   (table) => [primaryKey({ columns: [table.itemId, table.sourceId] })],
 );
 
+/** Derived from the item-state events in storage, and written before the items it is about. */
 export const itemState = pgTable(
   "item_state",
   {
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    itemId: text("item_id")
-      .notNull()
-      .references(() => items.id, { onDelete: "cascade" }),
+    itemId: text("item_id").notNull(),
     readAt: timestamp("read_at", { withTimezone: true }),
     starredAt: timestamp("starred_at", { withTimezone: true }),
     skippedAt: timestamp("skipped_at", { withTimezone: true }),

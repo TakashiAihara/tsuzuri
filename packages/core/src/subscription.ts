@@ -1,3 +1,4 @@
+import { compareEvents, type EventStamp } from "./event.ts";
 import type { SourceKind } from "./types.ts";
 
 /**
@@ -33,19 +34,14 @@ export type Subscription = {
  * after the change, not the difference. The last event about a subscription is
  * therefore all there is to know about it.
  */
-export type SubscriptionEvent = { eventId: string; at: Date } & (
-  | { kind: "subscribe" | "update_subscription"; subscription: Subscription }
-  | { kind: "unsubscribe"; subscriptionId: string; userId: string }
-);
+export type SubscriptionEvent = EventStamp &
+  (
+    | { kind: "subscribe" | "update_subscription"; subscription: Subscription }
+    | { kind: "unsubscribe"; subscriptionId: string; userId: string }
+  );
 
 function subjectOf(event: SubscriptionEvent): string {
   return event.kind === "unsubscribe" ? event.subscriptionId : event.subscription.id;
-}
-
-/** The order of events: by `at`, ties broken by `event_id`. */
-function isLater(a: SubscriptionEvent, b: SubscriptionEvent): boolean {
-  const difference = a.at.getTime() - b.at.getTime();
-  return difference === 0 ? a.eventId > b.eventId : difference > 0;
 }
 
 /** The last event about each subscription, whatever order they are given in. */
@@ -56,7 +52,7 @@ export function latestSubscriptionEvents(
   for (const event of events) {
     const subject = subjectOf(event);
     const known = latest.get(subject);
-    if (known === undefined || isLater(event, known)) latest.set(subject, event);
+    if (known === undefined || compareEvents(event, known) > 0) latest.set(subject, event);
   }
   return latest;
 }

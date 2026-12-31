@@ -1,4 +1,6 @@
 import {
+  ITEM_STATE_KINDS,
+  type ItemStateEvent,
   normalizeLabels,
   type Subscription,
   type SubscriptionEvent,
@@ -18,7 +20,8 @@ export const EVENT_SCHEMA_VERSION = 1;
 /**
  * One table for every kind of event (docs/parquet-schema.md), so that what a
  * person did is one ordered record. Which columns are filled depends on
- * `kind`; subscription events use `source_id` and `payload`.
+ * `kind`: subscription events use `source_id` and `payload`, item-state events
+ * `item_id`.
  */
 export const EVENT_SCHEMA: Schema = {
   event_id: "STRING",
@@ -34,6 +37,13 @@ export const EVENT_SCHEMA: Schema = {
 };
 
 const EVENTS_PREFIX = "events/";
+/**
+ * How the name of an object with item-state events ends. They are in no other
+ * object, and nothing else is in theirs, so a reader of one kind does not open
+ * the other's: reading a hundred articles must not slow down every start of
+ * `tsuzuri collect`, which only wants the subscriptions.
+ */
+const ITEM_STATE_SUFFIX = "-item-state.parquet";
 /** Objects read at once. Each is small; the round trips are what adds up on S3. */
 const READ_CONCURRENCY = 16;
 
@@ -62,17 +72,21 @@ const payloadSchema = z.object({
   created_at: z.iso.datetime(),
 });
 
-const rowSchema = z.object({
+const commonSchema = z.object({
   schema_version: z.literal(EVENT_SCHEMA_VERSION),
   event_id: z.string().min(1),
   // guid, not uuid: PostgreSQL takes ids that are no RFC 9562 version, and the
   // built-in user's is one of them.
   user_id: z.guid(),
-  source_id: z.guid(),
   at: z.date(),
 });
+const subscriptionRowSchema = commonSchema.extend({ source_id: z.guid() });
+const itemStateRowSchema = commonSchema.extend({
+  kind: z.enum(ITEM_STATE_KINDS),
+  item_id: z.string().regex(/^[0-9a-f]{64}$/, "must be 64 lowercase hex characters"),
+});
 
-function toRow(event: SubscriptionEvent): Record<string, unknown> {
+function toSubscriptionRow(event: SubscriptionEvent): Record<string, unknown> {
   const common = {
     event_id: event.eventId,
     kind: event.kind,
@@ -102,8 +116,8 @@ function toRow(event: SubscriptionEvent): Record<string, unknown> {
   };
 }
 
-function fromRow(raw: Record<string, unknown>): SubscriptionEvent {
-  const row = rowSchema.parse(raw);
+function fromSubscriptionRow(raw: Record<string, unknown>): SubscriptionEvent {
+  const row = subscriptionRowSchema.parse(raw);
   const common = { eventId: row.event_id, at: row.at };
   if (raw.kind === "unsubscribe") {
     return {
@@ -130,6 +144,28 @@ function fromRow(raw: Record<string, unknown>): SubscriptionEvent {
   return { ...common, kind: raw.kind as "subscribe" | "update_subscription", subscription };
 }
 
+function toItemStateRow(event: ItemStateEvent): Record<string, unknown> {
+  return {
+    event_id: event.eventId,
+    kind: event.kind,
+    user_id: event.userId,
+    at: event.at,
+    item_id: event.itemId,
+    schema_version: EVENT_SCHEMA_VERSION,
+  };
+}
+
+function fromItemStateRow(raw: Record<string, unknown>): ItemStateEvent {
+  const row = itemStateRowSchema.parse(raw);
+  return {
+    eventId: row.event_id,
+    at: row.at,
+    kind: row.kind,
+    userId: row.user_id,
+    itemId: row.item_id,
+  };
+}
+
 /**
  * Append one batch of subscription events as one object, so the batch is
  * recorded whole or not at all. Returns the key it was written to.
@@ -138,14 +174,38 @@ export async function appendSubscriptionEvents(
   storage: Storage,
   events: [SubscriptionEvent, ...SubscriptionEvent[]],
 ): Promise<string> {
-  const iso = events[0].at.toISOString();
+  const rows = events.map(toSubscriptionRow);
+  // A row the reader refuses stops it for good, so none is ever written.
+  for (const row of rows) fromSubscriptionRow(row);
+  return putBatch(storage, rows, events[0].at, ".parquet");
+}
+
+/**
+ * The same for item-state events. `writtenAt` names the object, not the events'
+ * own `at`: they may have waited for storage for days, and a day that has been
+ * compacted must not get another object.
+ */
+export async function appendItemStateEvents(
+  storage: Storage,
+  events: [ItemStateEvent, ...ItemStateEvent[]],
+  writtenAt: Date,
+): Promise<string> {
+  const rows = events.map(toItemStateRow);
+  for (const row of rows) fromItemStateRow(row);
+  return putBatch(storage, rows, writtenAt, ITEM_STATE_SUFFIX);
+}
+
+async function putBatch(
+  storage: Storage,
+  rows: Record<string, unknown>[],
+  writtenAt: Date,
+  suffix: string,
+): Promise<string> {
+  const iso = writtenAt.toISOString();
   // The same shape as a collector run id, so batch ids sort by write time too.
   const stamp = iso.replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
   const batchId = `${stamp}-${crypto.randomUUID().slice(0, 8)}`;
-  const key = `${EVENTS_PREFIX}dt=${iso.slice(0, 10)}/${batchId}.parquet`;
-  const rows = events.map(toRow);
-  // A row the reader refuses stops it for good, so none is ever written.
-  for (const row of rows) fromRow(row);
+  const key = `${EVENTS_PREFIX}dt=${iso.slice(0, 10)}/${batchId}${suffix}`;
   await storage.put(key, writeParquet(rows, EVENT_SCHEMA));
   return key;
 }
@@ -158,24 +218,60 @@ export async function appendSubscriptionEvents(
  * one that was removed, without anybody noticing.
  */
 export async function readSubscriptionEvents(storage: Storage): Promise<SubscriptionEvent[]> {
-  const keys = (await storage.list(EVENTS_PREFIX)).filter((key) => key.endsWith(".parquet"));
-  const events: SubscriptionEvent[] = [];
+  const keys = await eventKeys(storage, (key) => !key.endsWith(ITEM_STATE_SUFFIX));
+  return readObjects(storage, keys, (rows) =>
+    // Tag events share the table and are not this reader's.
+    rows.filter((row) => SUBSCRIPTION_KINDS.has(row.kind)).map(fromSubscriptionRow),
+  );
+}
+
+/** The objects that hold item-state events, without opening any. */
+function itemStateKeys(storage: Storage): Promise<string[]> {
+  return eventKeys(storage, (key) => key.endsWith(ITEM_STATE_SUFFIX));
+}
+
+export async function hasItemStateEvents(storage: Storage): Promise<boolean> {
+  return (await itemStateKeys(storage)).length > 0;
+}
+
+/**
+ * Every item-state event in storage, in no particular order. As strict as the
+ * reader above: a mark left out would silently turn an article unread.
+ */
+export async function readItemStateEvents(storage: Storage): Promise<ItemStateEvent[]> {
+  return readObjects(storage, await itemStateKeys(storage), (rows) => rows.map(fromItemStateRow));
+}
+
+async function eventKeys(storage: Storage, wanted: (key: string) => boolean): Promise<string[]> {
+  return (await storage.list(EVENTS_PREFIX)).filter(
+    (key) => key.endsWith(".parquet") && wanted(key),
+  );
+}
+
+async function readObjects<T>(
+  storage: Storage,
+  keys: string[],
+  parse: (rows: Record<string, unknown>[]) => T[],
+): Promise<T[]> {
+  const events: T[] = [];
   for (let start = 0; start < keys.length; start += READ_CONCURRENCY) {
     const batch = keys.slice(start, start + READ_CONCURRENCY);
-    for (const read of await Promise.all(batch.map((key) => readObject(storage, key)))) {
-      events.push(...read);
+    for (const read of await Promise.all(batch.map((key) => readObject(storage, key, parse)))) {
+      for (const event of read) events.push(event);
     }
   }
   return events;
 }
 
-async function readObject(storage: Storage, key: string): Promise<SubscriptionEvent[]> {
+async function readObject<T>(
+  storage: Storage,
+  key: string,
+  parse: (rows: Record<string, unknown>[]) => T[],
+): Promise<T[]> {
   try {
     const bytes = await storage.get(key);
     if (bytes === null) throw new Error("object is gone");
-    const rows = await readParquet(bytes);
-    // Item and tag events share the table and are not this reader's.
-    return rows.filter((row) => SUBSCRIPTION_KINDS.has(row.kind)).map(fromRow);
+    return parse(await readParquet(bytes));
   } catch (error) {
     throw new Error(
       `cannot read ${storage.locate(key)}: ${error instanceof Error ? error.message : String(error)}`,

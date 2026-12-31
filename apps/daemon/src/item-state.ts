@@ -1,0 +1,365 @@
+import { readdir, stat } from "node:fs/promises";
+import { basename, join } from "node:path";
+import {
+  foldItemStates,
+  type ItemState,
+  type ItemStateEvent,
+  type ItemStateKind,
+  sha256,
+} from "@tsuzuri/core";
+import {
+  DEFAULT_USER_ID,
+  itemStateIsEmpty,
+  readItemStates,
+  replaceItemStates,
+  writeItemStates,
+} from "@tsuzuri/db";
+import {
+  appendItemStateEvents,
+  hasItemStateEvents,
+  readItemStateEvents,
+  type Storage,
+} from "@tsuzuri/store";
+import type postgres from "postgres";
+
+import { createSpool } from "./spool.ts";
+
+/**
+ * What a person marked: read, starred, skipped. The one place in the daemon
+ * that changes item_state.
+ *
+ * The events in storage are the record and item_state is what they add up to.
+ * Unlike a subscription, a mark does not wait for storage: it is one of many
+ * and made by a click. Its event goes to a file on local disk (the spool) and
+ * the row to PostgreSQL before the request is answered, and what has gathered
+ * in the spool is written to storage as one object at most once a minute.
+ */
+
+export type ItemStatesDeps = {
+  sql: postgres.Sql;
+  storage: Storage;
+  /** Where events wait for storage. On a disk that outlives the process. */
+  spoolDir: string;
+  log: (message: string) => void;
+  now?: () => Date;
+  flushIntervalMs?: number | undefined;
+};
+
+/** What to change. A mark that is left out stays as it is. */
+export type ItemStateChange = {
+  read?: boolean | undefined;
+  starred?: boolean | undefined;
+  skipped?: boolean | undefined;
+};
+
+/** A mark was refused because storage may hold older ones that are not shown yet. */
+export class ItemStatesNotReadyError extends Error {}
+
+export type ItemStates = ReturnType<typeof createItemStates>;
+
+const FLUSH_INTERVAL_MS = 60_000;
+
+export function createItemStates(deps: ItemStatesDeps) {
+  const { sql, storage, log } = deps;
+  const now = deps.now ?? (() => new Date());
+  const flushIntervalMs = deps.flushIntervalMs ?? FLUSH_INTERVAL_MS;
+  // Named after the storage, so that a daemon started on another one from the
+  // same directory neither takes these events there nor drops them.
+  const spoolPath = join(
+    deps.spoolDir,
+    `item-state-${sha256(storage.describe()).slice(0, 12)}.jsonl`,
+  );
+  const spool = createSpool(spoolPath);
+
+  /**
+   * Two queues. `local` holds what touches the spool or item_state, and never
+   * waits for storage: a click must not. `remote` holds what reads or writes
+   * the events in storage, and queues its own local parts. So while something
+   * in `remote` runs, no event leaves the spool but by its hand.
+   */
+  const local = createQueue();
+  const remote = createQueue();
+
+  let loaded = false;
+  /** False while an event in the spool may be missing from item_state. */
+  let shown = false;
+  let opened = false;
+  /** How many of the oldest events in the spool are in storage already. */
+  let written = 0;
+
+  /** In `local`. Take up what the last process did not get to storage. */
+  const readySpool = async (): Promise<void> => {
+    if (!loaded) {
+      await spool.load();
+      await reportOtherSpools();
+      loaded = true;
+    }
+    if (shown) return;
+    schedule();
+    // The process may have ended, or the commit failed, between recording an
+    // event and showing it.
+    if (await mayLackEverything()) return;
+    await sql.begin((tx) => show(tx, [...spool.pending()]));
+    shown = true;
+  };
+
+  /**
+   * An empty table may be a new one that storage has marks for. Nothing is
+   * written to it before settle() has filled it: with a single row in it,
+   * nobody could tell any more that the rest is missing.
+   */
+  const mayLackEverything = async (): Promise<boolean> => !opened && (await itemStateIsEmpty(sql));
+
+  /**
+   * Marks left for a storage that is gone would wait for ever: one whose
+   * directory was moved, say. Which storage they belong to now is for a person
+   * to know, so they are only pointed out.
+   */
+  const reportOtherSpools = async (): Promise<void> => {
+    for (const name of await readdir(deps.spoolDir)) {
+      if (name === basename(spoolPath) || !/^item-state-[0-9a-f]{12}\.jsonl$/.test(name)) continue;
+      const path = join(deps.spoolDir, name);
+      if ((await stat(path)).size === 0) continue;
+      log(
+        `${path} holds marks that were made with another TSUZURI_STORAGE and are not in it yet; ` +
+          `if it is this one under a new name, stop the daemon, append the file to ${basename(spoolPath)}, delete it, start the daemon and run tsuzuri rebuild`,
+      );
+    }
+  };
+
+  /** Bring item_state up to date with events it may not include yet. */
+  const show = async (tx: postgres.TransactionSql, events: ItemStateEvent[]): Promise<void> => {
+    if (events.length === 0) return;
+    const known = await readItemStates(tx, [...new Set(events.map((event) => event.itemId))]);
+    await writeItemStates(tx, foldItemStates(events, known));
+  };
+
+  /** In `remote`. Write item_state anew from every event there is. */
+  const project = async (): Promise<number> => {
+    const events = await readItemStateEvents(storage);
+    return local(async () => {
+      const all = [...events, ...spool.pending()];
+      const states = foldItemStates(all);
+      const recorded = new Set(all.map(markOf));
+      const lost = (await readItemStates(sql))
+        .flatMap(asEvents)
+        .filter((event) => !recorded.has(markOf(event)));
+      await sql.begin((tx) => replaceItemStates(tx, states));
+      // Nobody asked for this, so it is not left unsaid.
+      if (lost.length > 0) {
+        log(`dropped ${lost.length} reads, stars and skips: in PostgreSQL but not in storage`);
+      }
+      return states.length;
+    });
+  };
+
+  /**
+   * In `remote`. Settle, once, whether storage or PostgreSQL has marks the
+   * other lacks. Comes before the first flush: after it, storage holding
+   * events would no longer mean that the older marks are among them.
+   */
+  const settle = async (): Promise<void> => {
+    await local(readySpool);
+    if (opened) return;
+    const recorded = await hasItemStateEvents(storage);
+    if (await itemStateIsEmpty(sql)) {
+      if (recorded || spool.pending().length > 0) {
+        log(`item_state was empty: restored the marks on ${await project()} items`);
+      }
+    } else if (!recorded) {
+      // The first start with events: marks made before them are only here.
+      const before = (await readItemStates(sql)).flatMap(asEvents);
+      // Those made since are in the spool and go with the flush.
+      const spooled = new Set(spool.pending().map(actionOf));
+      const [first, ...rest] = before.filter((event) => !spooled.has(actionOf(event)));
+      if (first) {
+        await appendItemStateEvents(storage, [first, ...rest], now());
+        log(`recorded ${rest.length + 1} existing reads, stars and skips in storage`);
+      }
+    }
+    opened = true;
+  };
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+
+  const schedule = (): void => {
+    if (timer || stopped || spool.pending().length === 0) return;
+    timer = setTimeout(() => {
+      timer = null;
+      flush().catch((error: unknown) => {
+        log(`flushing to ${storage.describe()} failed, trying again: ${describe(error)}`);
+        schedule();
+      });
+    }, flushIntervalMs);
+    timer.unref?.();
+  };
+
+  const dropWritten = async (): Promise<void> => {
+    if (written === 0) return;
+    await local(() => spool.drop(written));
+    written = 0;
+  };
+
+  const flush = (): Promise<void> =>
+    remote(async () => {
+      await settle();
+      // A flush that wrote its events and then could not take them out.
+      await dropWritten();
+      // In `local`, where no mark is half way. One whose commit fails after its
+      // event was taken here would leave the spool without ever being shown.
+      const [first, ...rest] = await local(async () => {
+        await readySpool();
+        return spool.pending();
+      });
+      if (!first) return;
+      // A write that failed may still have arrived, and then the same events
+      // are written twice. They keep their ids and times, so they add up to
+      // the same.
+      await appendItemStateEvents(storage, [first, ...rest], now());
+      written = rest.length + 1;
+      await dropWritten();
+      // Those marked while it was being written.
+      schedule();
+    });
+
+  const open = async (): Promise<void> => {
+    if (!opened) await remote(settle);
+  };
+
+  return {
+    /**
+     * Take up the spool. Throws when it cannot be used, which would otherwise
+     * show only once somebody marks something.
+     */
+    start: (): Promise<void> => local(readySpool),
+
+    /** Make sure item_state is not missing marks that storage has, or the reverse. */
+    open,
+
+    /**
+     * Record a change to an item and show it.
+     *
+     * `story` is the other reports of the same story. The read is carried to
+     * them and nothing else is, one event for each: which items make up a story
+     * is derived and may be different after a rebuild, so the event says which
+     * ones were marked. One that is read already stays as it is and keeps its
+     * own time.
+     */
+    mark: async (itemId: string, change: ItemStateChange, story: string[] = []): Promise<void> => {
+      // The one case in which a mark waits for storage.
+      if (await mayLackEverything()) {
+        await open().catch((error: unknown) => {
+          throw new ItemStatesNotReadyError(
+            `nothing can be marked before earlier marks were looked for in ${storage.describe()}: ${describe(error)}`,
+            { cause: error },
+          );
+        });
+      }
+      await local(async () => {
+        await readySpool();
+        try {
+          await sql.begin(async (tx) => {
+            const known = (await readItemStates(tx, [itemId, ...story])).filter(
+              (state) => state.userId === DEFAULT_USER_ID,
+            );
+            // The last event decides, so a clock that stepped back must not put
+            // this one before what is already recorded about the same items.
+            const last = Math.max(0, ...known.map((state) => state.updatedAt.getTime()));
+            const at = new Date(Math.max(now().getTime(), last + 1));
+            const event = (id: string, kind: ItemStateKind): ItemStateEvent => ({
+              eventId: crypto.randomUUID(),
+              at,
+              kind,
+              userId: DEFAULT_USER_ID,
+              itemId: id,
+            });
+
+            const events = kindsOf(change).map((kind) => event(itemId, kind));
+            if (change.read !== undefined) {
+              const read = new Set(known.filter((s) => s.readAt).map((s) => s.itemId));
+              for (const id of story) {
+                if (change.read && read.has(id)) continue;
+                events.push(event(id, change.read ? "read" : "unread"));
+              }
+            }
+            if (events.length === 0) return;
+            await writeItemStates(tx, foldItemStates(events, known));
+            // Last, so that an event is recorded only for a change PostgreSQL
+            // takes, and shown only once it is recorded.
+            await spool.append(events);
+          });
+        } catch (error) {
+          // It may be recorded all the same, when the commit is what failed.
+          // The next one then shows it.
+          shown = false;
+          throw error;
+        }
+        schedule();
+      });
+    },
+
+    /** Write what is waiting to storage. */
+    flush,
+
+    /** Write item_state anew from storage and what is waiting to go there. */
+    rebuild: (): Promise<void> =>
+      remote(async () => {
+        await settle();
+        await project();
+      }),
+
+    /** The last flush. What storage does not take stays in the spool. */
+    stop: async (): Promise<void> => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      await flush();
+    },
+  };
+}
+
+function kindsOf(change: ItemStateChange): ItemStateKind[] {
+  const kinds: ItemStateKind[] = [];
+  if (change.read !== undefined) kinds.push(change.read ? "read" : "unread");
+  if (change.starred !== undefined) kinds.push(change.starred ? "star" : "unstar");
+  if (change.skipped !== undefined) kinds.push(change.skipped ? "skip" : "unskip");
+  return kinds;
+}
+
+/** The events that would have led to a state recorded before there were any. */
+function asEvents(state: ItemState): ItemStateEvent[] {
+  const { userId, itemId } = state;
+  const marks = [
+    ["read", state.readAt],
+    ["star", state.starredAt],
+    ["skip", state.skippedAt],
+  ] as const;
+  return marks.flatMap(([kind, at]) =>
+    at ? [{ eventId: crypto.randomUUID(), at, kind, userId, itemId }] : [],
+  );
+}
+
+/** The mark an event sets or takes back. */
+function markOf({ userId, itemId, kind }: ItemStateEvent): string {
+  return `${userId} ${itemId} ${kind.replace(/^un/, "")}`;
+}
+
+/** What an event says, whichever id it was given. */
+function actionOf({ userId, itemId, kind, at }: ItemStateEvent): string {
+  return `${userId} ${itemId} ${kind} ${at.getTime()}`;
+}
+
+/** Runs what it is given one at a time, in order. A failure stops only its own. */
+function createQueue() {
+  let last: Promise<unknown> = Promise.resolve();
+  return <T>(work: () => Promise<T>): Promise<T> => {
+    const result = last.then(work);
+    last = result.catch(() => undefined);
+    return result;
+  };
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

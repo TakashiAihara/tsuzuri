@@ -28,10 +28,11 @@ import type { ClusteringService } from "./enrich/clustering.ts";
 import type { EmbeddingService } from "./enrich/embeddings.ts";
 import { EnrichmentPreconditionError, type EnrichmentService } from "./enrich/enrichment.ts";
 import { InterestPreconditionError, type InterestService } from "./enrich/interest.ts";
-
+import { type ItemStates, ItemStatesNotReadyError } from "./item-state.ts";
 import type { LoadRunner } from "./load/runner.ts";
 import { parseOpml, renderOpml } from "./opml.ts";
 import { parseSince } from "./search-params.ts";
+import { SpoolError } from "./spool.ts";
 import { SubscriptionStorageError, type Subscriptions } from "./subscriptions.ts";
 
 /**
@@ -53,6 +54,7 @@ export type ApiDeps = {
   clustering: ClusteringService;
   enrichment: EnrichmentService;
   subscriptions: Subscriptions;
+  itemStates: ItemStates;
   collector: ReturnType<typeof createCollector>;
   loads: LoadRunner;
 };
@@ -136,14 +138,18 @@ const listItemsSchema = z.object({
 export function createApi(deps: ApiDeps) {
   // Aliased: `sql` in this file is Drizzle's template tag, imported above.
   const { db, sql: rawSql, config, embeddings, interest, clustering, enrichment } = deps;
-  const { subscriptions, collector, loads } = deps;
+  const { subscriptions, itemStates, collector, loads } = deps;
   const app = new Hono();
 
   // Clients parse every answer as JSON, errors included.
   app.onError((error, c) => {
     console.error(`${c.req.method} ${c.req.path} failed:`, error);
-    // Storage did not answer, which says nothing about the request.
-    const status = error instanceof SubscriptionStorageError ? 503 : 500;
+    // The change could not be recorded, which says nothing about the request.
+    const unavailable =
+      error instanceof SubscriptionStorageError ||
+      error instanceof ItemStatesNotReadyError ||
+      error instanceof SpoolError;
+    const status = unavailable ? 503 : 500;
     return c.json({ error: error.message }, status);
   });
 
@@ -304,11 +310,12 @@ export function createApi(deps: ApiDeps) {
   });
 
   /**
-   * Re-apply everything in storage to PostgreSQL: the subscription list from
-   * its events, then every object of items.
+   * Re-apply everything in storage to PostgreSQL: the subscription list and
+   * what was read, starred and skipped from their events, then every object of
+   * items.
    *
-   * Items are not deleted first: item_state is not in storage yet, so removing
-   * items would cascade it away.
+   * Items are not deleted first: embeddings, enrichments and tag decisions are
+   * not in storage yet, so removing items would cascade them away.
    */
   app.post("/rebuild", async (c) => c.json(await loads.rebuild()));
 
@@ -493,7 +500,7 @@ export function createApi(deps: ApiDeps) {
     return c.json({ item: row, enrichment: await enrichment.currentFor(resolved.id) });
   });
 
-  /** Mark read / unread / starred. All of these feed interest scoring later. */
+  /** Mark read / unread / starred / skipped. All of these feed interest scoring. */
   app.post("/items/:id/state", async (c) => {
     const body = z
       .object({
@@ -510,60 +517,29 @@ export function createApi(deps: ApiDeps) {
          */
         scope: z.enum(["item", "cluster"]).default("cluster"),
       })
+      // There would be nothing to record, and so no state to answer with.
+      .refine(
+        ({ read, starred, skipped }) => [read, starred, skipped].some((mark) => mark !== undefined),
+        "nothing to change",
+      )
       .safeParse(await c.req.json());
     if (!body.success) return c.json({ error: z.treeifyError(body.error) }, 400);
 
     const resolved = await resolveItemId(c.req.param("id"));
     if ("error" in resolved) return c.json({ error: resolved.error }, resolved.status);
 
-    const now = new Date();
-    const patch: Record<string, Date | null> = {};
-    if (body.data.read !== undefined) patch.readAt = body.data.read ? now : null;
-    if (body.data.starred !== undefined) patch.starredAt = body.data.starred ? now : null;
-    if (body.data.skipped !== undefined) patch.skippedAt = body.data.skipped ? now : null;
-
+    const { scope, ...change } = body.data;
     const others =
-      body.data.scope === "cluster" && body.data.read !== undefined
+      scope === "cluster" && change.read !== undefined
         ? (await clusterMemberIds(rawSql, resolved.id)).filter((id) => id !== resolved.id)
         : [];
+    await itemStates.mark(resolved.id, change, others);
 
-    // One transaction, so a propagation that fails does not leave the named
-    // item read and the rest of its story unread behind a 500.
-    const row = await db.transaction(async (tx) => {
-      const [written] = await tx
-        .insert(itemState)
-        .values({ userId: DEFAULT_USER_ID, itemId: resolved.id, ...patch })
-        .onConflictDoUpdate({
-          target: [itemState.userId, itemState.itemId],
-          set: { ...patch, updatedAt: now },
-        })
-        .returning();
-
-      if (others.length > 0) {
-        await tx
-          .insert(itemState)
-          .values(
-            others.map((itemId) => ({
-              userId: DEFAULT_USER_ID,
-              itemId,
-              readAt: body.data.read ? now : null,
-            })),
-          )
-          .onConflictDoUpdate({
-            target: [itemState.userId, itemState.itemId],
-            set: {
-              // A report already read keeps its own read time, so unfolding
-              // the story later still shows when each report was read. The
-              // interest profile folds the story and takes its latest read.
-              readAt: body.data.read ? sql`COALESCE(${itemState.readAt}, excluded.read_at)` : null,
-              updatedAt: now,
-            },
-          });
-      }
-      return written;
-    });
-
-    return c.json({ state: row });
+    const [state] = await db
+      .select()
+      .from(itemState)
+      .where(and(eq(itemState.userId, DEFAULT_USER_ID), eq(itemState.itemId, resolved.id)));
+    return c.json({ state });
   });
 
   const searchSchema = z.object({

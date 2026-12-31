@@ -353,7 +353,13 @@ describe("s3ClientOptions", () => {
 describe("s3Storage", () => {
   test("describe and locate use s3:// URLs without contacting the endpoint", () => {
     const storage = s3Storage("my-bucket", S3_ENV);
-    expect(storage.describe()).toBe("s3://my-bucket");
+    expect(storage.describe()).toBe("s3://my-bucket at https://example.invalid");
+    const { AWS_ENDPOINT_URL_S3: _, ...aws } = S3_ENV;
+    expect(s3Storage("my-bucket", aws).describe()).toBe("s3://my-bucket");
+    for (const name of ["S3_ENDPOINT", "AWS_ENDPOINT"]) {
+      const other = s3Storage("my-bucket", { ...aws, [name]: "https://other.invalid" });
+      expect(other.describe()).toBe("s3://my-bucket at https://other.invalid");
+    }
     expect(storage.locate("items/dt=2026-11-08/run1.parquet")).toBe(
       "s3://my-bucket/items/dt=2026-11-08/run1.parquet",
     );
@@ -392,7 +398,7 @@ describe("storageFromEnv", () => {
 
   test("selects S3 for s3://<bucket>", () => {
     const storage = storageFromEnv({ TSUZURI_STORAGE: "s3://news", ...S3_ENV }, { cwd: root });
-    expect(storage.describe()).toBe("s3://news");
+    expect(storage.describe()).toBe("s3://news at https://example.invalid");
   });
 
   test("refuses an s3:// URL without a bucket", () => {

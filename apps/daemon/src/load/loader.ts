@@ -116,7 +116,7 @@ export function createLoader(deps: LoaderDeps) {
     loadPending,
 
     async reload(): Promise<LoadResult> {
-      // Items and item_state stay: item_state is not in storage yet, so a
+      // Items stay: what the models made of them is not in storage yet, and a
       // reload that deleted items would cascade it away. Re-applying is
       // idempotent per row, and item_sources rows that went missing get
       // re-linked because links are attempted for every row, not just new

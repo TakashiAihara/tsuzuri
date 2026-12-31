@@ -2,9 +2,16 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Subscription, SubscriptionEvent } from "@tsuzuri/core";
+import type { ItemStateEvent, Subscription, SubscriptionEvent } from "@tsuzuri/core";
 
-import { appendSubscriptionEvents, EVENT_SCHEMA, readSubscriptionEvents } from "./events.ts";
+import {
+  appendItemStateEvents,
+  appendSubscriptionEvents,
+  EVENT_SCHEMA,
+  hasItemStateEvents,
+  readItemStateEvents,
+  readSubscriptionEvents,
+} from "./events.ts";
 import { readParquet, writeParquet } from "./parquet.ts";
 import { fileStorage, type Storage } from "./storage.ts";
 
@@ -172,4 +179,106 @@ describe("subscription events in storage", () => {
     await storage.put("events/dt=2026-11-20/broken.parquet", "not parquet");
     await expect(readSubscriptionEvents(storage)).rejects.toThrow(/broken\.parquet/);
   });
+});
+
+describe("item-state events in storage", () => {
+  const ITEM = "a".repeat(64);
+  const WRITTEN = new Date("2026-11-22T08:09:10.111Z");
+  const read: ItemStateEvent = {
+    eventId: "e1",
+    at: AT,
+    kind: "read",
+    userId: USER,
+    itemId: ITEM,
+  };
+  const unstar: ItemStateEvent = { ...read, eventId: "e2", kind: "unstar" };
+
+  let dir: string;
+  let storage: Storage;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "tsuzuri-events-"));
+    storage = fileStorage(dir);
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("come back as they were written, across objects", async () => {
+    expect(await hasItemStateEvents(storage)).toBe(false);
+    await appendItemStateEvents(storage, [read], WRITTEN);
+    await appendItemStateEvents(storage, [unstar], WRITTEN);
+    expect(await hasItemStateEvents(storage)).toBe(true);
+    expect(
+      (await readItemStateEvents(storage)).toSorted((a, b) => (a.eventId < b.eventId ? -1 : 1)),
+    ).toEqual([read, unstar]);
+  });
+
+  test("one batch is one object, under the day it was written", async () => {
+    const key = await appendItemStateEvents(storage, [read, unstar], WRITTEN);
+    expect(key).toMatch(
+      /^events\/dt=2026-11-22\/20261122T080910Z-[0-9a-f]{8}-item-state\.parquet$/,
+    );
+    expect(await storage.list("events/")).toEqual([key]);
+    const [row] = await readParquet((await storage.get(key)) as Uint8Array);
+    expect(row).toEqual({
+      event_id: "e1",
+      kind: "read",
+      user_id: USER,
+      at: AT,
+      item_id: ITEM,
+      source_id: null,
+      tag: null,
+      payload: null,
+      schema_version: 1,
+    });
+  });
+
+  test("neither reader opens the other's objects", async () => {
+    await appendItemStateEvents(storage, [read], WRITTEN);
+    await appendSubscriptionEvents(storage, [subscribe]);
+    const opened: string[] = [];
+    const watched: Storage = {
+      ...storage,
+      get: (key) => {
+        opened.push(key);
+        return storage.get(key);
+      },
+    };
+
+    expect(await readSubscriptionEvents(watched)).toEqual([subscribe]);
+    expect(opened).toHaveLength(1);
+    expect(await readItemStateEvents(watched)).toEqual([read]);
+    expect(opened).toHaveLength(2);
+    expect(await hasItemStateEvents(watched)).toBe(true);
+    expect(opened).toHaveLength(2);
+  });
+
+  test("what could not be read back is not written", async () => {
+    await expect(
+      appendItemStateEvents(storage, [read, { ...read, itemId: "short" }], WRITTEN),
+    ).rejects.toThrow();
+    expect(await storage.list("events/")).toEqual([]);
+  });
+
+  for (const [name, bad] of [
+    ["another kind of event", { kind: "subscribe" }],
+    ["an item id that is not one", { item_id: "x" }],
+    ["no item", { item_id: null }],
+    ["no time", { at: null }],
+    ["a schema version this build does not know", { schema_version: 2 }],
+  ] as const) {
+    test(`${name} is an error naming the object`, async () => {
+      const key = "events/dt=2026-11-20/x-item-state.parquet";
+      const row = {
+        event_id: "x",
+        kind: "read",
+        user_id: USER,
+        at: AT,
+        item_id: ITEM,
+        schema_version: 1,
+      };
+      await storage.put(key, writeParquet([row, { ...row, ...bad }], EVENT_SCHEMA));
+      await expect(readItemStateEvents(storage)).rejects.toThrow(/x-item-state\.parquet/);
+    });
+  }
 });

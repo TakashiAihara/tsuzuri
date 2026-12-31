@@ -270,6 +270,7 @@ export async function signalCount(sql: postgres.Sql, userId: string): Promise<nu
     FROM (
       SELECT s.*, COALESCE(ic.cluster_id::text, s.item_id::text) AS story
       FROM item_state s
+      JOIN items i ON i.id = s.item_id
       LEFT JOIN item_clusters ic ON ic.item_id = s.item_id
       WHERE s.user_id = ${userId}
     ) per_story

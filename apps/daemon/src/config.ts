@@ -25,6 +25,13 @@ const configSchema = z.object({
    */
   COLLECTOR_ENABLED: z.stringbool().default(true),
 
+  /**
+   * Where reads, stars and skips wait until they are written to storage, which
+   * is at most once a minute. Local disk, and one that outlives the process:
+   * what is in here is not in storage yet.
+   */
+  SPOOL_DIR: z.string().min(1).default("./spool"),
+
   /** Default polling interval for a new subscription. */
   DEFAULT_FETCH_INTERVAL_SECONDS: z.coerce.number().int().min(60).default(3600),
 

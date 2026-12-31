@@ -10,7 +10,8 @@ Every key is `/`-separated segments. Each segment matches `^[A-Za-z0-9_=-][A-Za-
 |---|---|---|
 | `items/dt=YYYY-MM-DD/<runId>.parquet` | Items fetched by the collector, one file per flush | collector |
 | `inbox/<producer>/dt=YYYY-MM-DD/<id>.parquet` | Items in the schema below from another producer (not read yet: step 6 of the design) | other producers |
-| `events/dt=YYYY-MM-DD/<batchId>.parquet` | What a person did, in the event schema below, one file per change or import | daemon |
+| `events/dt=YYYY-MM-DD/<batchId>.parquet` | What a person did, in the event schema below, one file per change or import of subscriptions | daemon |
+| `events/dt=YYYY-MM-DD/<batchId>-item-state.parquet` | The same schema, for what was read, starred and skipped, one file for all marks of a minute | daemon |
 | `_runs/<runId>.json` | One JSON record per collector flush: `runId`, `startedAt`, `finishedAt`, `items` (rows written) and per subscription `id`, `status` (`fetched` / `unchanged` / `failed`), `seen`, `written`, `error`. For diagnosis; nothing reads it back | collector |
 | `_state/collector.json` | The collector's per-subscription fetch state. Internal to the collector, not a contract | collector |
 
@@ -46,18 +47,20 @@ Every key is `/`-separated segments. Each segment matches `^[A-Za-z0-9_=-][A-Za-
 
 ## Events
 
-`schema_version` 1. Only the daemon writes events, one daemon per storage; the table is published so that it can be read. One table holds every kind. The kinds written today are `subscribe`, `update_subscription` and `unsubscribe`.
+`schema_version` 1. Only the daemon writes events, one daemon per storage; the table is published so that it can be read. One table holds every kind. The kinds written today are `subscribe`, `update_subscription` and `unsubscribe`, about a subscription, and `read`, `unread`, `star`, `unstar`, `skip` and `unskip`, about an item.
+
+A file whose name ends in `-item-state.parquet` holds events about items and nothing else, and they are in no other file. A reader that wants only one of the two need not open the other's files.
 
 | Column | Parquet type | Meaning |
 |---|---|---|
 | `event_id` | BYTE_ARRAY (UTF8) | Unique id. Breaks ties between events with the same `at` |
 | `kind` | BYTE_ARRAY (UTF8) | What was done |
 | `user_id` | BYTE_ARRAY (UTF8) | Who did it |
-| `at` | INT64 (TIMESTAMP_MILLIS, UTC) | When. Later than every event about a subscription recorded before it |
-| `item_id` | BYTE_ARRAY (UTF8) | The item, for events about one (none yet) |
+| `at` | INT64 (TIMESTAMP_MILLIS, UTC) | When. Later than every event recorded before it about the same subscription or item |
+| `item_id` | BYTE_ARRAY (UTF8) | The item, for events about one. The same id as `id` in `items/` |
 | `source_id` | BYTE_ARRAY (UTF8) | The subscription, for events about one. The same id as `source_id` in `items/` |
 | `tag` | BYTE_ARRAY (UTF8) | The tag, for events about one (none yet) |
-| `payload` | BYTE_ARRAY (UTF8) | JSON text; see below. Null for `unsubscribe` |
+| `payload` | BYTE_ARRAY (UTF8) | JSON text; see below. Null for `unsubscribe` and for events about an item |
 | `schema_version` | INT32 | `1` |
 
 `payload` of `subscribe` and `update_subscription` is the whole subscription after the change:
@@ -75,4 +78,7 @@ Every key is `/`-separated segments. Each segment matches `^[A-Za-z0-9_=-][A-Za-
 | `created_at` | string | ISO 8601, UTC. When it was subscribed to |
 
 - The current list is the last event per `source_id`, by `at` and then `event_id`, without the ones whose last event is `unsubscribe`. Should two of the rest have the same `user_id` and `url`, the one with the latest `created_at` counts, then the one with the larger `source_id`.
-- A file or a subscription event that does not follow this schema stops the reader. None is skipped.
+- An item has three marks: read, starred and skipped. Each is decided by the last event of its own pair (`read`/`unread`, `star`/`unstar`, `skip`/`unskip`), by `at` and then `event_id`; when it is set, that event's `at` is when. Reading one article of a story writes one `read` for each article it marks.
+- The same event may be in two files, with the same `event_id` and `at`, for example when a write that was reported as failed had arrived. It counts once.
+- An event may be about an item that is in no file of `items/`.
+- A file or an event that does not follow this schema stops the reader. None is skipped.

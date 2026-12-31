@@ -501,6 +501,11 @@ describeIfDb("interest profile and scoring", () => {
             (${DEFAULT_USER_ID}, 'x-fresh', '2026-08-11T01:00:00Z', '2026-08-11T01:30:00Z'),
             (${DEFAULT_USER_ID}, 'x-week-old', '2026-08-11T02:00:00Z', NULL)
         `;
+        // About an item that is not loaded, so not one either.
+        await handle.sql`
+          INSERT INTO item_state (user_id, item_id, read_at)
+          VALUES (${DEFAULT_USER_ID}, 'x-not-loaded', '2026-08-11T02:00:00Z')
+        `;
         // Unfolded this is three: two reads and a star.
         expect(await signalCount(handle.sql, DEFAULT_USER_ID)).toBe(2);
 
