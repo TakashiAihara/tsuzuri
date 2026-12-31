@@ -1,9 +1,4 @@
-import {
-  checkFetchTarget,
-  checkLiteralTarget,
-  type createCollector,
-  toCollectorSubscription,
-} from "@tsuzuri/collector";
+import { checkFetchTarget, checkLiteralTarget, toCollectorSubscription } from "@tsuzuri/collector";
 import { leadImage, normalizeLabel, type OpmlOutline, searchTerms } from "@tsuzuri/core";
 import {
   clusterMemberIds,
@@ -32,6 +27,7 @@ import type { ClusteringService } from "./enrich/clustering.ts";
 import type { EmbeddingService } from "./enrich/embeddings.ts";
 import { EnrichmentPreconditionError, type EnrichmentService } from "./enrich/enrichment.ts";
 import { InterestPreconditionError, type InterestService } from "./enrich/interest.ts";
+import type { CollectorHandle } from "./ingestion.ts";
 import { type ItemStates, ItemStatesNotReadyError } from "./item-state.ts";
 import type { LoadRunner } from "./load/runner.ts";
 import { parseOpml, renderOpml } from "./opml.ts";
@@ -60,7 +56,7 @@ export type ApiDeps = {
   enrichment: EnrichmentService;
   subscriptions: Subscriptions;
   itemStates: ItemStates;
-  collector: ReturnType<typeof createCollector>;
+  collector: CollectorHandle;
   loads: LoadRunner;
 };
 

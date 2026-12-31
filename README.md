@@ -115,6 +115,18 @@ It exits with an error when the storage holds no subscriptions at all, since tha
 
 Only one collector may write to a storage at a time. Two overwrite each other's fetch state and fetch the same articles again, so do not leave the daemon's on, and do not let one cron run start while the last is still going (`flock` does it).
 
+### Rounds instead of a daemon that is always up
+
+With `LOOPS_ENABLED=false` the daemon only answers requests, so it can be started on demand and stopped when nobody asks. A round, run from a schedule, does what its loops did and ends:
+
+```bash
+bun run apps/daemon/src/round.ts
+```
+
+It fetches what is due, loads it, embeds, clusters, rebuilds the interest profile and asks the chat model, with the same settings as the daemon. A step that fails does not keep the others from running, and makes the exit code 1. A round that is started while another one runs ends at once. After `ROUND_MAX_SECONDS` (300) it stops, and the next one goes on from there.
+
+Both need `SPOOL_ENABLED=false` where no disk outlives them, and a PostgreSQL connection that lasts for a session: behind a pooler that hands out connections by the transaction, nothing keeps two rounds apart.
+
 ### Search
 
 `tsuzuri search <query>` runs one query through two retrievers and fuses the results.

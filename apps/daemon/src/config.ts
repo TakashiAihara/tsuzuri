@@ -26,6 +26,20 @@ const configSchema = z.object({
   COLLECTOR_ENABLED: z.stringbool().default(true),
 
   /**
+   * Whether this daemon does anything without being asked.
+   *
+   * Off for one that is started on demand and stopped when nobody asks: it
+   * only answers requests, and round.ts, run from a schedule, does the rest.
+   */
+  LOOPS_ENABLED: z.stringbool().default(true),
+
+  /**
+   * How long one round may take. What is left then is done by the next one, so
+   * a large backlog is spread over several instead of costing hours at once.
+   */
+  ROUND_MAX_SECONDS: z.coerce.number().int().positive().default(300),
+
+  /**
    * Where reads, stars and skips wait until they are written to storage, which
    * is at most once a minute. Local disk, and one that outlives the process:
    * what is in here is not in storage yet.

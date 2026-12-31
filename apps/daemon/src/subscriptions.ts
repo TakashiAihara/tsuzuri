@@ -17,6 +17,8 @@ import {
 import { appendSubscriptionEvents, readSubscriptionEvents, type Storage } from "@tsuzuri/store";
 import type postgres from "postgres";
 
+import { whenFree } from "./lock.ts";
+
 /**
  * The subscription list: the one place in the daemon that changes it.
  *
@@ -24,7 +26,8 @@ import type postgres from "postgres";
  * memory, decides every change against that list rather than against
  * PostgreSQL, and writes `sources` as a projection of it. Safe because one
  * daemon is the only writer of events in a storage, which is also why the
- * list, once read, does not have to be read again.
+ * list, once read, does not have to be read again. A round (round.ts) beside
+ * it reads the list and writes `sources` too, one at a time with this.
  */
 
 export type SubscriptionsDeps = {
@@ -134,7 +137,7 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
    * by the next caller.
    */
   const open = (): Promise<Ledger> => {
-    opened ??= read().catch((error: unknown) => {
+    opened ??= whenFree(sql, "subscriptions", read).catch((error: unknown) => {
       opened = null;
       throw error;
     });
@@ -254,14 +257,16 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
     const next = ledgerOf([...ledger.latest.values(), first, ...rest]);
     await rehearse(next.live);
     try {
-      try {
-        await append([first, ...rest]);
-      } catch (error) {
-        for (const { subscription } of changes) doubtful.set(subscription.id, subscription);
-        throw error;
-      }
-      doubtful.clear();
-      await project(next.live);
+      await whenFree(sql, "subscriptions", async () => {
+        try {
+          await append([first, ...rest]);
+        } catch (error) {
+          for (const { subscription } of changes) doubtful.set(subscription.id, subscription);
+          throw error;
+        }
+        doubtful.clear();
+        await project(next.live);
+      });
       opened = Promise.resolve(next);
     } catch (error) {
       // A write that failed may still have arrived (a timeout), and one that

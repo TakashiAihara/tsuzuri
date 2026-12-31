@@ -137,7 +137,7 @@ export function createClusteringService(deps: {
 
   return {
     async start() {
-      if (!config.CLUSTERING_ENABLED) return;
+      if (!config.CLUSTERING_ENABLED || !config.LOOPS_ENABLED) return;
       loop = (async () => {
         while (!stopping) {
           let idle = true;

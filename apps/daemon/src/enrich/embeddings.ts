@@ -15,7 +15,12 @@ import {
 import type postgres from "postgres";
 
 import type { Config } from "../config.ts";
-import { type EmbedWorker, runEmbedPass, startEmbedWorker } from "./embed-worker.ts";
+import {
+  type EmbedPassResult,
+  type EmbedWorker,
+  runEmbedPass,
+  startEmbedWorker,
+} from "./embed-worker.ts";
 import { decideEmbeddingState, describeMismatch, type EmbeddingState } from "./embedding-state.ts";
 
 /**
@@ -62,6 +67,8 @@ export type EmbeddingService = {
   /** Resolve state, initialising on first enablement, and start the worker if ready. */
   start: () => Promise<void>;
   stop: () => Promise<void>;
+  /** One pass over what has no vector yet, for a daemon without loops. Null when there is no model. */
+  runPass: (signal?: AbortSignal) => Promise<EmbedPassResult | null>;
   status: () => Promise<EmbeddingStatus>;
   /** The provider, only when vectors may actually be produced or queried. */
   activeProvider: () => { provider: EmbeddingProvider; dimensions: number } | null;
@@ -136,7 +143,7 @@ export function createEmbeddingService(deps: {
   }
 
   function startWorker(): void {
-    if (stopped || state.status !== "ready" || !provider || worker) return;
+    if (!config.LOOPS_ENABLED || stopped || state.status !== "ready" || !provider || worker) return;
     worker = startEmbedWorker(workerOptions(provider));
   }
 
@@ -162,6 +169,11 @@ export function createEmbeddingService(deps: {
       // pool underneath a backfill that is still writing.
       await running?.catch(() => {});
       await stopWorker();
+    },
+
+    async runPass(signal) {
+      if (state.status !== "ready" || !provider) return null;
+      return runEmbedPass({ ...workerOptions(provider), ...(signal ? { signal } : {}) });
     },
 
     activeProvider() {

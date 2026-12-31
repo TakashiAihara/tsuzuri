@@ -65,6 +65,8 @@ export type InterestService = {
   start: () => Promise<void>;
   stop: () => Promise<void>;
   status: () => Promise<InterestStatus>;
+  /** Rebuild when the last one is INTEREST_REBUILD_INTERVAL_MINUTES old. What the loop does. */
+  rebuildIfDue: () => Promise<void>;
   /** Rebuild now. Throws when scoring is not in a state that can build one. */
   rebuild: () => Promise<{ clusters: number; signals: number }>;
   /** A ranked page, or null when scoring cannot run and the caller should fall back. */
@@ -298,6 +300,7 @@ export function createInterestService(deps: {
       if (!config.INTEREST_SCORING_ENABLED) return;
       const profile = await readProfileSummary(sql, userId);
       lastBuiltAt = profile.builtAt;
+      if (!config.LOOPS_ENABLED) return;
 
       loop = (async () => {
         while (!stopping) {
@@ -336,6 +339,8 @@ export function createInterestService(deps: {
         }),
       };
     },
+
+    rebuildIfDue: tick,
 
     async rebuild() {
       if (!config.INTEREST_SCORING_ENABLED) {

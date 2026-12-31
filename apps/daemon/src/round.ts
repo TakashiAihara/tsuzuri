@@ -1,0 +1,115 @@
+import { toCollectorSubscription } from "@tsuzuri/collector";
+
+import { loadConfig } from "./config.ts";
+import { ifFree } from "./lock.ts";
+import { startParts } from "./startup.ts";
+
+/**
+ * One round of what the daemon's loops do, and then the end: fetch what is due,
+ * load it, embed, cluster, learn from what was read, and ask the chat model.
+ *
+ * For a schedule, beside a daemon with LOOPS_ENABLED=false. A round that is
+ * started while another one runs ends at once. Whatever a round does not get
+ * to, because its time is up or a step failed, is still waiting for the next.
+ */
+
+const config = { ...loadConfig(), COLLECTOR_ENABLED: true, LOOPS_ENABLED: false };
+
+const interrupted = new AbortController();
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    // A second signal means the operator will not wait for the graceful path.
+    if (interrupted.signal.aborted) process.exit(1);
+    interrupted.abort();
+  });
+}
+const over = AbortSignal.any([
+  interrupted.signal,
+  AbortSignal.timeout(config.ROUND_MAX_SECONDS * 1000),
+]);
+
+let failed = false;
+/** A step that fails is reported, and the ones after it still get their turn. */
+async function step(name: string, work: () => Promise<string>): Promise<void> {
+  if (over.aborted) return;
+  const started = Date.now();
+  try {
+    const outcome = await work();
+    console.error(`${name}: ${outcome} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+  } catch (error) {
+    // Cut short is not failed: what it was working on is still waiting.
+    if (over.aborted) return;
+    console.error(`${name} failed:`, error);
+    failed = true;
+  }
+}
+
+const parts = await startParts(config, over);
+
+const run = await ifFree(parts.sql, "round", async () => {
+  await step("fetch", async () => {
+    const list = (await parts.subscriptions.list()).map(toCollectorSubscription);
+    const { subscriptions, busy } = await parts.collector.tick(list);
+    if (busy) return "left to another process that is fetching";
+    const failures = subscriptions.filter((result) => result.status === "failed").length;
+    return `${subscriptions.length} of ${list.length} subscriptions, ${failures} failed`;
+  });
+  // Also when the time is up: it is what makes the articles readable.
+  try {
+    await parts.loads.load();
+    console.error(`load: ${parts.loads.totals().inserted} new articles`);
+  } catch (error) {
+    console.error("load failed:", error);
+    failed = true;
+  }
+
+  await step("embed", async () => {
+    let embedded = 0;
+    for (;;) {
+      const pass = await parts.embeddings.runPass(over);
+      if (!pass) return "off";
+      embedded += pass.embedded;
+      if (pass.idle || over.aborted) return `${embedded} articles`;
+    }
+  });
+  await step("cluster", async () => {
+    if (!config.CLUSTERING_ENABLED) return "off";
+    let joined = 0;
+    for (;;) {
+      const pass = await parts.clustering.runPass();
+      joined += pass.joined;
+      if (pass.idle || over.aborted) return `${joined} articles joined a story`;
+    }
+  });
+  await step("interest", async () => {
+    await parts.interest.rebuildIfDue();
+    return config.INTEREST_SCORING_ENABLED ? "up to date" : "off";
+  });
+  await step("enrich", async () => {
+    // A request in flight can take minutes, so the end of the round ends it.
+    const stop = () => void parts.enrichment.stop();
+    over.addEventListener("abort", stop, { once: true });
+    let items = 0;
+    for (;;) {
+      const pass = await parts.enrichment.runPass();
+      items += pass.items;
+      if (pass.error) throw new Error(pass.error);
+      if (pass.idle || over.aborted) return `${items} articles`;
+    }
+  });
+});
+
+if (!run.done) console.error("another round is running; nothing to do");
+if (over.aborted) {
+  console.error(
+    interrupted.signal.aborted ? "interrupted" : `stopped after ${config.ROUND_MAX_SECONDS} s`,
+  );
+}
+try {
+  await parts.itemStates.stop();
+} catch (error) {
+  console.error("reads and stars not written to storage yet:", error);
+  failed = true;
+}
+await parts.stop();
+process.exit(failed ? 1 : 0);

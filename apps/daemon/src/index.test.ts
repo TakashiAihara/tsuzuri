@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,10 +16,13 @@ describeIfDb("the daemon process", () => {
   let handle: ReturnType<typeof createDatabase>;
   let dir: string;
   let hits = 0;
+  /** The feed takes longer to answer than a round has. */
+  let slow = false;
   const feed = Bun.serve({
     port: 0,
-    fetch: () => {
+    fetch: async () => {
       hits += 1;
+      if (slow) await Bun.sleep(10_000);
       return new Response(
         `<?xml version="1.0"?><rss version="2.0"><channel><title>F</title><item><title>Post</title>
          <link>https://a.example/1</link></item></channel></rss>`,
@@ -137,6 +140,100 @@ describeIfDb("the daemon process", () => {
       await rm(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  describe("with rounds from a schedule", () => {
+    const onDemand = { LOOPS_ENABLED: "false", SPOOL_ENABLED: "false" };
+
+    async function round(env: Record<string, string> = {}) {
+      const process_ = Bun.spawn(["bun", "run", `${import.meta.dir}/round.ts`], {
+        env: {
+          ...process.env,
+          DATABASE_URL: DATABASE_URL as string,
+          TSUZURI_STORAGE: `file://${dir}`,
+          FETCH_ALLOW_PRIVATE_TARGETS: "true",
+          SPOOL_ENABLED: "false",
+          ...env,
+        },
+        stdout: "ignore",
+        stderr: "pipe",
+      });
+      const said = await new Response(process_.stderr).text();
+      return { code: await process_.exited, said };
+    }
+    const count = async () =>
+      ((await handle.sql`SELECT count(*)::int AS n FROM items`)[0] as { n: number }).n;
+
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), "tsuzuri-daemon-"));
+    });
+    afterEach(() => rm(dir, { recursive: true, force: true }));
+
+    test("a round fetches, loads, clusters and ends; the next has nothing to fetch", async () => {
+      const first = await round({ CLUSTERING_ENABLED: "true" });
+      expect(first.said).toContain("fetch: 1 of 1 subscriptions, 0 failed");
+      expect(first.said).toContain("load: 1 new articles");
+      expect(first.said).toContain("embed: off");
+      expect(first.code).toBe(0);
+      expect(await count()).toBe(1);
+      const [row] = await handle.sql`SELECT count(*)::int AS n FROM item_clusters`;
+      expect(row).toEqual({ n: 1 });
+
+      const second = await round();
+      expect(second.said).toContain("fetch: 0 of 1 subscriptions");
+      expect(hits).toBe(1);
+    }, 60_000);
+
+    test("only one round runs at a time", async () => {
+      const both = await Promise.all([round(), round()]);
+      expect(both.map(({ code }) => code)).toEqual([0, 0]);
+      expect(hits).toBe(1);
+      expect(await count()).toBe(1);
+    }, 60_000);
+
+    test("a round out of time leaves the rest to the next one", async () => {
+      slow = true;
+      const cut = await round({ ROUND_MAX_SECONDS: "2" });
+      slow = false;
+      expect(cut.said).toContain("stopped after 2 s");
+      expect(cut.code).toBe(0);
+      expect(await count()).toBe(0);
+      await round();
+      expect(await count()).toBe(1);
+    }, 60_000);
+
+    test("the daemon does nothing by itself, and fetches when it is asked", async () => {
+      const { code } = await withDaemon(onDemand, async (base) => {
+        // The first test sees a fetch within this time.
+        await Bun.sleep(1000);
+        expect(hits).toBe(0);
+        const run = await fetch(`${base}/ingest/run`, { method: "POST" });
+        expect(await run.json()).toMatchObject({ polled: 1, inserted: 1, failed: 0 });
+
+        // What a round wrote since is known to the next request: nothing is due.
+        await round({ ROUND_MAX_SECONDS: "60" });
+        const again = await fetch(`${base}/ingest/run`, { method: "POST" });
+        expect(await again.json()).toMatchObject({ polled: 0 });
+        expect(hits).toBe(1);
+      });
+      expect(code).toBe(0);
+    }, 60_000);
+
+    test("a feed added while the daemon runs is fetched by the next round", async () => {
+      await withDaemon(onDemand, async (base) => {
+        const added = await fetch(`${base}/sources`, {
+          method: "POST",
+          body: JSON.stringify({ url: `http://127.0.0.1:${feed.port}/other.xml` }),
+        });
+        expect(added.status).toBe(201);
+        const { said } = await round();
+        expect(said).toContain("fetch: 2 of 2 subscriptions");
+        const { sources } = (await (await fetch(`${base}/sources`)).json()) as {
+          sources: unknown[];
+        };
+        expect(sources).toHaveLength(2);
+      });
+    }, 60_000);
+  });
 
   test("does not start when it could not keep what is read", async () => {
     dir = await mkdtemp(join(tmpdir(), "tsuzuri-daemon-"));

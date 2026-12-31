@@ -1,6 +1,6 @@
 # Running without a server
 
-Status: approved 2026-12-31. Step 1 is being built; the rest is plan.
+Status: approved 2026-12-31. Steps 1, 3 and 4 are built; the rest is plan.
 
 ## Summary
 
@@ -101,9 +101,16 @@ A container's disk does not outlive it, so the spool cannot hold what has been a
 
 ### 4. The loops as a command that ends
 
-One command does one round: collect what is due, load, embed, cluster, score, enrich, within a time limit. The daemon's loops call the same code. A lock keeps two rounds from overlapping, because there may be one collector per storage. A setting keeps the service from starting any loop.
+`round.ts` does one round: collect what is due, load, embed, cluster, score, enrich, within a time limit. It is made of the same parts as the daemon, and `LOOPS_ENABLED=false` keeps the daemon from doing any of it by itself.
 
-The service keeps the subscription list in memory as the only writer of it, so there is at most one instance.
+There are now two processes where the code counted on one. Advisory locks in PostgreSQL stand in for that, each held on a connection of its own:
+
+- One round at a time.
+- One collector at a time. The service still fetches when it is asked to (`tsuzuri fetch`), with a collector made for that run, because one that lives on would trust a fetch state that a round has changed since.
+- The subscription list is read and written to `sources` by one process at a time. Otherwise a round that read the list just before a subscription was added would take it out of `sources` again.
+- Migrations.
+
+The service keeps the subscription list in memory as the only one that changes it, so there is at most one instance of the service.
 
 ### 5. Image and sign-in
 

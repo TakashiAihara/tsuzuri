@@ -953,6 +953,7 @@ export function createEnrichmentService(deps: {
       // would make a second start do nothing at all.
       inFlight = new AbortController();
       stopping = false;
+      if (!config.LOOPS_ENABLED) return;
       loop = (async () => {
         while (!stopping) {
           let idle = true;
