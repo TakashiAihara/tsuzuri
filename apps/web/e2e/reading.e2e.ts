@@ -233,7 +233,7 @@ test("articles are tagged by key, by picking them and by the whole search", asyn
   await page.keyboard.press("t");
   await box.fill("記録");
   await page.keyboard.press("Enter");
-  await expect(page.getByText(/「記録」を付けました$/)).toBeVisible();
+  await expect(page.getByText("「記録」を付けました")).toBeVisible();
 
   await page.getByRole("button", { name: "タグの整理" }).click();
   const dialog = page.getByRole("dialog");
