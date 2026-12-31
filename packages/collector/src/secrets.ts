@@ -187,11 +187,19 @@ export function createRedactor(secrets: readonly string[]): Redactor {
   const text = (value: string) => value.replace(pattern, HIDDEN);
   const found = (value: string) => value.search(pattern) >= 0;
 
-  const isClean = (error: Error): boolean =>
-    [...new Set(["message", "stack", ...Object.getOwnPropertyNames(error)])].every((name) => {
-      const value = (error as unknown as Record<string, unknown>)[name];
-      return typeof value !== "string" || !found(value);
-    }) && !(error.cause instanceof Error && !isClean(error.cause));
+  /** Whether no text in it, or in what it holds, says a secret. */
+  const isClean = (error: Error): boolean => {
+    // Grows while it is gone through, and holds nothing twice.
+    const held = new Set<unknown>([error, error.message, error.stack]);
+    for (const value of held) {
+      if (typeof value === "string" && found(value)) return false;
+      if (typeof value !== "object" || value === null || ArrayBuffer.isView(value)) continue;
+      for (const name of Object.getOwnPropertyNames(value)) {
+        held.add(name).add((value as Record<string, unknown>)[name]);
+      }
+    }
+    return true;
+  };
 
   const error = (value: unknown): unknown => {
     if (!active || !(value instanceof Error) || isClean(value)) return value;

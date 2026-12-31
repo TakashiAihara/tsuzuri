@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 
 import { createFetcher } from "./fetcher.ts";
-import { type FetchSecrets, fetchSecretsFromEnv } from "./secrets.ts";
+import { createRedactor, type FetchSecrets, fetchSecretsFromEnv } from "./secrets.ts";
 
 /** Written this way so that no template string is meant. */
 const ref = (name: string) => `$\{${name}}`;
@@ -250,6 +250,23 @@ describe("a request with secrets", () => {
     expect((error as Error).message).toMatch(/connect/i);
     expect(Bun.inspect(error)).not.toContain("s3cr3t");
     expect(Bun.inspect(error)).not.toContain(encodeURIComponent(VALUE));
+  });
+
+  test.each([
+    ["several errors in one", new AggregateError([new Error(`no ${VALUE}`)], "all failed")],
+    ["a cause that is no error", new Error("failed", { cause: { tried: [VALUE] } })],
+    ["a cause of the cause", new Error("a", { cause: new Error("b", { cause: VALUE }) })],
+  ])("%s does not say one", (_what, error) => {
+    const shown = createRedactor([VALUE]).error(error) as Error;
+    expect(shown.message).toBe(error.message);
+    expect(shown.cause).toBeUndefined();
+    expect(shown).not.toHaveProperty("errors");
+  });
+
+  test("an error that says none is passed on as it is, even one that holds itself", () => {
+    const error = new Error("failed");
+    error.cause = { error };
+    expect(createRedactor([VALUE]).error(error)).toBe(error);
   });
 
   test("one is sent to no other site, however the rule asks", async () => {

@@ -14,6 +14,7 @@ const DOCUMENT = {
   },
   "a.b": "dotted",
   "it's": "quoted",
+  'say "é"\n\\': "escaped",
 };
 
 describe("compileJsonPath", () => {
@@ -31,6 +32,9 @@ describe("compileJsonPath", () => {
     ["@type", ["Thing"]],
     ["['a.b']", ["dotted"]],
     ["['it\\'s']", ["quoted"]],
+    ['["it\'s"]', ["quoted"]],
+    [String.raw`['say "\u00e9"\n\\']`, ["escaped"]],
+    [String.raw`["say \"é\"\n\\"]`, ["escaped"]],
     ["@", [DOCUMENT]],
     // Nothing there is nothing found, however deep.
     ["data.none.id", []],
@@ -49,6 +53,8 @@ describe("compileJsonPath", () => {
     ["a b", "cannot be read"],
     ["items[*]x", "cannot be read"],
     ["a..b", "not supported"],
+    [String.raw`['a\d']`, "cannot be read"],
+    [String.raw`["\u00g0"]`, "cannot be read"],
   ])("%s is refused", (path, message) => {
     expect(() => compileJsonPath(path)).toThrow(RuleError);
     expect(() => compileJsonPath(path)).toThrow(message);

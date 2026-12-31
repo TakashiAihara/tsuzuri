@@ -98,9 +98,29 @@ function parseSteps(path: string): Step[] {
     const [, every, index, single, double] = bracket;
     if (every) steps.push({ every: true });
     else if (index !== undefined) steps.push({ index: Number(index) });
-    else steps.push({ name: (single ?? double ?? "").replace(/\\(.)/g, "$1") });
+    else {
+      const name = readName(single, double);
+      if (name === null) {
+        throw new RuleError(
+          `"${path}" is not a path this can follow: the name in ${bracket[0]} cannot be read`,
+        );
+      }
+      steps.push({ name });
+    }
   }
   return steps;
+}
+
+/** A name as it was written between quotes, or null. Escapes are those of JSON, and `\'`. */
+function readName(single: string | undefined, double = ""): string | null {
+  const written =
+    single?.replace(/\\.|"/g, (piece) => (piece === "\\'" ? "'" : piece === '"' ? '\\"' : piece)) ??
+    double;
+  try {
+    return JSON.parse(`"${written}"`);
+  } catch {
+    return null;
+  }
 }
 
 /**
