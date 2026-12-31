@@ -190,13 +190,19 @@ export function createRedactor(secrets: readonly string[]): Redactor {
   /** Whether no text in it, or in what it holds, says a secret. */
   const isClean = (error: Error): boolean => {
     // Grows while it is gone through, and holds nothing twice.
-    const held = new Set<unknown>([error, error.message, error.stack]);
-    for (const value of held) {
-      if (typeof value === "string" && found(value)) return false;
-      if (typeof value !== "object" || value === null || ArrayBuffer.isView(value)) continue;
-      for (const name of Object.getOwnPropertyNames(value)) {
-        held.add(name).add((value as Record<string, unknown>)[name]);
+    const held = new Set<unknown>([error]);
+    try {
+      for (const value of held) {
+        if (typeof value === "string" && found(value)) return false;
+        if (typeof value !== "object" || value === null || ArrayBuffer.isView(value)) continue;
+        const names = Object.getOwnPropertyNames(value);
+        // A DOMException has these from its prototype.
+        if (value instanceof Error) names.push("name", "message", "stack", "cause");
+        for (const name of names) held.add(name).add((value as Record<string, unknown>)[name]);
       }
+    } catch {
+      // One that does not let itself be looked through may hold anything.
+      return false;
     }
     return true;
   };

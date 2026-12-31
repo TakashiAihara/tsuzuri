@@ -255,6 +255,7 @@ describe("a request with secrets", () => {
   test.each([
     ["several errors in one", new AggregateError([new Error(`no ${VALUE}`)], "all failed")],
     ["a cause that is no error", new Error("failed", { cause: { tried: [VALUE] } })],
+    ["an error that ran out of time", new Error("a", { cause: new DOMException(VALUE, "Abort") })],
     ["a cause of the cause", new Error("a", { cause: new Error("b", { cause: VALUE }) })],
   ])("%s does not say one", (_what, error) => {
     const shown = createRedactor([VALUE]).error(error) as Error;
