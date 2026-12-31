@@ -2,7 +2,15 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ItemsResponse, ItemsStatePatch, UnreadResponse } from "@tsuzuri/api";
+import type {
+  ItemsResponse,
+  ItemsStatePatch,
+  ItemsTarget,
+  SearchResponse,
+  TagOperation,
+  TagsResponse,
+  UnreadResponse,
+} from "@tsuzuri/api";
 import { createCollector } from "@tsuzuri/collector";
 import { createDatabase, DEFAULT_USER_ID, migrate } from "@tsuzuri/db";
 import { fileStorage } from "@tsuzuri/store";
@@ -17,6 +25,7 @@ import { createItemStates } from "./item-state.ts";
 import { createLoader } from "./load/loader.ts";
 import { createLoadRunner } from "./load/runner.ts";
 import { createSubscriptions } from "./subscriptions.ts";
+import { createTagging } from "./tagging.ts";
 
 /**
  * Reading a day of feeds through the API: a list by label, page after page,
@@ -77,6 +86,12 @@ describeIfDb("reading", () => {
         spoolDir: join(storageDir, ".spool"),
         log: () => {},
       }),
+      tagging: createTagging({
+        sql,
+        storage,
+        spoolDir: join(storageDir, ".spool"),
+        log: () => {},
+      }),
       collector: createCollector({ storage, fetcher: fetch, degradeAfterFailures: 3 }),
       loads: createLoadRunner(createLoader({ sql, storage, log: () => {} })),
     });
@@ -88,7 +103,7 @@ describeIfDb("reading", () => {
   });
 
   beforeEach(async () => {
-    await handle.sql`TRUNCATE items, item_state, clusters CASCADE`;
+    await handle.sql`TRUNCATE items, item_state, clusters, tags, tag_decisions CASCADE`;
   });
 
   async function add(item: string, feed: string, publishedAt: string, contentHtml = "") {
@@ -209,6 +224,9 @@ describeIfDb("reading", () => {
         "sort=score&order=oldest",
         `sort=score&after=${id("a")}`,
         "sort=score&starred=true",
+        `sort=score&tag=${crypto.randomUUID()}`,
+        `label=Tech&tag=${crypto.randomUUID()}`,
+        "tag=rust",
         `after=${id("missing")}`,
         "label=%20",
       ]) {
@@ -407,6 +425,134 @@ describeIfDb("reading", () => {
         );
         expect([patch, response.status]).toEqual([patch, 400]);
       }
+    });
+  });
+
+  describe("by tag", () => {
+    async function post<T>(path: string, body: unknown): Promise<T> {
+      const response = await app.fetch(
+        new Request(`http://test${path}`, { method: "POST", body: JSON.stringify(body) }),
+      );
+      const answer = await response.json();
+      if (!response.ok) throw new Error(`${response.status} ${JSON.stringify(answer)}`);
+      return answer as T;
+    }
+    const tag = async (target: ItemsTarget, label: string) =>
+      (await post<TagOperation>("/items/tags", { target, add: [{ name: label }] })).changed;
+    const count = async (target: ItemsTarget) =>
+      (await post<{ count: number }>("/items/count", { target })).count;
+    const tags = async () => (await get<TagsResponse>("/tags")).tags;
+    const idOf = async (label: string) =>
+      (await tags()).find((one) => one.name === label)?.id as string;
+
+    test("a list holds the read ones, and a report its story would hide", async () => {
+      await add("wire-copy", "wire", "2026-12-01T01:00:00Z");
+      await add("outlet-copy", "outlet", "2026-12-01T02:00:00Z");
+      await story("wire-copy", "outlet-copy");
+      await tag({ ids: [id("outlet-copy")] }, "x");
+      await mark({ read: true, ids: [id("outlet-copy")] });
+      const x = await idOf("x");
+      expect(await shown(`tag=${x}`)).toEqual(["outlet-copy"]);
+      expect(await shown(`tag=${x}&unread=true`)).toEqual([]);
+      // The tag is on that report and not on the row that stands for the story.
+      const { items } = await list("unread=false");
+      expect(items.map((item) => [name(item.id), item.tags])).toEqual([["wire-copy", []]]);
+    });
+
+    test("counts are the number of rows its list shows", async () => {
+      for (const item of ["a", "b", "c"]) await add(item, "blog", "2026-12-01T00:00:00Z");
+      await story("a", "b");
+      await tag({ ids: ["a", "b", "c"].map(id) }, "x");
+      await mark({ read: true, ids: [id("c")], scope: "item" });
+      const [x] = await tags();
+      expect(await shown(`tag=${x?.id}`)).toHaveLength(x?.items as number);
+      expect(await shown(`tag=${x?.id}&unread=true`)).toHaveLength(x?.unread as number);
+      expect([x?.items, x?.unread]).toEqual([3, 2]);
+    });
+
+    test("a tagged list is marked read as it is shown", async () => {
+      for (const item of ["a", "b", "c"]) await add(item, "blog", "2026-12-01T00:00:00Z");
+      await story("a", "b");
+      await tag({ ids: [id("b"), id("c")] }, "x");
+      const x = await idOf("x");
+      const { asOf } = await list(`tag=${x}&unread=true`);
+      expect(await mark({ read: true, until: asOf, tag: x })).toContain("b");
+      expect(await shown(`tag=${x}&unread=true`)).toEqual([]);
+    });
+
+    test("everything in a list is tagged as it was shown, not only the page", async () => {
+      for (const item of ["a", "b", "c"]) await add(item, "blog", "2026-12-01T00:00:00Z");
+      await add("elsewhere", "wire", "2026-12-01T00:00:00Z");
+      const { asOf } = await list("label=Tech&limit=1");
+      await add("late", "blog", "2026-12-01T00:00:00Z");
+      // Reading on does not take a row out of what was selected.
+      await mark({ read: true, ids: [id("a")] });
+      const target = { list: { show: "unread" as const, label: "Tech" }, until: asOf };
+      expect(await count(target)).toBe(3);
+      expect(await tag(target, "x")).toBe(3);
+      expect((await shown(`tag=${await idOf("x")}`)).toSorted()).toEqual(["a", "b", "c"]);
+    });
+
+    test("a story's row is tagged and not the reports behind it", async () => {
+      await add("wire-copy", "wire", "2026-12-01T01:00:00Z");
+      await add("outlet-copy", "outlet", "2026-12-01T02:00:00Z");
+      await story("wire-copy", "outlet-copy");
+      const { asOf } = await list("");
+      expect(await tag({ list: { show: "all" }, until: asOf }, "row")).toBe(1);
+      expect(await shown(`tag=${await idOf("row")}`)).toEqual(["wire-copy"]);
+      expect(await tag({ list: { show: "all", collapse: false }, until: asOf }, "all")).toBe(2);
+    });
+
+    test("everything in a search is tagged, however old and however many", async () => {
+      for (let n = 0; n < 120; n += 1) await add(`rust ${n}`, "blog", "2020-01-01T00:00:00Z");
+      await add("go", "blog", "2026-12-01T00:00:00Z");
+      const { asOf, results } = await get<SearchResponse>("/search?q=rust&limit=10");
+      expect(results).toHaveLength(10);
+      expect(await tag({ search: { q: "rust" }, until: asOf }, "x")).toBe(120);
+      const x = await idOf("x");
+      const within = await get<SearchResponse>(`/search?q=rust&tag=${x}&limit=5`);
+      expect(within.results).toHaveLength(5);
+      expect(within.results[0]?.tags).toEqual([{ id: x, name: "x", by: "person" }]);
+      expect((await get<SearchResponse>(`/search?q=go&tag=${x}`)).results).toEqual([]);
+    });
+
+    test("a tag that is gone has no list, and nothing is done to what it was on", async () => {
+      await add("a", "blog", "2026-12-01T00:00:00Z");
+      await tag({ ids: [id("a")] }, "x");
+      const x = await idOf("x");
+      const { asOf } = await list(`tag=${x}`);
+      await app.fetch(new Request(`http://test/tags/${x}`, { method: "DELETE" }));
+      await expect(list(`tag=${x}`)).rejects.toThrow("404");
+      await expect(get(`/search?q=a&tag=${x}`)).rejects.toThrow("404");
+      await expect(mark({ read: true, until: asOf, tag: x })).rejects.toThrow("404");
+      await expect(count({ list: { show: "all", tag: x }, until: asOf })).rejects.toThrow("404");
+    });
+
+    test("refuses what cannot be meant", async () => {
+      const until = "2026-12-01T00:00:00Z";
+      const target = { ids: [id("a")] };
+      for (const body of [
+        { target },
+        { target, add: [] },
+        { target, add: [{ name: " " }] },
+        { target, add: [{ name: "x".repeat(101) }] },
+        { target: { ids: ["abc"] }, add: [{ name: "x" }] },
+        { target: { list: { show: "all" } }, add: [{ name: "x" }] },
+        { target: { search: { q: " " }, until }, add: [{ name: "x" }] },
+        { target: { search: { q: "a\u0000" }, until }, add: [{ name: "x" }] },
+        { target: { search: { q: "a ".repeat(33) }, until }, add: [{ name: "x" }] },
+        { target: { ids: Array(20_001).fill(id("a")) }, add: [{ name: "x" }] },
+        {
+          target: { list: { show: "all", label: "Tech", tag: crypto.randomUUID() }, until },
+          add: [{ name: "x" }],
+        },
+      ]) {
+        await expect(post("/items/tags", body)).rejects.toThrow("400");
+      }
+      const missing = { target, add: [{ id: crypto.randomUUID() }] };
+      await add("a", "blog", until);
+      await expect(post("/items/tags", missing)).rejects.toThrow("404");
+      expect(await tags()).toEqual([]);
     });
   });
 

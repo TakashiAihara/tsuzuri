@@ -5,20 +5,27 @@ import type {
   EnrichRunResponse,
   ImportOpmlResponse,
   IngestRunResponse,
-  Item,
-  ItemEnrichment,
+  ItemResponse,
   ItemSummary,
+  ItemsCount,
+  ItemsResponse,
+  ItemsTarget,
   RankedItem,
   RebuildResponse,
   ScoringState,
   SearchResponse,
   Source,
   SourcePatch,
+  SuggestedTagsResponse,
+  SuggestionAnswered,
   Tag,
-  TagStatusResponse,
+  TagCreated,
+  TagItemsRequest,
+  TagOperation,
+  TagsResponse,
   TranslateResponse,
 } from "@tsuzuri/api";
-import { snippetToText } from "@tsuzuri/core";
+import { snippetToText, tagKey } from "@tsuzuri/core";
 import { Command } from "commander";
 
 /**
@@ -34,7 +41,6 @@ import { Command } from "commander";
  */
 
 type RankedItemsResponse = { items: RankedItem[]; scoring: ScoringState };
-type ItemWithEnrichment = { item: Item; enrichment: ItemEnrichment };
 
 const DEFAULT_ENDPOINT = process.env.TSUZURI_ENDPOINT ?? "http://127.0.0.1:8787";
 
@@ -335,6 +341,7 @@ program
   .option("--limit <n>", "how many", "20")
   .option("--source <id>", "restrict to one subscription")
   .option("--label <label>", "restrict to the subscriptions under a label")
+  .option("--tag <name>", "list what carries a tag, read or not")
   .option("--starred", "list starred items, read or not")
   .option("--all", "include items already read")
   // No default: an omitted --by sends no `sort`, which leaves the choice to the
@@ -347,6 +354,7 @@ program
       limit: string;
       source?: string;
       label?: string;
+      tag?: string;
       starred?: boolean;
       all?: boolean;
       by?: string;
@@ -354,10 +362,11 @@ program
     }) => {
       const params = new URLSearchParams({
         limit: opts.limit,
-        unread: String(!opts.all && !opts.starred),
+        unread: String(!opts.all && !opts.starred && !opts.tag),
       });
       if (opts.source) params.set("sourceId", opts.source);
       if (opts.label) params.set("label", opts.label);
+      if (opts.tag) params.set("tag", (await tagNamed(opts.tag)).id);
       if (opts.starred) params.set("starred", "true");
       if (opts.by) params.set("sort", opts.by);
       if (!opts.collapse) params.set("collapse", "false");
@@ -376,7 +385,9 @@ program
         // server configuration. `scoring: null` is "no ranking was applied".
         if (globals().json) return printJson({ items: body.items, scoring: null });
         if (body.items.length === 0)
-          return log(opts.starred ? "nothing starred" : "nothing unread");
+          return log(
+            opts.tag ? "nothing tagged" : opts.starred ? "nothing starred" : "nothing unread",
+          );
         for (const item of body.items) {
           out(
             `${item.id.slice(0, 8)}  ${formatAge(item.publishedAt).padEnd(5)} ${item.title ?? item.url}${otherReports(item, opts.collapse)}`,
@@ -429,16 +440,25 @@ program
   .option("--since <when>", "only items newer than this, e.g. 7d or an ISO date")
   .option("--source <id>", "restrict to one subscription")
   .option("--label <label>", "restrict to the subscriptions under a label")
+  .option("--tag <name>", "restrict to what carries a tag")
   .option("--unread", "exclude items already read")
   .action(
     async (
       query: string[],
-      opts: { limit: string; since?: string; source?: string; label?: string; unread?: boolean },
+      opts: {
+        limit: string;
+        since?: string;
+        source?: string;
+        label?: string;
+        tag?: string;
+        unread?: boolean;
+      },
     ) => {
       const params = new URLSearchParams({ q: query.join(" "), limit: opts.limit });
       if (opts.since) params.set("since", opts.since);
       if (opts.source) params.set("sourceId", opts.source);
       if (opts.label) params.set("label", opts.label);
+      if (opts.tag) params.set("tag", (await tagNamed(opts.tag)).id);
       if (opts.unread) params.set("unreadOnly", "true");
 
       const response = await call<SearchResponse>(globals(), `/search?${params}`);
@@ -468,11 +488,11 @@ program
   .command("show <id>")
   .description("print one item")
   .action(async (id: string) => {
-    const { item, enrichment } = await call<ItemWithEnrichment>(
+    const { item, enrichment, tags } = await call<ItemResponse>(
       globals(),
       `/items/${encodeURIComponent(id)}`,
     );
-    if (globals().json) return printJson({ item, enrichment });
+    if (globals().json) return printJson({ item, enrichment, tags });
     out(item.title ?? "(untitled)");
     out(item.url);
     if (item.author) out(`by ${item.author}`);
@@ -485,7 +505,9 @@ program
       out(`\n${enrichment.translation.title} (${enrichment.translation.lang})`);
       out(enrichment.translation.text);
     }
-    if (enrichment.tags.length > 0) out(`\ntags: ${enrichment.tags.join(" ")}`);
+    // One a model put there and nobody has decided about is marked as its guess.
+    const tagged = tags.map((tag) => (tag.by === "model" ? `${tag.name}?` : tag.name));
+    if (tagged.length > 0) out(`\ntags: ${tagged.join(", ")}`);
     out(`\n${item.searchText || "(no body)"}`);
   });
 
@@ -673,17 +695,103 @@ enrich
     log(`pruned ${result.pruned} enrichments`);
   });
 
-const tags = program.command("tags").description("review the tags the model has suggested");
+/** The tag of this name, however its letters are cased. Ends the process when there is none. */
+async function tagNamed(name: string): Promise<Tag> {
+  const { tags } = await call<TagsResponse>(globals(), "/tags");
+  const tag = tags.find((one) => tagKey(one.name) === tagKey(name));
+  if (tag) return tag;
+  log(`no tag "${name}"`);
+  process.exit(1);
+}
+
+/** Say what a change to tags did, and how to take it back. */
+function reportOperation(result: TagOperation, done: string): void {
+  if (globals().json) printJson(result);
+  else if (result.op === null) log("nothing to change");
+  else {
+    log(done);
+    log(`take it back with: tsuzuri tags undo ${result.op}`);
+  }
+}
+
+const tags = program.command("tags").description("manage tags, and review the ones suggested");
+
+tags
+  .command("list")
+  .description("list tags with how many articles carry each")
+  .action(async () => {
+    const response = await call<TagsResponse>(globals(), "/tags");
+    if (globals().json) return printJson(response);
+    if (response.tags.length === 0) return log("no tags; make one with: tsuzuri tag <name> <id>");
+    for (const tag of response.tags) {
+      const unread = tag.unread > 0 ? `  (${tag.unread} unread)` : "";
+      out(`${String(tag.items).padStart(6)}  ${tag.name}${unread}`);
+    }
+  });
+
+tags
+  .command("create <name>")
+  .description("make a tag that is on nothing yet")
+  .option("--by-model", "let the model attach it to articles from now on")
+  .action(async (name: string, opts: { byModel?: boolean }) => {
+    const result = await call<TagCreated>(globals(), "/tags", {
+      method: "POST",
+      raw: JSON.stringify({ name, byModel: opts.byModel ?? false }),
+    });
+    reportOperation(result, `created ${name}`);
+  });
+
+tags
+  .command("rename <tag> <name>")
+  .description("rename a tag on everything that carries it")
+  .action(async (tag: string, name: string) => {
+    const result = await call<TagOperation>(globals(), `/tags/${(await tagNamed(tag)).id}`, {
+      method: "PATCH",
+      raw: JSON.stringify({ name }),
+    });
+    reportOperation(result, `renamed ${tag} to ${name}`);
+  });
+
+tags
+  .command("merge <tag> <into>")
+  .description("put another tag on everything that carries this one, and delete this one")
+  .action(async (tag: string, into: string) => {
+    const [from, to] = [await tagNamed(tag), await tagNamed(into)];
+    const result = await call<TagOperation>(globals(), `/tags/${from.id}/merge`, {
+      method: "POST",
+      raw: JSON.stringify({ into: to.id }),
+    });
+    reportOperation(result, `merged ${from.name} into ${to.name}, ${result.changed} articles`);
+  });
+
+tags
+  .command("delete <tag>")
+  .description("take a tag off everything and delete it; the articles stay")
+  .action(async (name: string) => {
+    const tag = await tagNamed(name);
+    const result = await call<TagOperation>(globals(), `/tags/${tag.id}`, { method: "DELETE" });
+    reportOperation(result, `deleted ${tag.name}, which was on ${result.changed} articles`);
+  });
+
+tags
+  .command("undo <operation>")
+  .description("take back one change to tags, by what it printed")
+  .action(async (op: string) => {
+    const result = await call<TagOperation>(globals(), `/tag-ops/${encodeURIComponent(op)}/undo`, {
+      method: "POST",
+    });
+    reportOperation(result, `took it back, ${result.changed} articles`);
+  });
 
 tags
   .command("review")
   .description("list suggested tags that have been seen often enough to decide on")
   .action(async () => {
-    const { tags: candidates } = await call<{ tags: Tag[] }>(globals(), "/tags");
-    if (globals().json) return printJson(candidates);
-    if (candidates.length === 0) return log("nothing waiting for a decision");
-    for (const tag of candidates) {
-      out(`${String(tag.observations).padStart(4)}  ${tag.slug}`);
+    const { suggestions } = await call<SuggestedTagsResponse>(globals(), "/tags/suggestions");
+    if (globals().json) return printJson(suggestions);
+    if (suggestions.length === 0) return log("nothing waiting for a decision");
+    for (const suggestion of suggestions) {
+      out(`${String(suggestion.observations).padStart(4)}  ${suggestion.slug}`);
     }
     log("approve one with: tsuzuri tags approve <slug>");
   });
@@ -700,14 +808,98 @@ for (const [name, status] of [
         : "answer a suggested tag; it will not be offered again",
     )
     .action(async (slug: string) => {
-      const result = await call<TagStatusResponse>(
+      const result = await call<SuggestionAnswered>(
         globals(),
-        `/tags/${encodeURIComponent(slug)}/${name}`,
+        `/tags/suggestions/${encodeURIComponent(slug)}/${name}`,
         { method: "POST" },
       );
       if (globals().json) return printJson(result);
       log(`${status} ${slug}`);
     });
+}
+
+type TargetOptions = {
+  search?: string;
+  all?: boolean;
+  starred?: boolean;
+  source?: string;
+  label?: string;
+  dryRun?: boolean;
+};
+
+for (const [name, change] of [
+  ["tag", "add"],
+  ["untag", "remove"],
+] as const) {
+  program
+    .command(`${name} <tag> [ids...]`)
+    .description(
+      change === "add"
+        ? "put a tag on items, or on everything in a list or a search; a new name makes the tag"
+        : "take a tag off items, or off everything in a list or a search",
+    )
+    .option("--search <query>", "every item that holds all of these words, however old")
+    .option("--all", "every item, or every one of --source or --label")
+    .option("--starred", "every starred item, or those of --source or --label")
+    .option("--source <id>", "restrict --search, --all or --starred to one subscription")
+    .option("--label <label>", "restrict them to the subscriptions under a label")
+    .option("--dry-run", "only say how many items it would be")
+    .action(async (tag: string, ids: string[], opts: TargetOptions) => {
+      const target = await targetOf(ids, opts);
+      if (opts.dryRun) {
+        const { count } = await call<ItemsCount>(globals(), "/items/count", {
+          method: "POST",
+          raw: JSON.stringify({ target }),
+        });
+        if (globals().json) return printJson({ count });
+        return log(`${count} articles`);
+      }
+      // By id when taking off, so that a mistyped name is said to be one.
+      const request: TagItemsRequest =
+        change === "add"
+          ? { target, add: [{ name: tag }] }
+          : { target, remove: [{ id: (await tagNamed(tag)).id }] };
+      const result = await call<TagOperation>(globals(), "/items/tags", {
+        method: "POST",
+        raw: JSON.stringify(request),
+      });
+      reportOperation(
+        result,
+        `${change === "add" ? `put ${tag} on` : `took ${tag} off`} ${result.changed} articles`,
+      );
+    });
+}
+
+/** Which articles a command means. Exactly one way of saying it. */
+async function targetOf(ids: string[], opts: TargetOptions): Promise<ItemsTarget> {
+  const ways = [ids.length > 0, opts.search !== undefined, opts.all, opts.starred];
+  if (ways.filter(Boolean).length !== 1) {
+    log("name items by id, or give one of --search, --all and --starred");
+    process.exit(1);
+  }
+  if (ids.length > 0) {
+    if (opts.source || opts.label) {
+      log("--source and --label go with --search, --all and --starred, not with ids");
+      process.exit(1);
+    }
+    const found: string[] = [];
+    // A listing prints the start of an id, and a change wants the whole.
+    for (const id of ids) {
+      const { item } = await call<ItemResponse>(globals(), `/items/${encodeURIComponent(id)}`);
+      found.push(item.id);
+    }
+    return { ids: found };
+  }
+  const scope = {
+    ...(opts.source ? { sourceId: opts.source } : {}),
+    ...(opts.label ? { label: opts.label } : {}),
+  };
+  // By the daemon's clock, which may be another machine's.
+  const { asOf: until } = await call<ItemsResponse>(globals(), "/items?limit=1&sort=recent");
+  if (opts.search !== undefined) return { search: { q: opts.search, ...scope }, until };
+  // Every report and not one row per story: with nothing on screen, "every
+  // item" is not the rows of a list.
+  return { list: { show: opts.starred ? "starred" : "all", collapse: false, ...scope }, until };
 }
 
 program

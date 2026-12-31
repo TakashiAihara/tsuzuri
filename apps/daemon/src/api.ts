@@ -1,10 +1,18 @@
+import { type ItemsTarget, MAX_TAGGED_AT_ONCE } from "@tsuzuri/api";
 import {
   checkFetchTarget,
   checkLiteralTarget,
   type createCollector,
   toCollectorSubscription,
 } from "@tsuzuri/collector";
-import { leadImage, normalizeLabel, type OpmlOutline, searchTerms } from "@tsuzuri/core";
+import {
+  leadImage,
+  MAX_SEARCH_TERMS,
+  normalizeLabel,
+  type OpmlOutline,
+  searchTerms,
+  tagKey,
+} from "@tsuzuri/core";
 import {
   clusterMemberIds,
   type Database,
@@ -12,11 +20,19 @@ import {
   hybridSearch,
   type ItemDetails,
   itemDetails,
+  itemIdsWithTerms,
   itemState,
   items,
+  listedItemIds,
+  listTags,
   listTimeline,
+  readTags,
+  rejectSuggestion,
   sources,
-  type TagStatus,
+  suggestionExists,
+  type TagOnItem,
+  tagExists,
+  tagsOfItems,
   unreadCounts,
   unreadItemIds,
   visibleUntil,
@@ -40,6 +56,7 @@ import { refuseCrossSiteWrites } from "./same-site.ts";
 import { parseSince } from "./search-params.ts";
 import { SpoolError } from "./spool.ts";
 import { SubscriptionStorageError, type Subscriptions } from "./subscriptions.ts";
+import { NoSuchTagError, TagNameTakenError, type TagService } from "./tagging.ts";
 
 /**
  * The daemon's JSON API.
@@ -61,6 +78,7 @@ export type ApiDeps = {
   enrichment: EnrichmentService;
   subscriptions: Subscriptions;
   itemStates: ItemStates;
+  tagging: TagService;
   collector: ReturnType<typeof createCollector>;
   loads: LoadRunner;
 };
@@ -70,6 +88,12 @@ const storableText = z
   .string()
   .refine((value) => value.isWellFormed() && !value.includes("\u0000"), "not storable as text");
 const labelSchema = storableText.refine((name) => normalizeLabel(name) !== null, "a blank label");
+
+/** Longer is no name, and would not fit beside others anywhere. */
+const MAX_TAG_NAME = 100;
+const tagNameSchema = storableText
+  .refine((name) => tagKey(name) !== null, "a blank tag")
+  .refine((name) => name.length <= MAX_TAG_NAME, "too long");
 
 /** The largest value of the integer column it goes into. */
 const MAX_FETCH_INTERVAL_SECONDS = 2_147_483_647;
@@ -123,15 +147,25 @@ const patchSourceSchema = z
  */
 const MIN_ID_PREFIX = 8;
 
-/** One subscription, or the ones under one label. Neither is all of them. */
-const scopeFields = { sourceId: z.uuid().optional(), label: labelSchema.optional() };
-const oneScope = ({ sourceId, label }: { sourceId?: unknown; label?: unknown }) =>
-  sourceId === undefined || label === undefined;
-const ONE_SCOPE = "sourceId and label cannot be combined";
+/** One subscription, the ones under one label, or what carries one tag. None is everything. */
+const scopeFields = {
+  sourceId: z.uuid().optional(),
+  label: labelSchema.optional(),
+  /** By id, because its name may change while a list of it is open. */
+  tag: z.uuid().optional(),
+};
+type ScopeFields = {
+  sourceId?: string | undefined;
+  label?: string | undefined;
+  tag?: string | undefined;
+};
+const oneScope = ({ sourceId, label, tag }: ScopeFields) =>
+  [sourceId, label, tag].filter((field) => field !== undefined).length <= 1;
+const ONE_SCOPE = "sourceId, label and tag cannot be combined";
 
 const listItemsSchema = z
   .object({
-    /** Leave out what is read. On unless `starred` is asked for. */
+    /** Leave out what is read. On unless `starred` or a tag is asked for. */
     unread: z.stringbool().optional(),
     starred: z.stringbool().default(false),
     limit: z.coerce.number().int().min(1).max(500).default(50),
@@ -160,8 +194,8 @@ const listItemsSchema = z
   .refine(({ sort, order, after }) => sort !== "score" || !(order || after), {
     error: "a ranked list has no order and no after",
   })
-  .refine(({ sort, starred }) => sort !== "score" || !starred, {
-    error: "starred items are listed by date",
+  .refine(({ sort, starred, tag }) => sort !== "score" || !(starred || tag), {
+    error: "starred and tagged items are listed by date",
   });
 
 /** Within what PostgreSQL can hold: the year 0 is a date in ISO 8601 and none there. */
@@ -186,6 +220,47 @@ const itemsStateSchema = z.union([
     .refine(oneScope, ONE_SCOPE),
 ]);
 
+const itemIdsSchema = z.array(z.string().regex(/^[0-9a-f]{64}$/, "not a full item id"));
+const targetSchema: z.ZodType<ItemsTarget> = z.union([
+  z.strictObject({ ids: itemIdsSchema.max(MAX_TAGGED_AT_ONCE) }),
+  z.strictObject({
+    list: z
+      .strictObject({
+        show: z.enum(["unread", "all", "starred"]),
+        ...scopeFields,
+        collapse: z.boolean().default(true),
+      })
+      .refine(oneScope, ONE_SCOPE),
+    until: instantSchema,
+  }),
+  z.strictObject({
+    search: z
+      .strictObject({
+        // A search takes the first words of a long question. Every article that
+        // holds only those is not what was asked for.
+        q: storableText
+          .trim()
+          .min(1)
+          .refine((q) => q.split(/\s+/).length <= MAX_SEARCH_TERMS, "too many words"),
+        ...scopeFields,
+      })
+      .refine(oneScope, ONE_SCOPE),
+    until: instantSchema,
+  }),
+]);
+
+const tagRefSchema = z.union([
+  z.strictObject({ id: z.uuid() }),
+  z.strictObject({ name: tagNameSchema }),
+]);
+const tagItemsSchema = z
+  .strictObject({
+    target: targetSchema,
+    add: z.array(tagRefSchema).max(100).default([]),
+    remove: z.array(tagRefSchema).max(100).default([]),
+  })
+  .refine(({ add, remove }) => add.length + remove.length > 0, "nothing to change");
+
 /**
  * PostgreSQL's own text form of an instant, as raw queries on this connection
  * return it, in the form every other endpoint answers with.
@@ -194,25 +269,31 @@ function isoInstant(value: string): string {
   return new Date(value).toISOString();
 }
 
-function listedFields(details: ItemDetails | undefined) {
+function listedFields(details: ItemDetails | undefined, tags: TagOnItem[] | undefined) {
   return {
     readAt: details?.readAt ? isoInstant(details.readAt) : null,
     starredAt: details?.starredAt ? isoInstant(details.starredAt) : null,
     sourceIds: details?.sourceIds ?? [],
     imageUrl: leadImage(details?.imageTags ?? []),
+    tags: tags ?? [],
   };
 }
 
 export function createApi(deps: ApiDeps) {
   // Aliased: `sql` in this file is Drizzle's template tag, imported above.
   const { db, sql: rawSql, config, embeddings, interest, clustering, enrichment } = deps;
-  const { subscriptions, itemStates, collector, loads } = deps;
+  const { subscriptions, itemStates, tagging, collector, loads } = deps;
   const app = new Hono();
 
   app.use(refuseCrossSiteWrites);
 
   // Clients parse every answer as JSON, errors included.
   app.onError((error, c) => {
+    // The two that are about the request and not about the daemon.
+    if (error instanceof NoSuchTagError) return c.json({ error: error.message }, 404);
+    if (error instanceof TagNameTakenError) {
+      return c.json({ error: { message: error.message, tag: error.by } }, 409);
+    }
     console.error(`${c.req.method} ${c.req.path} failed:`, error);
     // The change could not be recorded, which says nothing about the request.
     const unavailable =
@@ -392,13 +473,10 @@ export function createApi(deps: ApiDeps) {
   app.get("/items", async (c) => {
     const parsed = listItemsSchema.safeParse(c.req.query());
     if (!parsed.success) return c.json({ error: z.treeifyError(parsed.error) }, 400);
-    const { starred, limit, sourceId, label, order } = parsed.data;
-    // A starred list is what a person kept, read or not.
-    const unread = parsed.data.unread ?? !starred;
-    // Within one subscription there is nothing to collapse: a story never holds
-    // two items from the same feed. And a star is on one report, which the
-    // representative of its story would hide.
-    const collapse = parsed.data.collapse && !sourceId && !starred;
+    const { starred, limit, tag, order } = parsed.data;
+    // A starred or tagged list is what a person kept, read or not.
+    const unread = parsed.data.unread ?? !(starred || tag);
+    const collapse = collapses({ ...parsed.data, starred });
     let after: string | null = null;
     if (parsed.data.after !== undefined) {
       const resolved = await resolveItemId(parsed.data.after);
@@ -407,9 +485,10 @@ export function createApi(deps: ApiDeps) {
     }
 
     const sort =
-      parsed.data.sort ?? (order || after || starred ? "recent" : config.TIMELINE_DEFAULT_SORT);
+      parsed.data.sort ??
+      (order || after || starred || tag ? "recent" : config.TIMELINE_DEFAULT_SORT);
 
-    const sourceIds = await scopeOf({ sourceId, label });
+    const sourceIds = await scopeOf(parsed.data);
     // Before the list is read, so that nothing it lacks counts as shown.
     const asOf = await visibleUntil(rawSql);
 
@@ -418,6 +497,7 @@ export function createApi(deps: ApiDeps) {
         userId: DEFAULT_USER_ID,
         limit,
         sourceIds,
+        tagId: tag ?? null,
         unreadOnly: unread,
         starredOnly: starred,
         collapse,
@@ -481,15 +561,28 @@ export function createApi(deps: ApiDeps) {
   async function asListed<T extends { id: string; summary: string | null; publishedAt: string }>(
     rows: T[],
   ) {
-    const [details, summarised] = await Promise.all([
-      itemDetails(rawSql, { userId: DEFAULT_USER_ID, ids: rows.map((row) => row.id) }),
+    const ids = rows.map((row) => row.id);
+    const [details, tags, summarised] = await Promise.all([
+      itemDetails(rawSql, { userId: DEFAULT_USER_ID, ids }),
+      tagsOfItems(rawSql, DEFAULT_USER_ID, ids),
       withModelSummaries(rows),
     ]);
     return summarised.map((row) => ({
       ...row,
       publishedAt: isoInstant(row.publishedAt),
-      ...listedFields(details.get(row.id)),
+      ...listedFields(details.get(row.id), tags.get(row.id)),
     }));
+  }
+
+  /**
+   * Whether a list shows a story as one row.
+   *
+   * Within one subscription there is nothing to collapse: a story never holds
+   * two items from the same feed. And a star or a tag is on one report, which
+   * the representative of its story would hide.
+   */
+  function collapses(list: ScopeFields & { starred: boolean; collapse: boolean }): boolean {
+    return list.collapse && !list.sourceId && !list.tag && !list.starred;
   }
 
   /**
@@ -499,10 +592,12 @@ export function createApi(deps: ApiDeps) {
    * label means is said once. A label nobody uses is an empty list, not an
    * error: it stops existing with the last subscription that carries it.
    */
-  async function scopeOf(scope: {
-    sourceId?: string | undefined;
-    label?: string | undefined;
-  }): Promise<string[] | null> {
+  async function scopeOf(scope: ScopeFields): Promise<string[] | null> {
+    // Its articles may all be under another tag by now, and a list that was left
+    // open would go on changing them.
+    if (scope.tag && !(await tagExists(rawSql, DEFAULT_USER_ID, scope.tag))) {
+      throw new NoSuchTagError(`no tag with id ${scope.tag}`);
+    }
     if (scope.sourceId) return [scope.sourceId];
     if (scope.label === undefined) return null;
     const rows = await db
@@ -562,12 +657,13 @@ export function createApi(deps: ApiDeps) {
     const [row] = await db.select().from(items).where(eq(items.id, resolved.id));
     if (!row) return c.json({ error: "not found" }, 404);
     const details = await itemDetails(rawSql, { userId: DEFAULT_USER_ID, ids: [resolved.id] });
-    // What a model said about it, beside the article. Writing a translation and
-    // a set of tags nobody can read is not enrichment, it is cost.
+    const tags = await tagsOfItems(rawSql, DEFAULT_USER_ID, [resolved.id]);
+    // What a model said about it, beside the article. Writing a translation
+    // nobody can read is not enrichment, it is cost.
     return c.json({
       item: row,
       enrichment: await enrichment.currentFor(resolved.id),
-      ...listedFields(details.get(resolved.id)),
+      ...listedFields(details.get(resolved.id), tags.get(resolved.id)),
     });
   });
 
@@ -589,7 +685,7 @@ export function createApi(deps: ApiDeps) {
       return c.json({ changed: await itemStates.markRead(known, read) });
     }
 
-    const { until, sourceId, label } = body.data;
+    const { until, sourceId, tag } = body.data;
     const bounds = { olderThan: null as string | null, newerThan: null as string | null };
     for (const side of ["olderThan", "newerThan"] as const) {
       const id = body.data[side];
@@ -600,10 +696,11 @@ export function createApi(deps: ApiDeps) {
     }
     const unread = await unreadItemIds(rawSql, {
       userId: DEFAULT_USER_ID,
-      sourceIds: await scopeOf({ sourceId, label }),
+      sourceIds: await scopeOf(body.data),
+      tagId: tag ?? null,
       storedUntil: until,
       // As GET /items shows it.
-      collapse: sourceId === undefined,
+      collapse: collapses({ sourceId, tag, starred: false, collapse: true }),
       ...bounds,
     });
     return c.json({ changed: await itemStates.markRead(unread, true) });
@@ -687,6 +784,8 @@ export function createApi(deps: ApiDeps) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
 
+    // Before the search, as for a listing.
+    const asOf = await visibleUntil(rawSql);
     const embedded = await embeddings.embedQuery(parsed.data.q);
 
     const result = await hybridSearch(rawSql, {
@@ -695,6 +794,7 @@ export function createApi(deps: ApiDeps) {
       limit: parsed.data.limit,
       since,
       sourceIds: await scopeOf(parsed.data),
+      tagId: parsed.data.tag ?? null,
       unreadOnly: parsed.data.unreadOnly,
       userId: DEFAULT_USER_ID,
       maxDistance: config.SEARCH_MAX_DISTANCE,
@@ -704,6 +804,7 @@ export function createApi(deps: ApiDeps) {
       mode: result.mode,
       ...(embedded.status === "unavailable" ? { reason: embedded.reason } : {}),
       results: await asListed(result.hits),
+      asOf,
     });
   });
 
@@ -884,30 +985,142 @@ export function createApi(deps: ApiDeps) {
     }
   });
 
-  /**
-   * Candidates the model has proposed often enough to be worth a decision.
-   *
-   * Candidates only: an approved tag is not waiting for anybody and a rejected
-   * one has already been answered. Nothing here is a tag yet, which is why the
-   * response says `tags` and the command says review (D28).
-   */
-  app.get("/tags", async (c) => c.json({ tags: await enrichment.tagsForReview() }));
-
-  app.post("/tags/:slug/approve", async (c) => {
-    const moved = await moveTag(c.req.param("slug"), "approved");
-    return moved ? c.json(moved) : c.json({ error: "not found" }, 404);
-  });
-
-  app.post("/tags/:slug/reject", async (c) => {
-    const moved = await moveTag(c.req.param("slug"), "rejected");
-    return moved ? c.json(moved) : c.json({ error: "not found" }, 404);
-  });
-
-  /** Move a tag, or report that there is no such tag to move. */
-  async function moveTag(slug: string, status: TagStatus) {
-    if (!(await enrichment.setTagStatus(slug, status))) return null;
-    return { tag: { slug, status } };
+  /** The items a target stands for, of those there are. */
+  async function targetOf(target: ItemsTarget): Promise<string[]> {
+    if ("ids" in target) return target.ids.length === 0 ? [] : existingItems(target.ids);
+    const scope = "list" in target ? target.list : target.search;
+    const within = {
+      userId: DEFAULT_USER_ID,
+      sourceIds: await scopeOf(scope),
+      tagId: scope.tag ?? null,
+      until: target.until,
+    };
+    if ("search" in target) {
+      return itemIdsWithTerms(rawSql, { ...within, terms: searchTerms(target.search.q) });
+    }
+    const { show, collapse = true, ...list } = target.list;
+    return listedItemIds(rawSql, {
+      ...within,
+      show,
+      collapse: collapses({ ...list, collapse, starred: show === "starred" }),
+    });
   }
+
+  app.post("/items/count", async (c) => {
+    const body = z
+      .strictObject({ target: targetSchema })
+      .safeParse(await c.req.json().catch(() => undefined));
+    if (!body.success) return c.json({ error: z.treeifyError(body.error) }, 400);
+    return c.json({ count: (await targetOf(body.data.target)).length });
+  });
+
+  /**
+   * Put tags on articles and take others off: one, or everything in a list or a
+   * search. What is recorded is which articles they were. The same list asked
+   * for tomorrow is another one.
+   *
+   * A tag goes on the articles named and on no other report of the same story,
+   * like a star.
+   */
+  app.post("/items/tags", async (c) => {
+    const body = tagItemsSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!body.success) return c.json({ error: z.treeifyError(body.error) }, 400);
+    const { target, add, remove } = body.data;
+    const ids = await targetOf(target);
+    if (ids.length > MAX_TAGGED_AT_ONCE) {
+      return c.json(
+        { error: `${ids.length} articles are more than ${MAX_TAGGED_AT_ONCE} at once` },
+        400,
+      );
+    }
+    return c.json(await tagging.tagItems(ids, add, remove));
+  });
+
+  app.get("/tags", async (c) => c.json({ tags: await listTags(rawSql, DEFAULT_USER_ID) }));
+
+  app.post("/tags", async (c) => {
+    const body = z
+      .strictObject({ name: tagNameSchema, byModel: z.boolean().default(false) })
+      .safeParse(await c.req.json().catch(() => undefined));
+    if (!body.success) return c.json({ error: z.treeifyError(body.error) }, 400);
+    return c.json(await tagging.create(body.data.name, body.data.byModel), 201);
+  });
+
+  /**
+   * Words the model has suggested often enough to be worth a decision.
+   *
+   * Before the routes with an id, and none of these is a tag yet (D28).
+   */
+  app.get("/tags/suggestions", async (c) =>
+    c.json({ suggestions: await enrichment.suggestionsForReview() }),
+  );
+
+  /** Take a suggestion up: a tag, and one that the model may attach from now on. */
+  app.post("/tags/suggestions/:slug/approve", async (c) => {
+    const slug = c.req.param("slug");
+    if (!(await suggestionExists(rawSql, slug)) && !(await tagNamed(slug))) {
+      return c.json({ error: "not found" }, 404);
+    }
+    await tagging.approve(slug);
+    return c.json({ suggestion: { slug, status: "approved" } });
+  });
+
+  /**
+   * Answer a suggestion with no. Refused when there is a tag of that name: it
+   * may be on articles, and it is DELETE /tags/:id that takes one off them.
+   */
+  app.post("/tags/suggestions/:slug/reject", async (c) => {
+    const slug = c.req.param("slug");
+    const tag = await tagNamed(slug);
+    if (tag) throw new TagNameTakenError(tag);
+    if (!(await rejectSuggestion(rawSql, slug))) return c.json({ error: "not found" }, 404);
+    return c.json({ suggestion: { slug, status: "rejected" } });
+  });
+
+  async function tagNamed(name: string): Promise<{ id: string; name: string } | null> {
+    const key = tagKey(name);
+    const known = (await readTags(rawSql)).find(
+      ({ value }) => !value.deleted && tagKey(value.tag.name) === key,
+    );
+    return known ? { id: known.tagId, name: known.value.tag.name } : null;
+  }
+
+  const tagIdSchema = z.uuid();
+  /** The tag in the address. What is no id cannot be one of a tag. */
+  function tagIdOf(c: Context): string {
+    const id = tagIdSchema.safeParse(c.req.param("id"));
+    if (!id.success) throw new NoSuchTagError("not found");
+    return id.data;
+  }
+
+  app.patch("/tags/:id", async (c) => {
+    const body = z
+      .strictObject({ name: tagNameSchema.optional(), byModel: z.boolean().optional() })
+      .refine(({ name, byModel }) => (name ?? byModel) !== undefined, "nothing to change")
+      .safeParse(await c.req.json().catch(() => undefined));
+    if (!body.success) return c.json({ error: z.treeifyError(body.error) }, 400);
+    return c.json(await tagging.change(tagIdOf(c), body.data));
+  });
+
+  app.delete("/tags/:id", async (c) => c.json(await tagging.remove(tagIdOf(c))));
+
+  /** Put another tag on everything that carries this one, and delete this one. */
+  app.post("/tags/:id/merge", async (c) => {
+    const id = tagIdOf(c);
+    const body = z
+      .strictObject({ into: z.uuid() })
+      .refine(({ into }) => into !== id, "a tag cannot be merged into itself")
+      .safeParse(await c.req.json().catch(() => undefined));
+    if (!body.success) return c.json({ error: z.treeifyError(body.error) }, 400);
+    return c.json(await tagging.merge(id, body.data.into));
+  });
+
+  /** Take back what one of the requests above did, by the `op` it answered with. */
+  app.post("/tag-ops/:op/undo", async (c) => {
+    const op = z.uuid().safeParse(c.req.param("op"));
+    if (!op.success) return c.json({ error: "not found" }, 404);
+    return c.json(await tagging.undo(op.data));
+  });
 
   /** What is configured and what is not, so nobody debugs a component they never enabled. */
   app.get("/doctor", async (c) => {

@@ -1,6 +1,7 @@
 import type postgres from "postgres";
 
 import { itemEmbeddingsExists } from "./embeddings.ts";
+import { itemsTagged } from "./tags.ts";
 
 /**
  * Hybrid search: PGroonga and pgvector, fused with Reciprocal Rank Fusion.
@@ -34,6 +35,8 @@ export type SearchFilters = {
   since?: Date | null;
   /** Only items delivered by one of these subscriptions. */
   sourceIds?: readonly string[] | null;
+  /** Only items that carry this tag. */
+  tagId?: string | null;
   /** Exclude items already read by the user. */
   unreadOnly?: boolean;
   userId: string;
@@ -107,14 +110,21 @@ function candidateDepthFor(options: SearchOptions): number {
  * belong to the installed PGroonga, and a copy maintained here would be a
  * second opinion that silently goes stale. Note that pgroonga_query_escape
  * escapes operators too, which is the intent: input is literal text, and the
- * only operator in the final query is the OR this function puts there.
+ * only operator in the final query is what this function puts between the terms.
  */
-async function buildQuery(sql: postgres.Sql, terms: string[]): Promise<string | null> {
+async function buildQuery(
+  sql: postgres.Sql,
+  terms: string[],
+  /** What stands between two terms. A space means that both have to be there. */
+  between: " OR " | " " = " OR ",
+): Promise<string | null> {
   if (terms.length === 0) return null;
   const rows = await sql<{ query: string | null }[]>`
     SELECT array_to_string(
-      ARRAY(SELECT pgroonga_query_escape(t) FROM unnest(${terms}::text[]) AS t WHERE t <> ''),
-      ' OR '
+      ARRAY(
+        -- In quotes, because escaping leaves OR as it is, and it is an operator.
+        SELECT '"' || pgroonga_query_escape(t) || '"' FROM unnest(${terms}::text[]) AS t WHERE t <> ''),
+      ${between}::text
     ) AS query
   `;
   const query = rows[0]?.query;
@@ -141,6 +151,15 @@ export async function hybridSearch(
   const anySource = !options.sourceIds;
   const sourceIds = [...(options.sourceIds ?? [])];
   const unreadOnly = options.unreadOnly ?? false;
+  // Behind an OR like the filters beside it, and for the same reason: a plain IN
+  // is turned into a join, and a join may fetch the row by its key, which takes
+  // the score with it.
+  const anyTag = !options.tagId;
+  const tagged = itemsTagged(
+    sql,
+    options.userId,
+    options.tagId ?? "00000000-0000-0000-0000-000000000000",
+  );
 
   // Narrowed here rather than relying on useVector, so the vector literal is
   // known to be present where the query interpolates it.
@@ -161,6 +180,7 @@ export async function hybridSearch(
                 SELECT 1 FROM item_sources s
                 WHERE s.item_id = i.id AND s.source_id = ANY(${sourceIds}::uuid[])
               ))
+              AND (${anyTag}::boolean OR i.id IN ${tagged})
               AND (NOT ${unreadOnly}::boolean OR NOT EXISTS (
                 SELECT 1 FROM item_state st
                 WHERE st.item_id = i.id AND st.user_id = ${options.userId}::uuid
@@ -184,6 +204,7 @@ export async function hybridSearch(
                 SELECT 1 FROM item_sources s
                 WHERE s.item_id = e.item_id AND s.source_id = ANY(${sourceIds}::uuid[])
               ))
+              AND (${anyTag}::boolean OR e.item_id IN ${tagged})
               AND (NOT ${unreadOnly}::boolean OR NOT EXISTS (
                 SELECT 1 FROM item_state st
                 WHERE st.item_id = e.item_id AND st.user_id = ${options.userId}::uuid
@@ -238,6 +259,7 @@ export async function hybridSearch(
                 SELECT 1 FROM item_sources s
                 WHERE s.item_id = i.id AND s.source_id = ANY(${sourceIds}::uuid[])
               ))
+              AND (${anyTag}::boolean OR i.id IN ${tagged})
               AND (NOT ${unreadOnly}::boolean OR NOT EXISTS (
                 SELECT 1 FROM item_state st
                 WHERE st.item_id = i.id AND st.user_id = ${options.userId}::uuid
@@ -268,6 +290,46 @@ export async function hybridSearch(
   `;
 
   return { mode: "text-only", hits: [...hits] };
+}
+
+/**
+ * Every item whose text holds all of the terms, for doing something to all of
+ * them at once.
+ *
+ * Not the results of hybridSearch: those are the best of many, and what is near
+ * in meaning has no end where it stops being about the query. This has one: the
+ * words are there or they are not.
+ */
+export async function itemIdsWithTerms(
+  sql: postgres.Sql,
+  options: {
+    terms: string[];
+    userId: string;
+    sourceIds: readonly string[] | null;
+    tagId: string | null;
+    /** Leave out what was stored at or after this instant. */
+    until: string;
+  },
+): Promise<string[]> {
+  const query = await buildQuery(sql, options.terms, " ");
+  if (!query) return [];
+  const { userId, sourceIds, tagId, until } = options;
+  const rows = await sql<{ id: string }[]>`
+    SELECT i.id
+    FROM items i
+    WHERE i.search_text &@~ ${query}
+      AND i.created_at < ${until}::timestamptz
+      ${
+        sourceIds
+          ? sql`AND EXISTS (
+              SELECT 1 FROM item_sources s
+              WHERE s.item_id = i.id AND s.source_id = ANY(${[...sourceIds]}::uuid[])
+            )`
+          : sql``
+      }
+      ${tagId ? sql`AND i.id IN ${itemsTagged(sql, userId, tagId)}` : sql``}
+  `;
+  return rows.map((row) => row.id);
 }
 
 /**

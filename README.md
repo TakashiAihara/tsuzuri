@@ -256,6 +256,32 @@ A report joins a story only if it was published within `CLUSTER_WINDOW_HOURS` of
 
 `tsuzuri doctor` shows how many clusters exist and how many articles are still waiting. With an embedding model configured, an article waits for its vector before it is clustered, so the backlog drains behind the embedding backfill.
 
+### Tags
+
+Put your own tags on articles, by id or on everything a search or a list holds, however old:
+
+```bash
+tsuzuri tag "read later" 4f2a91c7 88b01c3d
+tsuzuri tag rust --search "borrow checker"     # every article holding both words
+tsuzuri tag rust --search rust --dry-run       # only how many that is
+tsuzuri untag rust --all --label News
+tsuzuri read --tag rust                        # read or not
+```
+
+A name nobody has used makes the tag. Case and width do not matter for finding one, and it is shown the way you typed it first. A tag goes on the article you name and not on the other reports of its story, like a star.
+
+```bash
+tsuzuri tags list
+tsuzuri tags rename rust Rust
+tsuzuri tags merge rustlang Rust               # Rust on everything that had either
+tsuzuri tags delete rustlang
+tsuzuri tags undo 0b8f4a52-…                   # as printed by each of these commands
+```
+
+Undo takes back everything one command did, however many articles that was, and leaves alone what you changed since. Like reads and stars, tags are recorded in the storage, and `tsuzuri rebuild` brings them back.
+
+A tag you make is yours alone: a model is not offered it and never sees its name. `tsuzuri tags create rust --by-model` makes one it may attach. What you decide about an article goes before the model: a tag you took off does not come back.
+
 ### Enrichment
 
 A chat model summarises what you read, translates it, and suggests tags for it. Off by default, and with no default model for the same reason embeddings have none: a model cannot be chosen on your behalf.
@@ -308,9 +334,9 @@ An article whose current combination the model has not answered is left alone ra
 | `ENRICH_CONCURRENCY` | `2` | Concurrent requests |
 | `TAG_CANDIDATE_PROMOTION_THRESHOLD` | `5` | Articles a suggested tag must have come up for before `tsuzuri tags review` lists it |
 
-Listings and search return the model's summary where one exists and the feed's where it does not, and carry `summarySource` beside it — `model` or `feed`. Without that field there is no way to tell from a response whether enrichment is doing anything, which is the same problem `mode` and `reason` solve on a search. `tsuzuri show <id>` prints the same three things for one article: the model's summary, the translated title and summary, and the tags attached to it.
+Listings and search return the model's summary where one exists and the feed's where it does not, and carry `summarySource` beside it — `model` or `feed`. Without that field there is no way to tell from a response whether enrichment is doing anything, which is the same problem `mode` and `reason` solve on a search. `tsuzuri show <id>` prints the same for one article, with the translated title and summary.
 
-**Tags are suggestions until you approve them.** No vocabulary ships with tsuzuri: seeding one would put somebody's interests into every installation. So tagging starts in suggest-only mode — candidates accumulate, and nothing is attached to anything until you decide:
+**A model's tags are suggestions until you approve them.** No vocabulary ships with tsuzuri: seeding one would put somebody's interests into every installation. So tagging starts in suggest-only mode — candidates accumulate, and nothing is attached to anything until you decide:
 
 ```bash
 tsuzuri tags review           # candidates the model has proposed often enough to matter
@@ -318,7 +344,7 @@ tsuzuri tags approve rust     # now a real tag, and offered to the model from no
 tsuzuri tags reject crypto-cats
 ```
 
-An empty list in the first days is the documented behaviour, not a broken feature. Two things about a decision are worth knowing before you make it. **Rejecting** a tag takes it off every article carrying it — the filter you use today stops matching — because a rejection is an answer about the word, not only about future prompts. **Approving** one does not go back over articles that already named it, since the pass that named them never saw it as approved; to attach it to them, replay the tagging over the period you care about:
+An empty list in the first days is the documented behaviour, not a broken feature. **Approving** a suggestion makes it a tag like the ones you make yourself, except that the model may attach it; `tsuzuri tags delete` takes it back off everything. It does not go back over articles that already named it, since the pass that named them never saw it as approved; to attach it to them, replay the tagging over the period you care about:
 
 ```bash
 tsuzuri enrich --since 30d --kind tags --force

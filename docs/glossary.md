@@ -46,8 +46,11 @@ These are the ones to be careful with. Each pair is two genuinely different thin
 ### label
 
 - label is a name a person files a subscription under, such as "News". A subscription has any number of them. A label has no identity beyond its name and exists while a subscription carries it. Column `sources.labels`. An OPML folder becomes one on import, and is written from one on export.
-- tag is about an article, comes from the closed tag vocabulary, and is proposed by a model. Table `item_tags`.
-- Never write "tag" for a subscription or "label" for an article. The column `tag_vocabulary.label` is the display text of a tag and has nothing to do with labels; in prose it is "the tag's display text".
+- tag is a name on articles, put there by a person, or by a model that was allowed to. Unlike a label it has an id, so its name can change under everything that carries it. Table `tags`.
+- decision is a person's word on one tag and one article: on, or off. It goes before what a model attached. Table `tag_decisions`.
+- operation is what a person changed about tags in one go, however many articles it was, and is taken back as one.
+- suggestion is a word a model proposed as a tag, before anybody took it up. Table `tag_vocabulary`.
+- Never write "tag" for a subscription or "label" for an article. The column `tag_vocabulary.label` is the display text of a suggestion and has nothing to do with labels.
 
 ## Ingest
 
@@ -62,10 +65,11 @@ These are the ones to be careful with. Each pair is two genuinely different thin
 - estimated date marks an item whose `published_at` is the fetch time because the source gave no usable date. Ranking must not treat a guess as breaking news. Column `items.published_at_estimated`.
 - source kind is which implementation handles a subscription: `feed`, `external`, `rule` or `plugin`. Adding one must not require changes outside the source layer.
 - source status is whether a subscription is producing items: `active`, `degraded`, `unsupported`, `disabled`. `unsupported` specifically means nothing is broken and a component the subscription needs is not installed, which is why it is not a failure. `disabled` is the one a person decides: not fetched, items kept. It is recorded with the subscription, while the other three are what the collector found and live in its state.
-- event is one recorded action of a person, appended to storage: subscribing, changing a subscription, unsubscribing, or setting or taking back a mark on an item. Not a log line. What is subscribed to and what is marked is the fold of these events, and the `sources` and `item_state` tables are derived from it.
+- event is one recorded action of a person, appended to storage: subscribing, changing a subscription, unsubscribing, setting or taking back a mark on an item, or anything about tags. Not a log line. What is subscribed to, marked and tagged is the fold of these events, and the `sources`, `item_state`, `tags` and `tag_decisions` tables are derived from it.
 - mark is what a person says about an item: read, starred, skipped. Each is on or off, independently of the others, and when it is on it has the time it was set. Columns `read_at`, `starred_at` and `skipped_at` of `item_state`. "Mark" is not used for a tag or a label.
 - item state is all the marks of one person on one item. Table `item_state`.
-- spool is the local file where item-state events wait until they are written to storage. An event is in the spool before the request that made it is answered. Directory `SPOOL_DIR`.
+- journal is the part of the daemon that records one kind of action: into the spool, into PostgreSQL to be shown, and into storage. There is one for marks and one for tags.
+- spool is the local file where the events of a journal wait until they are written to storage. An event is in the spool before the request that made it is answered. Directory `SPOOL_DIR`.
 
 ## Embeddings
 
@@ -97,7 +101,7 @@ Phase P3. Defined here so the terms are fixed before anything implements them.
 - unread count is the number of rows a list would show with only the unread, so it reaches zero when the list is empty. For everything and for a label it counts stories; for one subscription it counts items, because that list is not collapsed. `GET /unread`.
 - collapse is to render a list with one row per cluster instead of one row per item. A display decision made per request: the stored rows are identical either way, which is what makes expanding a collapsed list free.
 - SimHash is a 64-bit fingerprint of an item's search text, where similar text produces hashes differing in few bits. Column `item_simhash.simhash`. It is the second of clustering's two signals and the only one that needs no embedding model, which is what lets clustering partly work on an install with no AI configured.
-- tag vocabulary is the closed set of tags an LLM may choose from, split into approved and candidate. Tagging is a classification task against this set, never free generation, because free tags diverge until they are useless for filtering. Table `tag_vocabulary`.
+- tag vocabulary is the closed set of tags a model may choose from: those a person approved or allowed it to use. Tagging is a classification task against this set, never free generation, because free tags diverge until they are useless for filtering. What it proposes beside them is a suggestion.
 - digest is a summary of a period built over clusters: the stories that happened, one entry each, rather than the articles that arrived. It requires both clustering and summarisation, which is why it does not exist before P3.
 - exploration slot is a fraction of a ranked list reserved for items that scoring did not choose, so that ranking on your own history does not close the loop on itself.
 

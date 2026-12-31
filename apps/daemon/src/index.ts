@@ -33,7 +33,7 @@ console.error(`storage: ${process.env.TSUZURI_STORAGE ?? "file://./data"} (cwd $
 // Aborted on shutdown, so in-flight fetches end at once; an aborted fetch
 // leaves its subscription's state untouched and it is fetched next start.
 const shutdown = new AbortController();
-const { subscriptions, itemStates, collector, loads } = createIngestion({
+const { subscriptions, itemStates, tagging, collector, loads } = createIngestion({
   sql,
   storage,
   fetcher,
@@ -65,10 +65,16 @@ try {
 // Not tolerated like the storage: without a directory to write to, or with
 // marks in it that cannot be read, reads and stars would be lost one by one.
 await itemStates.start();
+await tagging.start();
 try {
   await itemStates.open();
 } catch (error) {
   console.error("item state could not be compared with storage:", error);
+}
+try {
+  await tagging.open();
+} catch (error) {
+  console.error("tags could not be compared with storage:", error);
 }
 
 // Switching from direct ingest: without this every feed is refetched with no
@@ -199,6 +205,7 @@ const app = createApi({
   enrichment,
   subscriptions,
   itemStates,
+  tagging,
   collector,
   loads,
 });
@@ -230,11 +237,16 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       // First, because what follows can take long and a supervisor may cut it
       // short. Nothing is lost when this fails: the marks stay in SPOOL_DIR and
       // go with the first flush after the next start.
-      try {
-        await itemStates.stop();
-      } catch (error) {
-        console.error("reads and stars not written to storage yet:", error);
-        code = 1;
+      for (const [what, journal] of [
+        ["reads and stars", itemStates],
+        ["tags", tagging],
+      ] as const) {
+        try {
+          await journal.stop();
+        } catch (error) {
+          console.error(`${what} not written to storage yet:`, error);
+          code = 1;
+        }
       }
       await inFlight;
       // A storage failure here loses only what this flush held, and the

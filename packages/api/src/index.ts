@@ -70,7 +70,18 @@ export type SourcePatch = {
 };
 
 /**
- * What every listing says about an item beside its text. The same three on a
+ * A tag on an article. `by` says whose doing it is: the person's, or a model's
+ * that the person has not decided about.
+ */
+export const tagOnItemSchema = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  by: z.enum(["person", "model"]),
+});
+export type TagOnItem = z.infer<typeof tagOnItemSchema>;
+
+/**
+ * What every listing says about an item beside its text. The same on a
  * search hit, so that a client can draw one row for both.
  */
 const listedFields = {
@@ -80,6 +91,8 @@ const listedFields = {
   sourceIds: z.array(z.string()),
   /** The first picture in the body, for a list that shows one. */
   imageUrl: z.string().nullable(),
+  /** By name. */
+  tags: z.array(tagOnItemSchema),
 };
 
 /** An item in a listing: no body, because listings are read in bulk. */
@@ -133,8 +146,9 @@ export type Item = z.infer<typeof itemSchema>;
 /**
  * What a chat model has said about an article.
  *
- * Carried on GET /items/:id because a summary, a translation and a set of tags
- * that nothing reads is not enrichment, it is cost. `summarySource` is the same
+ * Carried on GET /items/:id because a summary and a translation that nothing
+ * reads is not enrichment, it is cost. The tags it attached are among the
+ * item's `tags`, with the ones a person put there. `summarySource` is the same
  * field the listing carries, and the same reason: a reader cannot tell the
  * feed's summary from the model's without it.
  *
@@ -147,8 +161,6 @@ export const itemEnrichmentSchema = z.strictObject({
   summarySource: z.enum(["feed", "model"]),
   /** Title and summary translated, with the language they are in. */
   translation: z.strictObject({ lang: z.string(), title: z.string(), text: z.string() }).nullable(),
-  /** Approved tags attached to this article. */
-  tags: z.array(z.string()),
 });
 export type ItemEnrichment = z.infer<typeof itemEnrichmentSchema>;
 
@@ -197,6 +209,8 @@ export const searchResponseSchema = z.strictObject({
   mode: z.enum(["hybrid", "text-only"]),
   reason: z.string().optional(),
   results: z.array(searchHitSchema),
+  /** As on itemsResponseSchema. */
+  asOf: z.string(),
 });
 export type SearchResponse = z.infer<typeof searchResponseSchema>;
 
@@ -348,7 +362,8 @@ export type ChangedItemsResponse = z.infer<typeof changedItemsResponseSchema>;
 
 /**
  * How many rows each list would show with only the unread. Labels and
- * subscriptions with nothing unread are left out.
+ * subscriptions with nothing unread are left out. Those of a tag are on
+ * GET /tags.
  */
 export const unreadResponseSchema = z.strictObject({
   total: z.number(),
@@ -403,28 +418,104 @@ export type DoctorStorage = z.infer<typeof doctorStorageSchema>;
 /** Every error the API returns has this shape, whatever the status. */
 export const errorResponseSchema = z.strictObject({ error: z.unknown() });
 
+/** A tag, with how much is under it. */
 export const tagSchema = z.strictObject({
   id: z.string(),
-  slug: z.string(),
-  label: z.string(),
-  status: z.enum(["approved", "candidate", "rejected"]),
-  observations: z.number(),
+  name: z.string(),
+  /** Whether a model may attach it. */
+  byModel: z.boolean(),
+  createdAt: z.string(),
+  /** Rows of its list, which shows every article that carries it and collapses none. */
+  items: z.number(),
+  unread: z.number(),
 });
 export type Tag = z.infer<typeof tagSchema>;
 
-/**
- * Candidates the model has proposed often enough to be worth a decision.
- *
- * A candidate is not a tag. Nothing in this list is attached to an article
- * until somebody approves it, which is why an install that has never run
- * `tsuzuri tags review` has a growing list and no tags (D28).
- */
+/** Every tag, by name. */
 export const tagsResponseSchema = z.strictObject({ tags: z.array(tagSchema) });
+export type TagsResponse = z.infer<typeof tagsResponseSchema>;
 
-export const tagStatusResponseSchema = z.strictObject({
-  tag: z.strictObject({ slug: z.string(), status: z.enum(["approved", "rejected"]) }),
+/**
+ * What a change to tags did. POST /tag-ops/:op/undo with its `op` takes it
+ * back, all but what was changed again since. `op` is null when there was
+ * nothing to change. `changed` is how many articles look different for it.
+ */
+export const tagOperationSchema = z.strictObject({
+  op: z.string().nullable(),
+  changed: z.number(),
 });
-export type TagStatusResponse = z.infer<typeof tagStatusResponseSchema>;
+export type TagOperation = z.infer<typeof tagOperationSchema>;
+export const tagCreatedSchema = tagOperationSchema.extend({ id: z.string() });
+export type TagCreated = z.infer<typeof tagCreatedSchema>;
+
+/** As PATCH /tags/:id takes it. What is left out stays as it is. */
+export type TagPatch = { name?: string; byModel?: boolean };
+
+/** A tag by its id, or by its name, which is made when there is none. */
+export type TagRef = { id: string } | { name: string };
+
+/**
+ * The articles a change is about: these, or all of a list or of a search. The
+ * daemon finds the latter two, so that they need not have been loaded.
+ */
+export type ItemsTarget =
+  | { ids: string[] }
+  | {
+      list: {
+        show: "unread" | "all" | "starred";
+        /** One of the three, or none for everything. */
+        sourceId?: string;
+        label?: string;
+        tag?: string;
+        /** As the list was asked for. */
+        collapse?: boolean;
+      };
+      /** The `asOf` of the list: what arrived since is left alone. */
+      until: string;
+    }
+  | {
+      /**
+       * Articles that hold every word of `q`. What a search shows beside them,
+       * being near in meaning or holding some of the words, is not included.
+       */
+      search: { q: string; sourceId?: string; label?: string; tag?: string };
+      until: string;
+    };
+
+/** As POST /items/tags takes it. */
+export type TagItemsRequest = { target: ItemsTarget; add?: TagRef[]; remove?: TagRef[] };
+
+/** How many articles a target is, for saying so before changing them. */
+export const itemsCountSchema = z.strictObject({ count: z.number() });
+export type ItemsCount = z.infer<typeof itemsCountSchema>;
+/** Most articles one change to tags takes. */
+export const MAX_TAGGED_AT_ONCE = 20_000;
+
+export const suggestedTagSchema = z.strictObject({
+  id: z.string(),
+  slug: z.string(),
+  label: z.string(),
+  status: z.enum(["candidate", "rejected"]),
+  observations: z.number(),
+});
+export type SuggestedTag = z.infer<typeof suggestedTagSchema>;
+
+/**
+ * Words the model has suggested often enough to be worth a decision.
+ *
+ * None of them is a tag. Nothing in this list is attached to an article until
+ * somebody approves it, which is why an install that has never run
+ * `tsuzuri tags review` has a growing list (D28).
+ */
+export const suggestedTagsResponseSchema = z.strictObject({
+  suggestions: z.array(suggestedTagSchema),
+});
+export type SuggestedTagsResponse = z.infer<typeof suggestedTagsResponseSchema>;
+
+export const suggestionAnsweredSchema = z.strictObject({
+  suggestion: z.strictObject({ slug: z.string(), status: z.enum(["approved", "rejected"]) }),
+});
+export type SuggestionAnswered = z.infer<typeof suggestionAnsweredSchema>;
 
 /**
  * What one run of the pass or of a rerun did.
@@ -541,9 +632,10 @@ export type ItemsStatePatch =
       read: true;
       /** The `asOf` of the list. */
       until: string;
-      /** One of the two, or neither for everything. */
+      /** One of the three, or none for everything. */
       sourceId?: string;
       label?: string;
+      tag?: string;
       /** Only what is below, or above, this item in a newest-first list. */
       olderThan?: string;
       newerThan?: string;

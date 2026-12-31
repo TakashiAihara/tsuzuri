@@ -24,7 +24,7 @@
  * A pasted paragraph would otherwise become a hundred-clause OR that matches
  * most of the corpus, which is slow and useless in the same breath.
  */
-const MAX_TERMS = 32;
+export const MAX_SEARCH_TERMS = 32;
 
 /**
  * Split a query into the terms that will be OR'd together.
@@ -44,7 +44,7 @@ export function searchTerms(input: string): string[] {
     .trim()
     .split(/\s+/)
     .filter((term) => term.length > 0)
-    .slice(0, MAX_TERMS);
+    .slice(0, MAX_SEARCH_TERMS);
 }
 
 /**

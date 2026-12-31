@@ -15,6 +15,7 @@ import { createItemStates } from "./item-state.ts";
 import { createLoader } from "./load/loader.ts";
 import { createLoadRunner } from "./load/runner.ts";
 import { createSubscriptions } from "./subscriptions.ts";
+import { createTagging } from "./tagging.ts";
 
 /**
  * The HTTP surface, driven through Hono's fetch rather than a live socket.
@@ -89,6 +90,12 @@ describeIfDb("api", () => {
       enrichment,
       subscriptions: createSubscriptions({ sql: handle.sql, storage, log: () => {} }),
       itemStates: createItemStates({
+        sql: handle.sql,
+        storage,
+        spoolDir: join(tmpdir(), "tsuzuri-unused-storage", ".spool"),
+        log: () => {},
+      }),
+      tagging: createTagging({
         sql: handle.sql,
         storage,
         spoolDir: join(tmpdir(), "tsuzuri-unused-storage", ".spool"),
@@ -318,8 +325,8 @@ describeIfDb("api", () => {
     });
 
     test("tag review answers with an empty list rather than 404ing", async () => {
-      const body = await json<{ tags: unknown[] }>(await get("/tags"));
-      expect(body.tags).toEqual([]);
+      const body = await json<{ suggestions: unknown[] }>(await get("/tags/suggestions"));
+      expect(body.suggestions).toEqual([]);
     });
 
     test("doctor says enrichment is off, rather than that it is not implemented", async () => {

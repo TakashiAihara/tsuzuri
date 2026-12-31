@@ -7,6 +7,7 @@ import { createItemStates } from "./item-state.ts";
 import { createLoader } from "./load/loader.ts";
 import { createLoadRunner } from "./load/runner.ts";
 import { createSubscriptions } from "./subscriptions.ts";
+import { createTagging } from "./tagging.ts";
 
 export type IngestionDeps = {
   sql: postgres.Sql;
@@ -23,7 +24,7 @@ export type IngestionDeps = {
 };
 
 /**
- * The subscription list, what was read and starred, the collector and the
+ * The subscription list, what was read, starred and tagged, the collector and the
  * loader as the daemon runs them: every collector flush that had something to
  * write (an empty one does not call onFlush) is followed by a load, on the
  * runner's one chain. The tests build the same thing, so what they check is
@@ -46,6 +47,12 @@ export function createIngestion(deps: IngestionDeps) {
     spoolDir: deps.config.SPOOL_DIR,
     log: (message) => deps.log(`item state: ${message}`),
   });
+  const tagging = createTagging({
+    sql: deps.sql,
+    storage: deps.storage,
+    spoolDir: deps.config.SPOOL_DIR,
+    log: (message) => deps.log(`tags: ${message}`),
+  });
   // A row's link to its subscription is made when its object loads and not
   // again, so `sources` has to hold the list before anything does. item_state
   // goes first so that no article is shown as unread that was read.
@@ -53,11 +60,13 @@ export function createIngestion(deps: IngestionDeps) {
     loadPending: async () => {
       await subscriptions.list();
       await itemStates.open();
+      await tagging.open();
       return loader.loadPending();
     },
     reload: async () => {
       await subscriptions.rebuild();
       await itemStates.rebuild();
+      await tagging.rebuild();
       return loader.reload();
     },
     syncSourceState: () => loader.syncSourceState(),
@@ -83,5 +92,5 @@ export function createIngestion(deps: IngestionDeps) {
     },
   });
 
-  return { subscriptions, itemStates, collector, loads };
+  return { subscriptions, itemStates, tagging, collector, loads };
 }

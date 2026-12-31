@@ -1,6 +1,7 @@
 import type postgres from "postgres";
 
 import { LISTED_CLUSTER_SIZE, storyRowWithin } from "./interest.ts";
+import { itemsTagged } from "./tags.ts";
 
 /**
  * The reading list: which items it holds, how many of them are unread, and
@@ -10,6 +11,7 @@ import { LISTED_CLUSTER_SIZE, storyRowWithin } from "./interest.ts";
  *
  * `sourceIds` restricts to the items these subscriptions carry; null is every
  * subscription. A label is resolved to its subscriptions before it gets here.
+ * `tagId` restricts to the items that carry a tag.
  */
 
 export type ListedItem = {
@@ -30,6 +32,7 @@ export type TimelineOptions = {
   userId: string;
   limit: number;
   sourceIds: readonly string[] | null;
+  tagId?: string | null;
   unreadOnly: boolean;
   starredOnly: boolean;
   /** One row per story rather than one per report of it. */
@@ -51,6 +54,11 @@ function carriedBy(sql: postgres.Sql, sourceIds: readonly string[] | null) {
     WHERE s.item_id = i.id
       ${sourceIds === null ? sql`` : sql`AND s.source_id = ANY(${[...sourceIds]}::uuid[])`}
   )`;
+}
+
+/** Items that carry a tag, or any at all. */
+function tagged(sql: postgres.Sql, userId: string, tagId: string | null | undefined) {
+  return tagId ? sql`AND i.id IN ${itemsTagged(sql, userId, tagId)}` : sql``;
 }
 
 /** Published before or after an item, the id deciding between equal dates. */
@@ -86,6 +94,7 @@ export async function listTimeline(
     LEFT JOIN item_clusters ic ON ic.item_id = i.id
     LEFT JOIN clusters cl ON cl.id = ic.cluster_id
     WHERE ${carriedBy(sql, sourceIds)}
+      ${tagged(sql, options.userId, options.tagId)}
       ${options.unreadOnly ? sql`AND st.read_at IS NULL` : sql``}
       ${options.starredOnly ? sql`AND st.starred_at IS NOT NULL` : sql``}
       ${options.collapse ? sql`AND ${storyRowWithin(sql, sourceIds)}` : sql``}
@@ -211,6 +220,7 @@ export async function unreadCounts(sql: postgres.Sql, userId: string): Promise<U
 export type UnreadSelection = {
   userId: string;
   sourceIds: readonly string[] | null;
+  tagId?: string | null;
   /** Leave out what was stored at or after this instant: the reader has not been shown it. */
   storedUntil: string;
   /** Whether the list shows a story as one row. */
@@ -242,6 +252,7 @@ export async function unreadItemIds(
       LEFT JOIN item_clusters ic ON ic.item_id = i.id
       LEFT JOIN clusters cl ON cl.id = ic.cluster_id
       WHERE ${carriedBy(sql, sourceIds)}
+        ${tagged(sql, userId, selection.tagId)}
         AND i.created_at < ${selection.storedUntil}::timestamptz
         AND NOT EXISTS (
           SELECT 1 FROM item_state st
@@ -254,6 +265,41 @@ export async function unreadItemIds(
     SELECT id FROM picked
     UNION
     SELECT m.item_id FROM item_clusters m WHERE m.cluster_id IN (SELECT cluster_id FROM picked)
+  `;
+  return rows.map((row) => row.id);
+}
+
+export type ListSelection = {
+  userId: string;
+  sourceIds: readonly string[] | null;
+  tagId: string | null;
+  show: "unread" | "all" | "starred";
+  /** The `asOf` of the list: nothing that arrived since is in it. */
+  until: string;
+  collapse: boolean;
+};
+
+/**
+ * The rows of a whole list, loaded or not, as it was when it was read: an
+ * article read since then has not left it.
+ */
+export async function listedItemIds(
+  sql: postgres.Sql,
+  selection: ListSelection,
+): Promise<string[]> {
+  const { userId, sourceIds, tagId, show, until, collapse } = selection;
+  const rows = await sql<{ id: string }[]>`
+    SELECT i.id
+    FROM items i
+    LEFT JOIN item_state st ON st.item_id = i.id AND st.user_id = ${userId}
+    LEFT JOIN item_clusters ic ON ic.item_id = i.id
+    LEFT JOIN clusters cl ON cl.id = ic.cluster_id
+    WHERE ${carriedBy(sql, sourceIds)}
+      ${tagged(sql, userId, tagId)}
+      AND i.created_at < ${until}::timestamptz
+      ${show === "unread" ? sql`AND (st.read_at IS NULL OR st.read_at >= ${until}::timestamptz)` : sql``}
+      ${show === "starred" ? sql`AND st.starred_at IS NOT NULL` : sql``}
+      ${collapse ? sql`AND ${storyRowWithin(sql, sourceIds)}` : sql``}
   `;
   return rows.map((row) => row.id);
 }
