@@ -51,9 +51,20 @@ describe("compileXPath", () => {
     ["//a[lower-case(.) = 'x']", /calls lower-case\(\)/],
     ["contains(a)", /contains expects/],
     ["$x", /variable/],
+    ["//a[contains()]", /contains expects/],
+    ["//a[b[$x = 1]]/c", /variable/],
   ])("refuses %s", (expression, message) => {
     expect(() => compileXPath(expression)).toThrow(RuleError);
     expect(() => compileXPath(expression)).toThrow(message);
+  });
+
+  test.each([
+    "//a[position() = last()]/b[count(c) > 1]",
+    "//a[sum(b/@n) div 2 > number(@x)]",
+    "id('a')/b[name() = concat('x', local-name(..))]",
+    "//text()[normalize-space()]",
+  ])("%s is right, though nothing here has it", (expression) => {
+    expect(() => compileXPath(expression)).not.toThrow();
   });
 
   test("a bracket in a text is not a call", () => {

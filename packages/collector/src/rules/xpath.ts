@@ -193,6 +193,24 @@ function unknownFunction(expression: string): string | null {
   return null;
 }
 
+/** A parsed expression as the library has it: the evaluator, the whole, its parts. */
+type Parsed = xpath.XPathEvaluator & { expression: { expression: unknown } };
+
+/** Every call and variable in an expression, as an expression of its own. */
+function callsAndVariables(parsed: Parsed): xpath.XPathEvaluator[] {
+  const found: xpath.XPathEvaluator[] = [];
+  const look = (part: unknown): void => {
+    if (typeof part !== "object" || part === null) return;
+    if ("functionName" in part || "variable" in part) {
+      const whole = Object.create(parsed.expression, { expression: { value: part } });
+      found.push(Object.create(parsed, { expression: { value: whole } }));
+    }
+    for (const inside of Object.values(part)) look(inside);
+  };
+  look(parsed.expression.expression);
+  return found;
+}
+
 const isNodeSet = (value: object): value is xpath.XPathNodeSet => "toArray" in value;
 
 export type XPathOptions = {
@@ -223,8 +241,12 @@ export function compileXPath(expression: string, options: XPathOptions = {}): Co
   // Too few arguments, or a variable, only show when it is evaluated. Better
   // while the rule is being written.
   try {
-    const trial = XNode.document();
-    compiled.evaluate(trial.appendElement("x"));
+    const node = XNode.document().appendElement("x");
+    compiled.evaluate(node);
+    // By themselves as well: one in a predicate is not reached without a node.
+    for (const part of callsAndVariables(parsed as Parsed)) {
+      part.evaluate({ node: node as unknown as Node, namespaces });
+    }
   } catch (error) {
     throw new RuleError(`"${expression}" cannot be evaluated: ${firstLine(error)}`);
   }
