@@ -807,7 +807,7 @@ export function createEnrichmentService(deps: {
         userId,
         limit: ordered.length,
         unreadOnly: false,
-        sourceId: null,
+        sourceIds: null,
         recencyHalfLifeHours: config.INTEREST_RECENCY_HALFLIFE_HOURS,
         estimatedFactor: config.INTEREST_ESTIMATED_DATE_FACTOR,
         windowDays: config.INTEREST_WINDOW_DAYS,
