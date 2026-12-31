@@ -3,7 +3,7 @@ import type {
   ItemResponse,
   ItemStatePatch,
   ItemStateResponse,
-  ItemsCount,
+  ItemsFound,
   ItemsResponse,
   ItemsStatePatch,
   ItemsTarget,
@@ -87,7 +87,7 @@ export const api = {
 
   tags: () => call<TagsResponse>("/tags"),
   tagsOf: (ids: string[]) => post<TagsOfItems>("/tags/of-items", { ids }),
-  count: (target: ItemsTarget) => post<ItemsCount>("/items/count", { target }),
+  find: (target: ItemsTarget) => post<ItemsFound>("/items/find", { target }),
   tagItems: (request: TagItemsRequest) => post<TagOperation>("/items/tags", request),
   changeTag: (id: string, change: TagPatch) => post<TagOperation>(`/tags/${id}`, change, "PATCH"),
   mergeTag: (id: string, into: string) => post<TagOperation>(`/tags/${id}/merge`, { into }),

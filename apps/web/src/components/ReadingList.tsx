@@ -20,7 +20,6 @@ import { overlay } from "../data/overlay.ts";
 import { itemQuery, type ReaderItem } from "../data/queries.ts";
 import {
   clearSelection,
-  isSelected,
   selectAll,
   selection,
   selectRange,
@@ -34,7 +33,7 @@ import type { Mode } from "../reading/view.ts";
 import { Button, buttonStyle } from "../ui/button.tsx";
 import { useMediaQuery } from "../useMediaQuery.ts";
 import { Article, ReadButton, StarButton } from "./Article.tsx";
-import { Row } from "./rows.tsx";
+import { PickBox, Row } from "./rows.tsx";
 import { SelectionBar } from "./SelectionBar.tsx";
 import { LoadError } from "./states.tsx";
 
@@ -255,24 +254,23 @@ export function ReadingList(props: {
   const picked = useStore(selection);
   // What was picked is of this list.
   useEffect(() => clearSelection, []);
-  const loadedIds = () => items.map((item) => item.id);
 
   /** Choose tags for what is picked, or for the article the keys are on. */
   const chooseTags = (what: "tag" | "untag") => {
     const picks = selection.get();
-    const subject = () => {
-      if (picks?.kind === "all") return { target: picks.target, items: null, count: picks.count };
-      const item = here();
-      const some = picks ? items.filter(({ id }) => picks.ids.has(id)) : item ? [item] : [];
-      return { target: { ids: some.map(({ id }) => id) }, items: some, count: some.length };
-    };
-    const on = subject();
-    if (on.items?.length === 0) return;
+    // Not for some of them while the rest is still being looked up.
+    if (picks?.isFinding) return;
+    const item = here();
+    const ids = picks ? [...picks.ids] : item ? [item.id] : [];
+    if (ids.length === 0) return;
+    const chosen = new Set(ids);
+    const onPage = (elsewhere ? [elsewhere, ...items] : items).filter(({ id }) => chosen.has(id));
+    const known = onPage.length === ids.length ? onPage : null;
     // Nothing to choose from, and an empty box would leave the reader to guess why.
-    if (what === "untag" && on.items?.every((item) => item.tags.length === 0)) {
+    if (what === "untag" && known?.every((one) => one.tags.length === 0)) {
       return say(t.nothingToUntag);
     }
-    overlay.set({ kind: "tag", on: { what, ...on } });
+    overlay.set({ kind: "tag", on: { what, ids, items: known } });
   };
 
   /** With nothing here, the next article is in the next list. */
@@ -294,7 +292,7 @@ export function ReadingList(props: {
     close: () => (where().isOpen ? close() : clearSelection()),
     tag: () => chooseTags("tag"),
     untag: () => chooseTags("untag"),
-    select: withHere((item) => toggleSelected(item.id, loadedIds())),
+    select: withHere((item) => toggleSelected(item.id)),
     selectAll: () => {
       if (props.everything && items.length > 0) selectAll(props.everything);
     },
@@ -325,7 +323,12 @@ export function ReadingList(props: {
   // The same functions on every render, so that a step redraws the two rows it
   // is about and not the thousand it is not.
   const pick = (id: string, isRange: boolean) =>
-    isRange ? selectRange(id, loadedIds()) : toggleSelected(id, loadedIds());
+    isRange
+      ? selectRange(
+          id,
+          items.map((item) => item.id),
+        )
+      : toggleSelected(id);
   const latest = useRef({ open, close, pick });
   useLayoutEffect(() => {
     latest.current = { open, close, pick };
@@ -352,7 +355,7 @@ export function ReadingList(props: {
         isCurrent={item.id === currentId}
         heading={heading ? dayHeading(item.publishedAt, locale) : null}
         isPicking={picked !== null}
-        isPicked={isSelected(picked, item.id)}
+        isPicked={picked?.ids.has(item.id) ?? false}
         onOpen={onOpen}
         onClose={onClose}
         onPick={onPick}
@@ -387,7 +390,7 @@ export function ReadingList(props: {
         </>
       ) : mode === "column" ? (
         <div className="grid grid-cols-[minmax(18rem,24rem)_1fr]">
-          <div className="sticky top-(--bar) h-[calc(100dvh-var(--bar))] overflow-y-auto border-border border-r">
+          <div className="sticky top-[calc(var(--bar)+var(--picking,0px))] h-[calc(100dvh-var(--bar)-var(--picking,0px))] overflow-y-auto border-border border-r">
             {list}
           </div>
           <div data-open={openItem ? "" : undefined} className="min-w-0">
@@ -497,6 +500,17 @@ const Entry = memo(function Entry(props: {
           inPlace && mode === "card" && "col-span-full rounded-lg border border-border",
         )}
       >
+        {props.isPicking && (mode === "expanded" || inPlace) && (
+          // In full it has no row to hold the box.
+          <p className="flex items-center gap-2 px-4 pt-4 text-muted-foreground text-sm md:px-8">
+            <PickBox
+              item={item}
+              isPicked={isPicked}
+              onPick={(isRange) => props.onPick(item.id, isRange)}
+            />
+            <span aria-hidden="true">{t.selectArticles}</span>
+          </p>
+        )}
         {mode === "expanded" ? (
           <NearScreen>
             <Article item={item} feeds={feeds} onClose={isOpen ? props.onClose : undefined} />

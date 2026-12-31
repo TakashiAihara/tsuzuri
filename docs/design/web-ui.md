@@ -34,12 +34,13 @@ Scope and show are in the address, with the open article, so a list can be bookm
 What a tag is and what "all" means is in [tags.md](tags.md). Here is how it is done by hand.
 
 - `T` opens a box for the article the keys are on. Typing part of a name finds a tag, a name there is none of makes one, and `Enter` puts it on and closes. On a tag that the article has, it takes it off. With `Shift+Enter` the box stays for the next one.
-- `X` picks an article, and a click with Shift everything from the one picked last. `Shift+S` picks the whole list, loaded or not, or every article with all the words of a search. `T` and `Shift+T` are then about what is picked. It stays picked afterwards, for the next thing to do with it, until `Esc` or another list.
-- Picking the whole of a search marks no rows. A search also shows articles that are only near in meaning, and those are not among them.
-- With the whole list picked, the box cannot show which articles have which tags, so there `T` only puts on, and `Shift+T` takes off.
+- `X` picks an article, and a click with Shift on a row everything from the one picked last. `Shift+S` picks the whole list, loaded or not, or every article with all the words of a search. `T` and `Shift+T` are then about what is picked. It stays picked afterwards, for the next thing to do with it, until `Esc` or another list.
+- What is picked are articles and not the list: the daemon says at once which ones a whole list is. So everything under one tag can be taken off it and put under another, although it is in no list of the first by then.
+- Picking the whole of a search leaves some rows without a mark. A search also shows articles that are only near in meaning, and those are not among them.
+- The box shows which tags the articles have when all of them are on the page. When they are not, `T` only puts on, and `Shift+T` takes off.
 - Tags are put in order from the sidebar: a new name, a merge, a deletion. A name that is taken offers to merge the two. None of them asks first, because `Z` takes back the last one, whatever it was about.
-- A change is shown when the daemon has made it, unlike a read or a star. After a merge or an undo only the daemon knows which article has what, so the page asks for the tags of the articles it shows (`POST /tags/of-items`) and keeps the list as it is.
-- A tag that a model attached has a dashed edge, until the reader puts it on by hand or takes it off.
+- A change is shown when the daemon has made it, unlike a read or a star. After a merge or an undo only the daemon knows which article has what, so the page asks for the tags of the articles it shows (`POST /tags/of-items`) and keeps the list as it is. `Z` pressed before that already means this change.
+- A tag that a model attached has a dashed edge, until the reader puts it on by hand, by choosing it with `T`, or takes it off.
 
 ## Display (target feature 4)
 

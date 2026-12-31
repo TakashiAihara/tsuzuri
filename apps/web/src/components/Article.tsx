@@ -66,7 +66,7 @@ export function Article(props: {
             onClick={() =>
               overlay.set({
                 kind: "tag",
-                on: { what: "tag", target: { ids: [item.id] }, items: [item], count: 1 },
+                on: { what: "tag", ids: [item.id], items: [item] },
               })
             }
           >
@@ -163,7 +163,7 @@ export function TagNames({ item }: { item: ReaderItem }) {
   if (item.tags.length === 0) return null;
   return (
     <span
-      className="flex min-w-0 shrink-0 gap-1 text-xs"
+      className="flex min-w-0 max-w-full flex-wrap gap-1 text-xs"
       title={item.tags.map((tag) => tag.name).join(", ")}
     >
       {item.tags.slice(0, NAMES_IN_ROW).map((tag) => (

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { MAX_TAGGED_AT_ONCE } from "@tsuzuri/api/limits";
+import type { Tag } from "@tsuzuri/api";
 import { tagKey } from "@tsuzuri/core/tag";
 import { Command } from "cmdk";
 import { Check, Minus, Plus } from "lucide-react";
@@ -17,7 +17,7 @@ import { Dialog } from "../ui/dialog.tsx";
  */
 export function TagDialog(props: { on: TagSubject | null; onOpenChange: (open: boolean) => void }) {
   const { on } = props;
-  const title = on && (on.what === "tag" ? t.tagArticles(on.count) : t.untagArticles(on.count));
+  const title = on && (on.what === "tag" ? t.tagArticles : t.untagArticles)(on.ids.length);
   return (
     <Dialog open={on !== null} onOpenChange={props.onOpenChange} title={title ?? ""}>
       {on && <Choices on={on} />}
@@ -25,6 +25,7 @@ export function TagDialog(props: { on: TagSubject | null; onOpenChange: (open: b
   );
 }
 
+/** By the reader's own word on every article, or by less than that. */
 type Carried = "all" | "some" | "none";
 
 function Choices({ on }: { on: TagSubject }) {
@@ -34,32 +35,30 @@ function Choices({ on }: { on: TagSubject }) {
   const [done, setDone] = useState<ReadonlyMap<string, Carried>>(new Map());
   const withShift = useRef(false);
 
-  if (on.count !== null && on.count > MAX_TAGGED_AT_ONCE) {
-    return <p className="px-5 pb-5 text-sm">{t.tooManyToTag(on.count, MAX_TAGGED_AT_ONCE)}</p>;
-  }
-
   const carried = (id: string): Carried => done.get(id) ?? carriedBy(on.items, id);
-  const pick = (tag: Choice) => {
+  const pick = async (tag: Choice) => {
     const isOff = on.what === "untag" || (tag.id !== undefined && carried(tag.id) === "all");
-    const work = isOff ? takeTag(on.target, tag) : putTag(on.target, tag);
+    const target = { ids: on.ids };
+    const work = isOff ? takeTag(target, tag) : putTag(target, tag);
     if (!withShift.current) return overlay.set(null);
     setText("");
     const { id } = tag;
-    if (id) setDone((before) => new Map(before).set(id, isOff ? "none" : "all"));
-    return work;
+    if ((await work) && id) setDone((before) => new Map(before).set(id, isOff ? "none" : "all"));
   };
   const noteShift = (event: KeyboardEvent | MouseEvent) => {
     withShift.current = event.shiftKey;
   };
 
-  const offered =
-    // Of articles nobody has loaded, nobody knows what they carry.
-    on.what === "untag" && on.items ? tags.filter(({ id }) => carried(id) !== "none") : tags;
   const name = text.trim();
-  const isNew = on.what === "tag" && !tags.some((tag) => tagKey(tag.name) === tagKey(name));
+  const offered = matching(tags, name).filter(
+    // Of articles that are not all on the page, nobody knows here what they carry.
+    ({ id }) => on.what === "tag" || !on.items || carried(id) !== "none",
+  );
+  const isNew =
+    on.what === "tag" && name !== "" && !tags.some((tag) => tagKey(tag.name) === tagKey(name));
   return (
     <div onKeyDownCapture={noteShift} onClickCapture={noteShift}>
-      <Command loop className="flex flex-col">
+      <Command loop shouldFilter={false} className="flex flex-col">
         <Command.Input
           autoFocus
           value={text}
@@ -69,30 +68,24 @@ function Choices({ on }: { on: TagSubject }) {
           className="h-12 border-border border-b bg-transparent px-5 outline-none placeholder:text-muted-foreground"
         />
         <Command.List className="max-h-[48vh] overflow-y-auto p-1.5">
-          {!(isNew && name) && (
-            <Command.Empty className="p-6 text-center text-muted-foreground text-sm">
-              {on.what === "tag" && !name ? t.noTags : t.noSuchTag}
-            </Command.Empty>
+          {offered.length === 0 && !isNew && (
+            <p className="p-6 text-center text-muted-foreground text-sm">
+              {on.what === "tag" && tags.length === 0 ? t.noTags : t.noSuchTag}
+            </p>
           )}
           {offered.map((tag) => (
             <Line
               key={tag.id}
               value={tag.id}
-              keywords={[tag.name]}
               onSelect={() => pick({ id: tag.id, name: tag.name })}
-              carried={on.what === "tag" ? carried(tag.id) : undefined}
+              carried={on.what === "tag" ? carried(tag.id) : "none"}
               name={tag.name}
               hint={String(tag.items)}
             />
           ))}
-          {isNew && name && (
-            <Command.Item
-              // Matches whatever is typed, and stands below what there is.
-              value="new"
-              keywords={[text]}
-              onSelect={() => pick({ name })}
-              className={LINE}
-            >
+          {isNew && (
+            // Last, so that Enter after part of a name means the tag there is.
+            <Command.Item value="new" onSelect={() => pick({ name })} className={LINE}>
               <Plus className="size-4 shrink-0 text-muted-foreground" />
               <span className="truncate">{t.newTag(name)}</span>
             </Command.Item>
@@ -106,26 +99,31 @@ function Choices({ on }: { on: TagSubject }) {
   );
 }
 
+/** Those whose name has the text in it: first the one that is it, then those that begin with it. */
+function matching(tags: readonly Tag[], text: string): readonly Tag[] {
+  const key = tagKey(text);
+  if (key === null) return tags;
+  const rank = (tag: Tag) => {
+    const name = tagKey(tag.name) ?? "";
+    return name === key ? 0 : name.startsWith(key) ? 1 : name.includes(key) ? 2 : 3;
+  };
+  return tags.filter((tag) => rank(tag) < 3).toSorted((a, b) => rank(a) - rank(b));
+}
+
 const LINE =
   "flex h-9 cursor-pointer items-center gap-3 rounded-md px-3 text-sm data-[selected=true]:bg-accent";
 
 function Line(props: {
   value: string;
-  keywords: string[];
   onSelect: () => void;
-  carried: Carried | undefined;
+  carried: Carried;
   name: string;
   hint: string;
 }) {
   const { carried } = props;
   const Mark = carried === "all" ? Check : carried === "some" ? Minus : null;
   return (
-    <Command.Item
-      value={props.value}
-      keywords={props.keywords}
-      onSelect={props.onSelect}
-      className={LINE}
-    >
+    <Command.Item value={props.value} onSelect={props.onSelect} className={LINE}>
       <span className="grid size-4 shrink-0 place-items-center">
         {Mark && (
           <Mark
@@ -140,8 +138,10 @@ function Line(props: {
   );
 }
 
+/** What a model attached is not the reader's word yet, and choosing it makes it that. */
 function carriedBy(items: readonly ReaderItem[] | null, id: string): Carried {
   if (!items) return "none";
-  const count = items.filter((item) => item.tags.some((tag) => tag.id === id)).length;
-  return count === 0 ? "none" : count === items.length ? "all" : "some";
+  const on = items.flatMap((item) => item.tags.filter((tag) => tag.id === id));
+  if (on.length === 0) return "none";
+  return on.length === items.length && on.every((tag) => tag.by === "person") ? "all" : "some";
 }

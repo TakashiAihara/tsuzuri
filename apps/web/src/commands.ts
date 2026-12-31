@@ -54,11 +54,14 @@ const ONCE = new Set<CommandName>([
 const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
 
 /**
- * On a dialog or a menu, which has keys of its own. Of ours only those for the
- * subscriptions work there, and only where they are what it shows. An article
- * cannot carry this: sanitize() leaves no data attributes.
+ * On a dialog or a menu, which has keys of its own. Of ours only those work
+ * there that are about what it shows: the subscriptions, or tags that are
+ * changed in it. An article cannot carry this: sanitize() leaves no data
+ * attributes.
  */
-export const ownKeys = (shows: "subscriptions" | "other" = "other") => ({ "data-own-keys": shows });
+export type Shows = "subscriptions" | "tags" | "other";
+export const ownKeys = (shows: Shows = "other") => ({ "data-own-keys": shows });
+const UNDO = new Set<CommandName>(["undo"]);
 const TREE = new Set<CommandName>(["treeNext", "treePrevious", "treeOpen", "treeToggle"]);
 
 export function useKeyboard(): void {
@@ -69,7 +72,7 @@ export function useKeyboard(): void {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || MODIFIERS.has(event.key)) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
-      if (target?.matches("input, textarea, select, [contenteditable]")) {
+      if (target?.matches("input:not([type=checkbox]), textarea, select, [contenteditable]")) {
         if (event.key === "Escape") target.blur();
         return;
       }
@@ -77,13 +80,14 @@ export function useKeyboard(): void {
       if (over === "other") return;
       // Someone who tabbed to a button, a link or a player means that one.
       if (event.key === "Enter" && target?.matches("button, summary, a[href]")) return;
-      if (event.key === " " && target?.matches("button, summary, video, audio")) return;
+      if (event.key === " " && target?.matches("button, summary, video, audio, input")) return;
 
       const resolution = resolveKey(event, prefix);
       prefix = null;
       clearTimeout(timer);
       if (resolution.kind === "none") return;
-      if (over && !(resolution.kind === "command" && TREE.has(resolution.command.do))) return;
+      const theirs = over === "tags" ? UNDO : TREE;
+      if (over && !(resolution.kind === "command" && theirs.has(resolution.command.do))) return;
       event.preventDefault();
       if (resolution.kind === "prefix") {
         prefix = resolution.prefix;
@@ -101,11 +105,15 @@ export function useKeyboard(): void {
       }
     };
 
-    // A click leaves the focus on the button, and Space would press it again
+    // A click leaves the focus on the button or the box, and Space would press it again
     // instead of scrolling. A click made from the keyboard has no detail.
     const onClick = (event: MouseEvent) => {
       const active = document.activeElement;
-      if (event.detail > 0 && active instanceof HTMLElement && active.matches("button, a")) {
+      if (
+        event.detail > 0 &&
+        active instanceof HTMLElement &&
+        active.matches("button, a, [type=checkbox]")
+      ) {
         active.blur();
       }
     };

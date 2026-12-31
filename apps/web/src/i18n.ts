@@ -16,24 +16,20 @@ const en = {
   tag: "Tag",
   taggedByModel: "Attached by the model",
   manageTags: "Manage tags",
-  tagArticles: (count: number | null) =>
-    count === 1 ? "Tag this article" : count === null ? "Tag articles" : `Tag ${count} articles`,
-  untagArticles: (count: number | null) =>
-    count === 1
-      ? "Take tags off this article"
-      : count === null
-        ? "Take tags off articles"
-        : `Take tags off ${count} articles`,
+  tagArticles: (count: number) => (count === 1 ? "Tag this article" : `Tag ${count} articles`),
+  untagArticles: (count: number) =>
+    count === 1 ? "Take tags off this article" : `Take tags off ${count} articles`,
   tagPlaceholder: "Name of a tag, old or new",
   untagPlaceholder: "Which tag to take off",
   tagKeys: "Enter to choose. Shift+Enter to choose and go on with the next.",
   newTag: (name: string) => `Make the tag “${name}”`,
   noTags: "No tags yet. Type a name to make one.",
+  noTagsToManage: "No tags yet. Press T on an article to make one.",
   noSuchTag: "No such tag.",
   tagOnAll: "on all of them",
-  tagOnSome: "on some of them",
+  tagOnSome: "on some of them, or attached by the model",
   tooManyToTag: (count: number, limit: number) =>
-    `${count} articles are more than can be tagged at once, which is ${limit}. Narrow the list down first.`,
+    `${count} articles are more than can be picked at once, which is ${limit}. Narrow the list down first.`,
   tagged: (name: string, count: number) =>
     count === 1 ? `Tagged “${name}”` : `Tagged ${count} articles “${name}”`,
   untagged: (name: string, count: number) =>
@@ -58,9 +54,8 @@ const en = {
   articles: (count: number) => (count === 1 ? "1 article" : `${count} articles`),
   selectArticles: "Select articles",
   selectArticle: (title: string) => `Select: ${title}`,
-  selected: (count: number | null) => (count === null ? "Counting…" : `${count} selected`),
-  selectedMatches: (count: number | null) =>
-    count === null ? "Counting…" : `${count} with every word selected`,
+  selected: (count: number) => `${count} selected`,
+  counting: "Counting…",
   selectMatches: "Select everything with every word",
   clearSelection: "Clear",
   search: "Search",
@@ -193,20 +188,19 @@ const ja: typeof en = {
   tag: "タグ",
   taggedByModel: "モデルが付けたタグ",
   manageTags: "タグの整理",
-  tagArticles: (count) =>
-    count === 1 ? "この記事にタグを付ける" : `${count ?? "選んだ"} 件にタグを付ける`,
-  untagArticles: (count) =>
-    count === 1 ? "この記事のタグを外す" : `${count ?? "選んだ"} 件からタグを外す`,
+  tagArticles: (count) => (count === 1 ? "この記事にタグを付ける" : `${count} 件にタグを付ける`),
+  untagArticles: (count) => (count === 1 ? "この記事のタグを外す" : `${count} 件からタグを外す`),
   tagPlaceholder: "タグの名前 (無い名前なら新しく作ります)",
   untagPlaceholder: "外すタグ",
   tagKeys: "Enter で決定。Shift+Enter なら続けて次のタグを選べます。",
   newTag: (name) => `「${name}」を新しく作る`,
   noTags: "まだタグがありません。名前を入れると作れます。",
+  noTagsToManage: "まだタグがありません。記事で T を押すと作れます。",
   noSuchTag: "その名前のタグはありません。",
   tagOnAll: "すべてに付いている",
-  tagOnSome: "一部に付いている",
+  tagOnSome: "一部に付いている、またはモデルが付けた",
   tooManyToTag: (count, limit) =>
-    `${count} 件は一度に付けられる ${limit} 件を超えています。先に一覧を絞ってください。`,
+    `${count} 件は一度に選べる ${limit} 件を超えています。先に一覧を絞ってください。`,
   tagged: (name, count) =>
     count === 1 ? `「${name}」を付けました` : `${count} 件に「${name}」を付けました`,
   untagged: (name, count) =>
@@ -230,9 +224,8 @@ const ja: typeof en = {
   articles: (count) => `${count} 件`,
   selectArticles: "記事を選ぶ",
   selectArticle: (title) => `選ぶ: ${title}`,
-  selected: (count) => (count === null ? "数えています…" : `${count} 件を選択中`),
-  selectedMatches: (count) =>
-    count === null ? "数えています…" : `言葉がすべて一致する ${count} 件を選択中`,
+  selected: (count) => `${count} 件を選択中`,
+  counting: "数えています…",
   selectMatches: "言葉がすべて一致する記事を選ぶ",
   clearSelection: "選択をやめる",
   search: "検索",

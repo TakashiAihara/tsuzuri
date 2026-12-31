@@ -7,10 +7,24 @@ import { dismissToast, say } from "./toast.ts";
  */
 let last: (() => Promise<void>) | null = null;
 
-/** Say what was done, and take it back with `back` when the reader asks for it. */
-export function offerUndo(text: string, back: () => Promise<void>): void {
+/**
+ * Note how to take back a change that is being sent. From here on that is what
+ * undoing is about: a key pressed before the daemon has answered means this
+ * change and not the one before it, so `back` has to wait for the answer.
+ */
+export function undoable(back: () => Promise<void>) {
+  const before = last;
   last = back;
-  say(text, { label: t.undo, run: undo });
+  return {
+    /** It is done: say so, and offer to take it back. */
+    done: (text: string) => {
+      if (last === back) say(text, { label: t.undo, run: undo });
+    },
+    /** Nothing came of it, so what could be taken back before still can. */
+    nothing: () => {
+      if (last === back) last = before;
+    },
+  };
 }
 
 export async function undo(): Promise<void> {

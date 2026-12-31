@@ -186,25 +186,42 @@ function Dot(props: RowProps & { className?: string }) {
         )}
       />
       {!item.readAt && <span className="sr-only">{t.show.unread}</span>}
-      <input
-        type="checkbox"
-        checked={isPicked}
-        aria-label={t.selectArticle(item.title ?? item.url)}
-        onClick={(event) => {
-          event.stopPropagation();
-          props.onPick(event.shiftKey);
-        }}
-        // The click above says more, namely whether Shift was held.
-        onChange={() => {}}
+      <PickBox
+        item={item}
+        isPicked={isPicked}
+        onPick={props.onPick}
         className={cn(
-          "col-start-1 row-start-1 size-4 cursor-pointer accent-primary",
-          // A thumb needs more room than the box.
-          "relative before:absolute before:-inset-2.5",
+          "col-start-1 row-start-1",
           !isPicking &&
             "opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 pointer-coarse:hidden",
         )}
       />
     </span>
+  );
+}
+
+export function PickBox(
+  props: Pick<RowProps, "item" | "isPicked" | "onPick"> & { className?: string },
+) {
+  const { item } = props;
+  return (
+    <input
+      type="checkbox"
+      checked={props.isPicked}
+      aria-label={t.selectArticle(item.title ?? item.url)}
+      onClick={(event) => {
+        event.stopPropagation();
+        props.onPick(event.shiftKey);
+      }}
+      // The click above says more, namely whether Shift was held.
+      onChange={() => {}}
+      className={cn(
+        "size-4 cursor-pointer accent-primary",
+        // A thumb needs more room than the box.
+        "relative before:absolute before:-inset-2.5",
+        props.className,
+      )}
+    />
   );
 }
 

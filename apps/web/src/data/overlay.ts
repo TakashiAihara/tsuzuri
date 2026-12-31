@@ -1,5 +1,3 @@
-import type { ItemsTarget } from "@tsuzuri/api";
-
 import type { Command } from "../reading/keys.ts";
 import type { ReaderItem } from "./queries.ts";
 import { createStore } from "./store.ts";
@@ -16,11 +14,9 @@ export type Overlay =
 export type TagSubject = {
   /** Put them on, or take them off. */
   what: "tag" | "untag";
-  target: ItemsTarget;
-  /** The articles, when they are few enough to be known one by one. */
+  ids: string[];
+  /** The articles, when all of them are on the page. */
   items: readonly ReaderItem[] | null;
-  /** How many there are, or null while they are being counted. */
-  count: number | null;
 };
 
 export const overlay = createStore<Overlay | null>(null);

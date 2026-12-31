@@ -5,6 +5,7 @@ import {
   queryOptions,
 } from "@tanstack/react-query";
 import type {
+  ItemResponse,
   ItemSummary,
   RankedItem,
   ScoringState,
@@ -163,20 +164,21 @@ export const tagsQuery = queryOptions({
   refetchInterval: 5 * POLL_MS,
 });
 
-/** Every article that is in a list, a search or by itself somewhere on this page. */
-export function loadedIds(): string[] {
-  const lists = queryClient.getQueriesData<ListData>({ queryKey: ["list"] });
-  const searches = queryClient.getQueriesData<SearchResponse>({ queryKey: ["search"] });
-  const single = queryClient.getQueriesData({ queryKey: ["item"] });
+/** Every article in a list, a search or by itself, and when the daemon was asked for it. */
+export function loadedItems(): { id: string; asked: number }[] {
+  type Asked = { asked: number };
+  const cached = <T>(key: string) =>
+    queryClient.getQueriesData<T>({ queryKey: [key] }).flatMap(([, data]) => data ?? []);
+  const from = (items: readonly { id: string }[], { asked }: Asked) =>
+    items.map(({ id }) => ({ id, asked }));
   return [
-    ...new Set([
-      ...lists.flatMap(([, data]) => data?.pages.flatMap((page) => page.items) ?? []).map(idOf),
-      ...searches.flatMap(([, data]) => data?.results ?? []).map(idOf),
-      ...single.map(([[, id]]) => String(id)),
-    ]),
-  ].filter((id) => /^[0-9a-f]{64}$/.test(id));
+    ...cached<ListData>("list").flatMap((data) =>
+      data.pages.flatMap((page) => from(page.items, page)),
+    ),
+    ...cached<SearchResponse & Asked>("search").flatMap((data) => from(data.results, data)),
+    ...cached<ItemResponse & Asked>("item").flatMap((data) => from([data.item], data)),
+  ];
 }
-const idOf = ({ id }: { id: string }) => id;
 
 /**
  * Going to a list by name asks for what is in it now. Back shows it as it was

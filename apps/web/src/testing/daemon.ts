@@ -82,8 +82,9 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
       });
       return { tags: listed };
     }
-    if (path === "/items/count") {
-      return { count: targeted((body as { target: ItemsTarget }).target).length };
+    if (path === "/items/find") {
+      const found = targeted((body as { target: ItemsTarget }).target);
+      return { count: found.length, ids: found.map((item) => item.id) };
     }
     if (path === "/tags/of-items") {
       const { ids } = body as { ids: string[] };
@@ -128,7 +129,7 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
 
   function answer(method: string, url: URL, body: unknown): unknown {
     const params = url.searchParams;
-    if (method !== "GET" && !/^\/(tags\/of-items|items\/count)$/.test(url.pathname)) {
+    if (method !== "GET" && !/^\/(tags\/of-items|items\/find)$/.test(url.pathname)) {
       changes.push({ path: url.pathname, body });
       if (failing) throw new Error("the disk is full");
     }
@@ -138,7 +139,7 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
       before.get(undone)?.();
       return { op: `${undone}-back`, changed: 1 };
     }
-    if (/^\/(tags|items\/(tags|count))(\/|$)/.test(url.pathname)) {
+    if (/^\/(tags|items\/(tags|find))(\/|$)/.test(url.pathname)) {
       return answerAboutTags(method, url.pathname, body);
     }
     if (url.pathname === "/unread") {

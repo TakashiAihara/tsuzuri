@@ -16,8 +16,10 @@ export function TagsDialog(props: { open: boolean; onOpenChange: (open: boolean)
   const { data: tags = [] } = useQuery(tagsQuery);
   const [editing, setEditing] = useState<{ id: string; what: "rename" | "merge" } | null>(null);
   return (
-    <Dialog {...props} title={t.manageTags}>
-      {tags.length === 0 && <p className="px-5 pb-5 text-muted-foreground text-sm">{t.noTags}</p>}
+    <Dialog {...props} title={t.manageTags} shows="tags">
+      {tags.length === 0 && (
+        <p className="px-5 pb-5 text-muted-foreground text-sm">{t.noTagsToManage}</p>
+      )}
       <ul className="px-3 pb-3 text-sm">
         {tags.map((tag) =>
           editing?.id !== tag.id ? (

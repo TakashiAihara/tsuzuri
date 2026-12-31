@@ -112,7 +112,8 @@ function Toaster() {
   return (
     <output
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-0 bottom-16 z-30 flex justify-center px-4 md:bottom-6"
+      data-toaster=""
+      className="pointer-events-none fixed inset-x-0 bottom-16 z-[60] flex justify-center px-4 md:bottom-6"
     >
       {current && (
         <span

@@ -12,7 +12,7 @@ import {
 } from "./queries.ts";
 import { createStore } from "./store.ts";
 import { say } from "./toast.ts";
-import { offerUndo } from "./undo.ts";
+import { undoable } from "./undo.ts";
 
 /**
  * Reading and starring. Shown at once and sent behind it, because the next key
@@ -85,6 +85,8 @@ export function showTags(
     const next = new Map(current);
     for (const id of ids) {
       const local = next.get(id) ?? { read: UNTOUCHED, starred: UNTOUCHED };
+      // Answers can overtake each other.
+      if (local.tags && local.tags.at > asked) continue;
       next.set(id, { ...local, tags: { value: tags[id] ?? [], at: asked } });
     }
     return next;
@@ -205,19 +207,29 @@ export async function markMany(patch: ItemsStatePatch): Promise<number | null> {
   const before = touched;
   touched = since;
   const sent = now();
+  const answer = send(() => api.markMany(patch));
+  const step = undoable(async () => {
+    const changed = await answer.then(
+      (body) => body.changed,
+      () => [],
+    );
+    if (changed.length > 0) await unmark({ ids: changed, sent });
+  });
   try {
-    const { changed } = await send(() => api.markMany(patch));
+    const { changed } = await answer;
     if (changed.length === 0) {
+      step.nothing();
       // Nothing happened, so what could be taken back still can.
       for (const id of before) since.add(id);
       say(t.nothingToMark);
       return 0;
     }
     saveRead(changed, true);
-    offerUndo(t.marked(changed.length), () => unmark({ ids: changed, sent }));
+    step.done(t.marked(changed.length));
     countAgain();
     return changed.length;
   } catch (error) {
+    step.nothing();
     for (const id of before) since.add(id);
     say(`${t.failedToSave}: ${(error as Error).message}`);
     return null;

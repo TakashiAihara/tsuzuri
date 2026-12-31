@@ -2,10 +2,10 @@ import type { ItemsTarget, TagOperation, TagRef } from "@tsuzuri/api";
 
 import { t } from "../i18n.ts";
 import { api, Refusal } from "./client.ts";
-import { send, showTags } from "./marks.ts";
-import { loadedIds, now, queryClient, tagsQuery } from "./queries.ts";
+import { marks, send, showTags } from "./marks.ts";
+import { loadedItems, now, queryClient, tagsQuery } from "./queries.ts";
 import { say } from "./toast.ts";
-import { offerUndo } from "./undo.ts";
+import { undoable } from "./undo.ts";
 
 /**
  * Changing tags. Every change ends the same way: say what it did, offer to take
@@ -13,14 +13,36 @@ import { offerUndo } from "./undo.ts";
  * or an undo only the daemon knows.
  */
 
+/** When tags were changed last, as `now()` counts. */
+let changedAt = 0;
+
+/** Asked for and not answered yet, and when. */
+const looking = new Map<string, number>();
+
+/** Ask for the tags of every article on this page that is shown as it was before. */
 async function lookAgain(): Promise<void> {
-  queryClient.invalidateQueries(tagsQuery);
-  const ids = loadedIds();
+  const seen = marks.get();
+  const ids = loadedItems().flatMap(({ id, asked }) =>
+    Math.max(asked, seen.get(id)?.tags?.at ?? 0, looking.get(id) ?? 0) < changedAt ? [id] : [],
+  );
   if (ids.length === 0) return;
   const asked = now();
+  for (const id of ids) looking.set(id, asked);
   // What is shown is a moment old if this fails, and right again with the next list.
-  const answer = await api.tagsOf(ids).catch(() => null);
+  const answer = await api.tagsOf([...new Set(ids)]).catch(() => null);
   if (answer) showTags(ids, answer.tags, asked);
+  for (const id of ids) if (looking.get(id) === asked) looking.delete(id);
+}
+
+// A page of a list may have been on its way while the tags were changed.
+queryClient.getQueryCache().subscribe((event) => {
+  if (event.type === "updated" && event.action.type === "success" && changedAt > 0) lookAgain();
+});
+
+async function changed(): Promise<void> {
+  changedAt = now();
+  queryClient.invalidateQueries(tagsQuery);
+  await lookAgain();
 }
 
 /** Resolves to whether it was done. */
@@ -28,20 +50,29 @@ async function perform(
   work: () => Promise<TagOperation>,
   done: (changed: number) => string,
 ): Promise<boolean> {
+  const answer = send(work);
+  const step = undoable(async () => {
+    const op = await answer.then(
+      (body) => body.op,
+      () => null,
+    );
+    if (op === null) return;
+    await send(() => api.undoTags(op));
+    await changed();
+    say(t.tagsUndone);
+  });
   try {
-    const { op, changed } = await send(work);
+    const { op, changed: count } = await answer;
     if (op === null) {
+      step.nothing();
       say(t.tagsUnchanged);
       return true;
     }
-    offerUndo(done(changed), async () => {
-      await send(() => api.undoTags(op));
-      await lookAgain();
-      say(t.tagsUndone);
-    });
-    await lookAgain();
+    step.done(done(count));
+    await changed();
     return true;
   } catch (error) {
+    step.nothing();
     if (nameTaken(error)) throw error;
     say(`${t.failed}: ${(error as Error).message}`);
     return false;

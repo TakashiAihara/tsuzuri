@@ -187,7 +187,7 @@ test("articles are tagged by key, by picking them and by the whole search", asyn
   await page.keyboard.press("n");
   await page.keyboard.press("t");
   await expect(box).toBeFocused();
-  await box.fill("あとで読む");
+  await box.pressSequentially("あとで読む");
   await picture(page, "tag-new");
   await page.keyboard.press("Enter");
   await expect(page.getByText("「あとで読む」を付けました")).toBeVisible();
@@ -209,7 +209,18 @@ test("articles are tagged by key, by picking them and by the whole search", asyn
   await page.keyboard.press("Enter");
   await expect(page.getByText("3 件に「技術メモ」を付けました")).toBeVisible();
   await picture(page, "tag-picked");
+  // The bar for what is picked does not lie over an article that is opened.
+  await page.keyboard.press("j");
+  const bar = page.getByRole("region", { name: "選ぶ" });
+  await expect
+    .poll(async () => {
+      const { y = 0, height = 0 } = (await bar.boundingBox()) ?? {};
+      return (await top(openEntry(page))) - (y + height);
+    })
+    .toBeGreaterThanOrEqual(-1);
   await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(bar).toHaveCount(0);
 
   await menu.getByRole("link", { name: /^技術メモ/ }).click();
   await expect(page.locator("li[data-item]")).toHaveCount(3);
@@ -218,7 +229,7 @@ test("articles are tagged by key, by picking them and by the whole search", asyn
   await page.goto("search?q=ログ");
   await expect(page.locator("li[data-item]").first()).toBeVisible();
   await page.keyboard.press("Shift+S");
-  await expect(page.getByText(/^言葉がすべて一致する \d+ 件を選択中$/)).toBeVisible();
+  await expect(page.getByText(/^\d+ 件を選択中$/)).toBeVisible();
   await page.keyboard.press("t");
   await box.fill("技術メモ");
   await page.keyboard.press("Enter");

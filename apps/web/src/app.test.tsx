@@ -704,12 +704,15 @@ test("a card is its picture, and has the first lines where there is none", async
 
 describe("tags", () => {
   const { act, fireEvent, screen, within } = testing;
+  const type = (box: HTMLElement, value: string) =>
+    act(async () => {
+      fireEvent.change(box, { target: { value } });
+    });
   /** Type into the box that is open, and press Enter there. */
   const choose = async (name: string, init: KeyboardEventInit = {}) => {
     const box = await screen.findByRole("combobox");
-    await act(async () => {
-      fireEvent.change(box, { target: { value: name } });
-    });
+    // As fingers do it, one letter after the other.
+    for (let length = 1; length <= name.length; length++) await type(box, name.slice(0, length));
     await act(async () => {
       fireEvent.keyDown(box, { key: "Enter", code: "Enter", ...init });
       await Bun.sleep(0);
@@ -822,29 +825,153 @@ describe("tags", () => {
     await choose("Everything");
     await shows("Tagged 60 articles “Everything”");
     expect(daemon.changes.at(-1)?.body).toEqual({
-      target: { list: { show: "all" }, until: "2026-12-31T00:00:00.000000Z" },
+      target: { ids: daemon.items.map((entry) => entry.id) },
       add: [{ name: "Everything" }],
     });
   });
 
-  test("one less than everything is what is loaded without it", async () => {
+  test("one can be left out of everything", async () => {
     visit("/ui/");
     await shows("Article 0");
     await press("n");
     await press("S", { shiftKey: true });
     await shows("60 selected");
     await press("x");
-    await shows("49 selected");
+    await shows("59 selected");
     expect([0, 1].map(isPicked)).toEqual([false, true]);
+  });
+
+  test("everything under one tag moves to another", async () => {
+    await tag("Old", 1, 3);
+    visit("/ui/tag/tag-1");
+    await shows("Article 3");
+    await press("S", { shiftKey: true });
+    await shows("2 selected");
+    await press("T", { shiftKey: true });
+    await choose("old");
+    await eventually(() => expect(namesOn(1)).toEqual([]));
+    await press("t");
+    await choose("New");
+    await eventually(() => expect([1, 3].map(namesOn)).toEqual([["New"], ["New"]]));
+  });
+
+  test("part of a name means the tag there is, and not a new one", async () => {
+    await tag("Golang", 5);
+    await tag("Mango", 5);
+    visit("/ui/");
+    await shows("Article 0");
+    await press("n");
+    await press("t");
+    await choose("go");
+    await eventually(() => expect(namesOn(0)).toEqual(["Golang"]));
+  });
+
+  test("what a model attached becomes one's own with T", async () => {
+    await tag("Rust", 0);
+    Object.assign(daemon.items[0]?.tags[0] as object, { by: "model" });
+    visit("/ui/");
+    await shows("Article 0");
+    await press("n");
+    await press("t");
+    await choose("rust");
+    await shows("Tagged “Rust”");
+    expect(daemon.items[0]?.tags).toEqual([{ id: "tag-1", name: "Rust", by: "person" }]);
+  });
+
+  test("the keys go on working after a box was clicked", async () => {
+    visit("/ui/");
+    await shows("Article 0");
+    const box = screen.getByRole("checkbox", { name: "Select: Article 2" });
+    box.focus();
+    await click(box);
+    await act(async () => {
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "t", code: "KeyT", bubbles: true }));
+    });
+    await shows("Tag this article");
+    await act(async () => {
+      fireEvent.keyDown(await screen.findByRole("combobox"), { key: "Escape", code: "Escape" });
+    });
+    // And the focus is back where it was.
+    await eventually(() => expect(document.activeElement).toBe(box));
+  });
+
+  test("Z before the daemon has answered is about what was just done", async () => {
+    visit("/ui/");
+    await shows("Article 0");
+    await press("n");
+    await press("t");
+    await choose("first");
+    await shows("Tagged “first”");
+    const release = daemon.holdChanges();
+    await press("t");
+    await choose("second");
+    await press("z");
+    await act(async () => release());
+    await shows("Taken back.");
+    expect(namesOn(0)).toEqual(["first"]);
+  });
+
+  test("a page that was on its way while tagging shows the tags all the same", async () => {
+    visit("/ui/");
+    await shows("Article 0");
+    for (let n = 0; n < 39; n++) await press("n");
+    const release = daemon.holdLists();
+    await press("n");
+    await press("n");
+    await press("S", { shiftKey: true });
+    await shows("60 selected");
+    await press("t");
+    await choose("late");
+    await shows("Tagged 60 articles “late”");
+    await act(async () => release());
+    const row = (await shows("Article 55")).closest("[data-item]") as HTMLElement;
+    await eventually(() => expect(within(row).getByText("late")).toBeDefined());
+  });
+
+  test("with Shift, what was refused can be tried again", async () => {
+    visit("/ui/");
+    await shows("Article 0");
+    await press("n");
+    await tag("Rust", 5);
+    await act(() => queryClient.invalidateQueries({ queryKey: ["tags"] }));
+    await press("t");
+    daemon.fail(true);
+    await choose("Rust", { shiftKey: true });
+    await shows("Not done: the disk is full");
+    daemon.fail(false);
+    await choose("Rust");
+    await eventually(() => expect(namesOn(0)).toEqual(["Rust"]));
+  });
+
+  test("picks of one search are not those of another", async () => {
+    visit("/ui/search?q=Article%205&label=Tech");
+    await shows("Article 50");
+    await click(await screen.findByRole("button", { name: "Search everywhere" }));
+    await shows("Article 51");
+    await press("n");
+    await press("x");
+    await shows("1 selected");
+    await back();
+    await eventually(() => expect(screen.queryByText("1 selected")).toBeNull());
+  });
+
+  test("in full the articles have a box as well, and clearing leaves the open one alone", async () => {
+    visit("/ui/");
+    await shows("Article 0");
+    await press("j");
+    await shows("Body of Article 0");
+    await press("x");
+    expect(isPicked(0)).toBe(true);
+    await click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.queryByText("1 selected")).toBeNull();
+    expect(openArticle()).toBe(id(0));
   });
 
   test("everything a search finds is what holds the words, however many", async () => {
     visit("/ui/search?q=Article");
     await shows("Article 0");
     await press("S", { shiftKey: true });
-    await shows("60 with every word selected");
-    // Which of the rows those are, nobody says.
-    expect(isPicked(0)).toBe(false);
+    await shows("60 selected");
     await press("t");
     await choose("found");
     await shows("Tagged 60 articles “found”");
@@ -929,10 +1056,7 @@ describe("tags", () => {
       await click(dialog.getByRole("button", { name: "Delete: Rust" }));
       await shows("Deleted “Rust”, which was on 2 articles");
       expect(namesOn(0)).toEqual([]);
-      await act(async () => {
-        fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape", code: "Escape" });
-      });
-      await eventually(() => expect(screen.queryByRole("dialog")).toBeNull());
+      // There too, because nothing asked first.
       await press("z");
       await eventually(() => expect(namesOn(0)).toEqual(["Rust"]));
     });

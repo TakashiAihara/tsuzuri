@@ -51,7 +51,7 @@ export function JumpDialog(props: {
             tree?.tags.map((node) => (
               <Choice
                 key={node.tag.id}
-                value={node.tag.id}
+                value={`tag:${node.name}`}
                 keywords={[node.name]}
                 name={node.name}
                 kind={t.tags}
