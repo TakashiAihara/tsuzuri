@@ -38,7 +38,11 @@ describe("filling fields", () => {
 
   test.each([
     ["https://e.com/log?v={id}", "C# 13 & more", "https://e.com/log?v=C%23%2013%20%26%20more"],
-    ["https://e.com/{id}", "C# at 100%", "https://e.com/C%23 at 100%25"],
+    ["https://e.com/{id}", "C# at 100%", "https://e.com/C%23%20at%20100%25"],
+    ["https://e.com/{id}", "What? Now", "https://e.com/What%3F%20Now"],
+    ["https://e.com/{id}", "Why?", "https://e.com/Why%3F"],
+    ["https://e.com/{id}", "C#", "https://e.com/C%23"],
+    ["https://e.com/{id}", "view.php?id=1", "https://e.com/view.php?id=1"],
     ["https://e.com/{id}", "%E6%97%A5/a", "https://e.com/%E6%97%A5/a"],
     ["https://e.com{id}", "/a?b=1#c", "https://e.com/a?b=1#c"],
     ["{id}&x=1", "https://e.com/?a=1", "https://e.com/?a=1&x=1"],
