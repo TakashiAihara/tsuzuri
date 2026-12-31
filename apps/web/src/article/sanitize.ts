@@ -57,12 +57,23 @@ export function createSanitizer(window: WindowLike) {
   };
 }
 
+/**
+ * An address on the web, encoded, or null. Encoded it has no markup in it, and
+ * one that has any all the same is not worth following.
+ */
+function webAddress(text: string): string | null {
+  const address = text.startsWith("//") ? `https:${text}` : text;
+  if (!URL.canParse(address)) return null;
+  const { protocol, href } = new URL(address);
+  if (protocol !== "https:" && protocol !== "http:") return null;
+  return /[<>"]/.test(href) ? null : href;
+}
+
 /** A frame would run another site here. A video is still worth a link to it. */
 function replaceFrame(node: Element): void {
   if (node.nodeName !== "IFRAME") return;
-  const src = node.getAttribute("src") ?? "";
-  const address = src.startsWith("//") ? `https:${src}` : src;
-  if (!/^https?:\/\//i.test(address) || !URL.canParse(address)) return;
+  const address = webAddress(node.getAttribute("src") ?? "");
+  if (!address) return;
   const link = node.ownerDocument.createElement("a");
   link.setAttribute("href", address);
   // It stands before the frame, where the hooks have already been.
@@ -76,8 +87,10 @@ function loadLazyImage(node: Element): void {
   if (node.nodeName !== "IMG") return;
   const src = node.getAttribute("src") ?? "";
   if (/^https?:/i.test(src)) return;
-  const lazy = node.getAttribute("data-src") ?? node.getAttribute("data-original") ?? "";
-  if (/^https?:\/\//i.test(lazy)) node.setAttribute("src", lazy);
+  const lazy = webAddress(
+    node.getAttribute("data-src") ?? node.getAttribute("data-original") ?? "",
+  );
+  if (lazy) node.setAttribute("src", lazy);
 }
 
 function openElsewhere(link: Element): void {

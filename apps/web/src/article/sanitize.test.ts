@@ -76,6 +76,19 @@ test("an article says nothing about how the page works", () => {
   expect(clean).toBe("<p>x</p><hr>");
 });
 
+test("a picture that a script would have loaded shows from an address on the web only", () => {
+  const src = (lazy: string) =>
+    article(`<img src="data:image/gif;base64,AA" data-src="${lazy}">`).match(/src="([^"]*)"/)?.[1];
+  expect(src("https://pictures.example/a.jpg?w=1&amp;h=2")).toBe(
+    "https://pictures.example/a.jpg?w=1&amp;h=2",
+  );
+  expect(src("//pictures.example/a.jpg")).toBe("https://pictures.example/a.jpg");
+  expect(src("https://pictures.example/&lt;b&gt;.jpg")).toBe(
+    "https://pictures.example/%3Cb%3E.jpg",
+  );
+  expect(src("javascript:alert(1)")).toBe("data:image/gif;base64,AA");
+});
+
 test("a frame's link opens beside the page like any other", () => {
   const clean = article('<iframe src="https://video.example/embed/1"></iframe>');
   expect(clean).toMatch(/<a [^>]*target="_blank"/);
