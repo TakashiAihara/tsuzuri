@@ -3,7 +3,7 @@ import type { FieldRules, PageRule } from "@tsuzuri/core";
 import { decodeJson } from "../decode.ts";
 import { textFromMarkup } from "../html.ts";
 import { RuleError, type SelectorLanguage } from "./fields.ts";
-import { compileIsGone, compileJsonPath, parseJson } from "./json-path.ts";
+import { compileIsGone, compileJsonPath, parseJson, takesEach } from "./json-path.ts";
 import { compileRowReader, type RowReader } from "./rows.ts";
 
 type JsonRows = Extract<PageRule["rows"], { type: "json" }>;
@@ -50,7 +50,7 @@ export function compileJsonRows(rule: JsonRows, fields: FieldRules): RowReader {
       const rows = each(document);
       // One row that is a list is the list itself: no way of writing articles
       // down looks like that, and a forgotten [*] does.
-      if (rows.length === 1 && Array.isArray(rows[0]) && !rule.each.trimEnd().endsWith("*]")) {
+      if (rows.length === 1 && Array.isArray(rows[0]) && !takesEach(rule.each)) {
         throw new RuleError(
           `rows.each (${rule.each}) is a list; write ${rule.each}[*] for its rows`,
         );

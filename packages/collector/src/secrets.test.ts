@@ -115,6 +115,8 @@ describe("a request with secrets", () => {
     ["JSON with small ones", "s3cr3t\\u002fwith\\u002bsigns"],
     ["HTML", "s3cr3t&#x2F;with&#43;signs"],
     ["HTML with names", "s3cr3t&sol;with&plus;signs"],
+    ["HTML without the semicolon", "s3cr3t&#x2fwith&#43signs"],
+    ["HTML with zeros", "s3cr3t&#000047;with&#x00002B;signs"],
     ["a URL", "s3cr3t%2fwith%2bsigns"],
     ["a URL in a URL", "s3cr3t%252Fwith%252Bsigns"],
   ])("one written as %s is found", async (_name, written) => {

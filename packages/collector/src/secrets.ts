@@ -117,20 +117,41 @@ export type Redactor = {
   response: (response: Response, shownUrl: string) => Response;
 };
 
-/** Characters keys are made of that HTML has names for. */
+/** The names HTML has for the characters of a key that are no letters or digits. */
 const NAMED: Record<string, string> = {
-  "&": "amp",
-  "+": "plus",
-  "/": "sol",
-  "=": "equals",
-  _: "lowbar",
-  "<": "lt",
-  ">": "gt",
-  '"': "quot",
+  "!": "excl",
+  '"': "quot|QUOT",
+  "#": "num",
+  $: "dollar",
+  "%": "percnt",
+  "&": "amp|AMP",
   "'": "apos",
+  "(": "lpar",
+  ")": "rpar",
+  "*": "ast|midast",
+  "+": "plus",
+  ",": "comma",
+  ".": "period",
+  "/": "sol",
+  ":": "colon",
+  ";": "semi",
+  "<": "lt|LT",
+  "=": "equals",
+  ">": "gt|GT",
+  "?": "quest",
+  "@": "commat",
+  "[": "lsqb|lbrack",
+  "\\": "bsol",
+  "]": "rsqb|rbrack",
+  "^": "Hat",
+  _: "lowbar|UnderBar",
+  "`": "grave|DiacriticalGrave",
+  "{": "lcub|lbrace",
+  "|": "verbar|vert|VerticalLine",
+  "}": "rcub|rbrace",
 };
 /** No way of writing one character below is longer. */
-const LONGEST_CHARACTER = 12;
+const LONGEST_CHARACTER = 18;
 
 /**
  * One character of a secret in every way a site may write it back: as it is,
@@ -147,11 +168,11 @@ function writtenCharacter(character: string): string {
     `\\\\?${RegExp.escape(character)}`,
     `%(?:25){0,2}${hex}`,
     `\\\\u00${hex}`,
-    `&#[xX]0{0,4}${hex};`,
-    `&#0{0,4}${code};`,
+    `&#[xX]0{0,8}${hex};?`,
+    `&#0{0,8}${code};?`,
   ];
   const name = NAMED[character];
-  if (name) ways.push(`&${name};`);
+  if (name) ways.push(`&(?:${name});?`);
   return `(?:${ways.join("|")})`;
 }
 

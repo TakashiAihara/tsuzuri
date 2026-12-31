@@ -13,6 +13,12 @@ export function compileJsonPath(path: string): (value: unknown) => unknown[] {
   return follow(parseSteps(path));
 }
 
+/** Whether a path ends in `[*]` or `.*`, and so means each of several. */
+export function takesEach(path: string): boolean {
+  const last = parseSteps(path).at(-1);
+  return last !== undefined && "every" in last;
+}
+
 /**
  * Whether what `path` leads to is gone, which is not the same as a list on the
  * way that is there and empty.

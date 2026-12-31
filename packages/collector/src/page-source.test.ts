@@ -431,6 +431,13 @@ describe("an API with a JSON rule", () => {
     );
   });
 
+  test("rows can be lists themselves", async () => {
+    for (const each of ["rows[*]", "rows[ * ]", "rows.*"]) {
+      const rule = { rows: { type: "json", each }, fields: { url: "[0]", title: "[1]" } };
+      expect(await items('{"rows": [["/a", "A"]]}', rule)).toMatchObject([{ title: "A" }]);
+    }
+  });
+
   test("a forgotten [*] is named", async () => {
     const rule = { ...JSON_RULE, rows: { type: "json", each: "posts" } };
     expect(await failure(json(POSTS), rule)).toBe(
