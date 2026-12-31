@@ -253,8 +253,116 @@ describe("fetching a page", () => {
     }, RULE);
     expect(await pageSource.fetchItems(refused)).toEqual({
       status: "failed",
-      error: "https://example.com/robots.txt does not allow tsuzuri to fetch /news/index.html",
+      error:
+        "https://example.com/robots.txt does not allow tsuzuri to fetch /news/index.html; see fetch.robots in docs/rules.md",
       retryable: false,
     });
+  });
+});
+
+/** What the WordPress API answers, cut short. */
+const POSTS = {
+  posts: [
+    {
+      id: 1,
+      link: "/2026/12/first/",
+      date_gmt: "2026-12-30T01:00:00",
+      title: { rendered: "Q&#038;A: <em>is</em>&nbsp;it?" },
+      excerpt: { rendered: "<p>Short <b>one</b></p>" },
+      content: { rendered: "<p>Long one</p>" },
+      images: [{ src: "" }, { src: "/a.png" }],
+      author: null,
+    },
+    { id: 2, link: "https://example.com/second", title: { rendered: "Second" } },
+  ],
+};
+
+const JSON_RULE = {
+  rows: { type: "json", each: "posts[*]" },
+  fields: {
+    url: "link",
+    title: "title.rendered",
+    author: "author",
+    publishedAt: "date_gmt",
+    summary: "excerpt.rendered",
+    content: "content.rendered",
+    image: "images[*].src",
+  },
+};
+
+describe("an API with a JSON rule", () => {
+  const json = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
+
+  test("each row becomes an item, and is what is kept of it", async () => {
+    const [first, second] = await items(json(POSTS), JSON_RULE);
+    const { delivered, ...rest } = first ?? {};
+    expect(rest).toEqual({
+      url: "https://example.com/2026/12/first/",
+      title: "Q&A: <em>is</em> it?",
+      author: null,
+      guid: null,
+      publishedAtRaw: "2026-12-30T01:00:00.000Z",
+      summary: "Short one",
+      contentHtml: "<p>Long one</p>",
+      imageUrl: "https://example.com/a.png",
+    });
+    expect(delivered).toMatchObject({
+      link: "/2026/12/first/",
+      images: [{ src: "" }, { src: "/a.png" }],
+    });
+    expect(second).toMatchObject({ url: "https://example.com/second", title: "Second" });
+  });
+
+  test("a URL made of a long id has all its digits", async () => {
+    const [item] = await items('[{"id": 1234567890123456789, "t": "x"}]', {
+      rows: { type: "json", each: "[*]" },
+      fields: { url: { template: "/works/{id}" }, title: "t" },
+    });
+    expect(item?.url).toBe("https://example.com/works/1234567890123456789");
+  });
+
+  test("the values of an object can be the rows", async () => {
+    const found = await items('{"b1": {"u": "/1"}, "b2": {"u": "/2"}}', {
+      rows: { type: "json", each: "$.*" },
+      fields: { url: "u" },
+    });
+    expect(found.map((item) => item.url)).toEqual([
+      "https://example.com/1",
+      "https://example.com/2",
+    ]);
+  });
+
+  test("an answer that changed says what it is now", async () => {
+    expect(await failure('{"error": {"code": 1}, "status": "no"}', JSON_RULE)).toBe(
+      "rows.each (posts[*]) found nothing in an object with error, status",
+    );
+    expect(await failure('{"posts": []}', JSON_RULE)).toContain("found nothing");
+    const allowing = { ...JSON_RULE, rows: { ...JSON_RULE.rows, allowEmpty: true } };
+    expect(await items('{"posts": []}', allowing)).toEqual([]);
+    // Allowed to be empty, not to be gone.
+    expect(await failure('{"error": "quota"}', allowing)).toContain("an object with error");
+    expect(await failure("<html>Sign in</html>", allowing)).toBe(
+      'the answer is not JSON; it starts with "<html>Sign in</html>"',
+    );
+  });
+
+  test("a forgotten [*] is named", async () => {
+    const rule = { ...JSON_RULE, rows: { type: "json", each: "posts" } };
+    expect(await failure(json(POSTS), rule)).toBe(
+      "rows.each (posts) is a list; write posts[*] for its rows",
+    );
+  });
+
+  test("a field is asked of the row, not of the document", () => {
+    const rule = { ...JSON_RULE, fields: { url: "$.posts[*].link" } };
+    expect(() => pageSource.checkConfig?.(rule)).toThrow('write "posts[*].link"');
+  });
+
+  test("asks for JSON, and passes on what the rule adds", async () => {
+    const fetch = { headers: { "accept-language": "ja" }, query: { per_page: "20" } };
+    const ctx = context(new Response(json(POSTS)), { ...JSON_RULE, fetch });
+    await pageSource.fetchItems(ctx);
+    expect(new Headers(ctx.requests[0]?.headers).get("accept")).toStartWith("application/json");
+    expect(ctx.requests[0]?.additions).toMatchObject(fetch);
   });
 });

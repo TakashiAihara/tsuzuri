@@ -22,4 +22,5 @@ export { BlockedTargetError, createFetcher, type Fetcher, type FetcherOptions } 
 export { type PreviewResult, previewSubscription } from "./preview.ts";
 export { checkSourceConfig } from "./registry.ts";
 export { RuleError } from "./rules/fields.ts";
+export { type FetchSecret, type FetchSecrets, fetchSecretsFromEnv } from "./secrets.ts";
 export { toCollectorSubscription } from "./subscriptions.ts";

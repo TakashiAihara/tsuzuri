@@ -87,11 +87,13 @@ export {
   pageRuleSchema,
 } from "./rule.ts";
 export { RRF_K, reciprocalRankFusion, searchTerms } from "./search-query.ts";
+export { fillSecrets, secretReferences } from "./secret.ts";
 export { hammingDistance, simhash } from "./simhash.ts";
 export { snippetToText } from "./snippet.ts";
 export {
   defineSource,
   type FetchState,
+  type RequestAdditions,
   type Source,
   type SourceContext,
   type SourceRequestInit,

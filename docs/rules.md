@@ -27,9 +27,9 @@ The file is only how a rule is written down. `add` records the rule with the sub
 
 **Preview before you subscribe.** An article is stored once and keeps the content it had first. A better rule is used from the next fetch on, but articles that are already stored stay as they are.
 
-## Pages
+## Pages and APIs
 
-A page without a feed needs `rows`, which says what on the page is one article, and `fields`, where at least `url` has to be filled:
+What is not a feed needs `rows`, which says what of it is one article, and `fields`, where at least `url` has to be filled:
 
 ```yaml
 url: https://example.com/news/
@@ -45,16 +45,65 @@ fields:
   content: .//div[@class='body']
 ```
 
+An API that answers in JSON works the same way:
+
+```yaml
+url: https://api.example.com/v1/posts
+title: Example posts
+fetch:
+  query: { per_page: "20" }
+rows:
+  type: json
+  each: data.posts[*]
+fields:
+  url: { template: "https://example.com/posts/{id}" }
+  title: title
+  image: [images[0].url, thumbnail]
+  publishedAt: created_at
+```
+
 | Setting | Meaning |
 | --- | --- |
-| `rows.type` | `xpath` |
-| `rows.each` | Selects the element around each article |
-| `rows.allowEmpty` | `true` if the page may have no articles. Otherwise finding none counts as a failure, because it is also what a redesigned page looks like |
-| `fetch.robots` | `ignore` to fetch the page although the site's robots.txt asks crawlers not to. Your decision for this one subscription; it is kept to otherwise |
+| `rows.type` | `xpath` for a page, `json` for an API |
+| `rows.each` | Selects each article: the element around it, or the object with it |
+| `rows.allowEmpty` | `true` if there may be no articles. Otherwise finding none counts as a failure, because it is also what a redesigned page looks like |
 
-- The page is read as a browser reads it, so a path copied from its developer tools fits. What scripts add later is not there.
-- One page can be subscribed to several times with different rules by adding a `#name` of your own to the URL.
+- A page is read as a browser reads it, so a path copied from its developer tools fits. What scripts add later is not there.
+- An API is asked with GET, once. There is no going on to a second page; ask for as many articles as are new between two fetches.
+- One address can be subscribed to several times with different rules by adding a `#name` of your own to the URL.
 - If the articles have no page of their own, make the URLs differ in a way the site does not mind: `url: { template: "https://example.com/changelog?v={h2}" }`.
+
+## Fetching
+
+`fetch` says how, and is optional. A rule for a feed can have it as well, except for `robots`.
+
+| Setting | Meaning |
+| --- | --- |
+| `fetch.headers` | Request headers to add |
+| `fetch.query` | Parameters to add to the URL |
+| `fetch.robots` | `ignore` to fetch although the site's robots.txt asks crawlers not to. Your decision for this one subscription; it is kept to otherwise. Feeds are fetched without asking |
+
+### Keys and passwords
+
+A rule is recorded in the storage and shown by the API, so it is no place for a key. Name it instead:
+
+```yaml
+fetch:
+  headers: { Authorization: "Bearer ${NEWS}" }
+```
+
+and set two environment variables where the fetching is done, which is the daemon, or `tsuzuri collect` if that does it:
+
+```bash
+FETCH_SECRET_NEWS=...                                # the value
+FETCH_SECRET_NEWS_ORIGIN=https://api.example.com     # the only site it is sent to
+```
+
+- The second one is required. Whoever can add a subscription, an agent for example, could otherwise write a rule that sends your key to a server of their own.
+- A redirect to another site does not take the key along.
+- Where the answer repeats the key, `***` is stored and shown in its place.
+- For HTTP Basic, the value is the encoded `user:password`: `Authorization: "Basic ${NEWS}"`.
+- A header or parameter whose name says it carries a credential is refused with anything but a name in it. A key you write into `url` yourself is not noticed, and is recorded.
 
 ## Fields
 
@@ -118,8 +167,24 @@ XPath 1.0, asked of one row at a time. Names match in any case.
 - For `url`, selecting a link is enough: its `href` is taken. For `image`, selecting an `img`, or anything around one, takes the picture it shows, also when a script would load it later (`data-src` and the like). For `publishedAt`, a `time` gives its `datetime` attribute if it has one.
 - `content` takes everything the selector finds, as HTML, with addresses made absolute and without scripts and styles. It is not sanitised.
 
+## Selectors for an API
+
+Paths, asked of one row at a time. They are the part of JSONPath that finds a value:
+
+| Selector | Finds |
+| --- | --- |
+| `title` | A value by its name |
+| `author.name` | A value inside another |
+| `images[0].url` | In the first of a list; `[-1]` is the last |
+| `images[*].url` | In all of a list. A field takes the first that has something |
+| `['og:title']` | A name with characters of its own |
+
+- `rows.each` starts at the top of the answer: `data.posts[*]`, or `[*]` if the answer is the list itself.
+- `$.title` would look at the top for every article, so it is refused in a field.
+- `summary` loses its markup, as in a feed. Ids keep all their digits.
+
 ## When a rule stops fitting
 
-A subscription whose rule for a page finds no rows counts as failed, unless `allowEmpty` says otherwise. So does one whose rule finds no `url`, no `title` or no readable `publishedAt` in **any** row or entry, although the rule names that field, counts as failed. Nothing from that fetch is stored, the reason is its `lastError`, and it is tried again. Missing in some entries is fine.
+A subscription whose rule finds no rows counts as failed, unless `allowEmpty` says otherwise. So does one whose rule finds no `url`, no `title` or no readable `publishedAt` in **any** row or entry, although the rule names that field. Nothing from that fetch is stored, the reason is its `lastError`, and it is tried again. Missing in some entries is fine.
 
 After a rule is changed, the subscription is fetched at the next look, without waiting for its interval.

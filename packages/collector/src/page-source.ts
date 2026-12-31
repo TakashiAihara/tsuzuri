@@ -10,6 +10,7 @@ import {
 import { fetchDocument } from "./fetch-document.ts";
 import { parseRule } from "./rules/check.ts";
 import { RuleError } from "./rules/fields.ts";
+import { compileJsonRows } from "./rules/json-rows.ts";
 import type { RowReader } from "./rules/rows.ts";
 import { compileXPathRows } from "./rules/xpath-rows.ts";
 
@@ -24,6 +25,8 @@ function compile({ rows, fields }: PageRule): RowReader {
   switch (rows.type) {
     case "xpath":
       return compileXPathRows(rows, fields);
+    case "json":
+      return compileJsonRows(rows, fields);
   }
 }
 
@@ -55,6 +58,7 @@ export const pageSource = defineSource({
     const document = await fetchDocument(ctx, {
       headers: { accept: reader.accept },
       ...(rule.fetch?.robots === "ignore" ? { robots: false } : {}),
+      ...(rule.fetch ? { additions: rule.fetch } : {}),
     });
     if (document.status !== "fetched") return document;
     if (document.body.length > MAX_BYTES) {
@@ -62,7 +66,15 @@ export const pageSource = defineSource({
       return { status: "failed", error, retryable: true };
     }
 
-    const { items: found, baseUrl, misfit } = reader.read(document, new Date());
+    let read: ReturnType<RowReader["read"]>;
+    try {
+      read = reader.read(document, new Date());
+    } catch (error) {
+      // What came is not what the rule expects. It may be tomorrow.
+      if (!(error instanceof RuleError)) throw error;
+      return { status: "failed", error: error.message, retryable: true };
+    }
+    const { items: found, baseUrl, misfit } = read;
     // Resolved here because only here it is known where the page really is.
     const items = found.flatMap((item) => {
       const url = resolveUrl(item.url, baseUrl);

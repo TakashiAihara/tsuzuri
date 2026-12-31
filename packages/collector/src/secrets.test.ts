@@ -1,0 +1,201 @@
+import { afterAll, describe, expect, test } from "bun:test";
+
+import { createFetcher } from "./fetcher.ts";
+import { type FetchSecrets, fetchSecretsFromEnv } from "./secrets.ts";
+
+/** Written this way so that no template string is meant. */
+const ref = (name: string) => `$\{${name}}`;
+
+describe("fetchSecretsFromEnv", () => {
+  test("a secret is a value and the site it is for", () => {
+    const secrets = fetchSecretsFromEnv({
+      FETCH_SECRET_NEWS_API: "abc123",
+      FETCH_SECRET_NEWS_API_ORIGIN: "https://api.example.com/v2/",
+      FETCH_SECRET_UNUSED: "",
+      FETCH_TIMEOUT_MS: "5",
+    });
+    expect([...secrets]).toEqual([
+      ["NEWS_API", { value: "abc123", origin: "https://api.example.com" }],
+    ]);
+  });
+
+  test.each([
+    [{ FETCH_SECRET_A: "sesame1" }, "FETCH_SECRET_A needs FETCH_SECRET_A_ORIGIN"],
+    [{ FETCH_SECRET_A: "sesame1", FETCH_SECRET_A_ORIGIN: "example.com" }, "needs"],
+    [{ FETCH_SECRET_A: "sesame1", FETCH_SECRET_A_ORIGIN: "file:///etc" }, "needs"],
+    [{ FETCH_SECRET_A_ORIGIN: "https://example.com" }, "is for no secret"],
+    [{ FETCH_SECRET_a: "sesame1", FETCH_SECRET_a_ORIGIN: "https://example.com" }, "capitals"],
+    [
+      { FETCH_SECRET_A: "sesame\n1", FETCH_SECRET_A_ORIGIN: "https://example.com" },
+      "cannot be sent",
+    ],
+    [{ FETCH_SECRET_A: "sesam", FETCH_SECRET_A_ORIGIN: "https://example.com" }, "too short"],
+  ])("%o is refused, without saying the value", (env, message) => {
+    let said = "";
+    try {
+      fetchSecretsFromEnv(env);
+    } catch (error) {
+      said = (error as Error).message;
+    }
+    expect(said).toContain(message);
+    expect(said).not.toContain("sesam");
+  });
+});
+
+describe("a request with secrets", () => {
+  const VALUE = "s3cr3t/with+signs";
+  type Seen = { path: string; query: string; headers: Headers };
+  const seen: Seen[] = [];
+  let answer: (request: Request) => Response | Promise<Response> = () => new Response("ok");
+  const record = (request: Request) => {
+    const { pathname, search } = new URL(request.url);
+    seen.push({ path: pathname, query: search, headers: request.headers });
+    return answer(request);
+  };
+  const site = Bun.serve({ port: 0, fetch: record });
+  const other = Bun.serve({ port: 0, fetch: record });
+  const base = `http://127.0.0.1:${site.port}`;
+  const elsewhere = `http://127.0.0.1:${other.port}`;
+  afterAll(() => {
+    site.stop(true);
+    other.stop(true);
+  });
+
+  const secrets: FetchSecrets = new Map([["KEY", { value: VALUE, origin: base }]]);
+  const checked: string[] = [];
+  const fetcher = createFetcher({
+    userAgent: "tsuzuri-test/0",
+    timeoutMs: 5_000,
+    hostMinIntervalMs: 0,
+    checkTarget: async (url) => {
+      checked.push(url);
+      return { ok: true };
+    },
+    secrets,
+  });
+  const inHeader = { headers: { authorization: `Bearer ${ref("KEY")}`, "x-plain": "1" } };
+  const inQuery = { query: { key: ref("KEY"), page: "1" } };
+
+  test("the site gets the values, the rest of the program does not", async () => {
+    seen.length = 0;
+    checked.length = 0;
+    answer = (request) =>
+      new Response(JSON.stringify({ next: request.url, sent: request.headers.get("x-key") }), {
+        headers: { "x-echo": VALUE, etag: '"1"' },
+      });
+    const response = await fetcher(`${base}/list?a=b`, {
+      additions: { ...inQuery, headers: { "x-key": ref("KEY") } },
+    });
+    expect(new URLSearchParams(seen[0]?.query).get("key")).toBe(VALUE);
+    expect(seen[0]?.headers.get("x-key")).toBe(VALUE);
+    expect(response.url).toBe(`${base}/list?a=b&key=***&page=1`);
+    expect(checked).toEqual([`${base}/list?a=b&key=***&page=1`]);
+    expect(response.headers.get("x-echo")).toBe("***");
+    expect(response.headers.get("etag")).toBe('"1"');
+    expect(await response.json()).toEqual({
+      next: `${base}/list?a=b&key=***&page=1`,
+      sent: "***",
+    });
+  });
+
+  test("one that comes in two pieces is found, and what is around it stays whole", async () => {
+    const pieces = [`é ${VALUE.slice(0, 5)}`, VALUE.slice(5), " 日本", "語"];
+    answer = () =>
+      new Response(
+        new ReadableStream({
+          async start(controller) {
+            for (const piece of pieces) {
+              controller.enqueue(new TextEncoder().encode(piece));
+              await Bun.sleep(5);
+            }
+            controller.close();
+          },
+        }),
+      );
+    const response = await fetcher(base, { additions: inHeader });
+    expect(await response.text()).toBe("é *** 日本語");
+  });
+
+  test("an answer without a body is passed on", async () => {
+    answer = () => new Response(null, { status: 304 });
+    expect((await fetcher(base, { additions: inHeader })).status).toBe(304);
+  });
+
+  test("a compressed answer is readable", async () => {
+    answer = () =>
+      new Response(Bun.gzipSync(Buffer.from("plain")), { headers: { "content-encoding": "gzip" } });
+    const response = await fetcher(base, { additions: inHeader });
+    expect(response.headers.get("content-encoding")).toBeNull();
+    expect(await response.text()).toBe("plain");
+  });
+
+  test("a redirect within the site keeps them, one to another site leaves them behind", async () => {
+    seen.length = 0;
+    answer = (request) => {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/a") return Response.redirect(`${base}/b`);
+      if (pathname === "/b") return Response.redirect(`${elsewhere}/c`);
+      return new Response("there");
+    };
+    await fetcher(`${base}/a`, { additions: inHeader });
+    expect(seen.map(({ path, headers }) => [path, headers.get("authorization")])).toEqual([
+      ["/a", `Bearer ${VALUE}`],
+      ["/b", `Bearer ${VALUE}`],
+      ["/c", null],
+    ]);
+    expect(seen[2]?.headers.get("x-plain")).toBe("1");
+  });
+
+  test("where a redirect repeats one, nothing says so", async () => {
+    answer = (request) => {
+      const { pathname, search } = new URL(request.url);
+      return pathname === "/end" ? new Response("x") : Response.redirect(`${base}/end${search}`);
+    };
+    const response = await fetcher(`${base}/start`, { additions: inQuery });
+    expect(response.url).toBe(`${base}/end?key=***&page=1`);
+
+    answer = (request) => Response.redirect(request.url);
+    const failed = await fetcher(`${base}/loop`, { additions: inQuery }).catch((e: Error) => e);
+    expect((failed as Error).message).toContain("too many redirects");
+    expect(Bun.inspect(failed)).not.toContain("s3cr3t");
+  });
+
+  test("an error of the network does not say one either", async () => {
+    const closed = Bun.serve({ port: 0, fetch: () => new Response() });
+    const url = `http://127.0.0.1:${closed.port}`;
+    await closed.stop(true);
+    const failing = createFetcher({
+      userAgent: "tsuzuri-test/0",
+      timeoutMs: 5_000,
+      hostMinIntervalMs: 0,
+      checkTarget: async () => ({ ok: true }),
+      secrets: new Map([["KEY", { value: VALUE, origin: url }]]),
+    });
+    const error = await failing(url, { additions: inQuery }).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(Bun.inspect(error)).not.toContain("s3cr3t");
+    expect(Bun.inspect(error)).not.toContain(encodeURIComponent(VALUE));
+  });
+
+  test("one is sent to no other site, however the rule asks", async () => {
+    seen.length = 0;
+    await expect(fetcher(`${elsewhere}/`, { additions: inHeader })).rejects.toThrow(
+      `FETCH_SECRET_KEY is for ${base} and is not sent to ${elsewhere}`,
+    );
+    expect(seen).toEqual([]);
+  });
+
+  test("one nobody has set is a failure that says what to set", async () => {
+    await expect(
+      fetcher(base, { additions: { headers: { "x-key": ref("NONE") } } }),
+    ).rejects.toThrow("the rule needs FETCH_SECRET_NONE, which is not set where this is fetched");
+  });
+
+  test("only the rule's own additions can name one", async () => {
+    // A site chooses its ETag, and gets it back.
+    seen.length = 0;
+    answer = () => new Response("ok");
+    await fetcher(base, { headers: { "if-none-match": ref("KEY") }, additions: inHeader });
+    expect(seen[0]?.headers.get("if-none-match")).toBe(ref("KEY"));
+  });
+});

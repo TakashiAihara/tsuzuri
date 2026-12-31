@@ -34,12 +34,15 @@ export async function fetchDocument(
   try {
     response = await ctx.fetch(ctx.url, { ...init, headers, signal: ctx.signal });
   } catch (error) {
-    return {
-      status: "failed",
-      error: error instanceof Error ? error.message : String(error),
-      // The site has said no. It may change its mind, but not by the hour.
-      retryable: !(error instanceof RobotsDisallowedError),
-    };
+    const message = error instanceof Error ? error.message : String(error);
+    // The site has said no. It may change its mind, but not by the hour.
+    return error instanceof RobotsDisallowedError
+      ? {
+          status: "failed",
+          error: `${message}; see fetch.robots in docs/rules.md`,
+          retryable: false,
+        }
+      : { status: "failed", error: message, retryable: true };
   }
 
   if (response.status === 304) {

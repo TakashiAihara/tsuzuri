@@ -1,0 +1,37 @@
+/**
+ * Secrets a rule may name.
+ *
+ * A rule is recorded in the storage and shown by the API, so a key for an API
+ * must not be in one. It says `${GITHUB}` instead, and whoever does the
+ * fetching puts the value in. This is only how one is written; where the values
+ * are is the collector's business.
+ */
+
+const REFERENCE = /\$\{([^}]*)\}/g;
+const NAME = /^[A-Z][A-Z0-9_]*$/;
+
+/** The names of the secrets a text refers to. */
+export function secretReferences(text: string): string[] {
+  return [...text.matchAll(REFERENCE)].map((match) => match[1] as string);
+}
+
+/** The text with every reference replaced by what `lookUp` gives for the name. */
+export function fillSecrets(text: string, lookUp: (name: string) => string): string {
+  return text.replace(REFERENCE, (_match, name: string) => lookUp(name));
+}
+
+/** Whether every reference in a text is written as one. */
+export function secretsWellWritten(text: string): boolean {
+  return (
+    secretReferences(text).every((name) => NAME.test(name)) &&
+    !text.replace(REFERENCE, "").includes("${")
+  );
+}
+
+/** Names of headers and parameters that carry a credential, going by the name. */
+const CREDENTIAL =
+  /^(proxy-)?authorization$|^cookie$|(^|[-_.])(key|token|secret|password|passwd|pwd|auth)$|api-?_?key$/i;
+
+export function namesCredential(name: string): boolean {
+  return CREDENTIAL.test(name);
+}

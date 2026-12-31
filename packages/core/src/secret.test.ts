@@ -1,0 +1,50 @@
+import { describe, expect, test } from "bun:test";
+
+import { fillSecrets, namesCredential, secretReferences, secretsWellWritten } from "./secret.ts";
+
+/** Written this way so that no template string is meant. */
+const ref = (name: string) => `$\{${name}}`;
+
+test("a text can name several secrets around its own words", () => {
+  const text = `Bearer ${ref("A")}.${ref("B_2")}`;
+  expect(secretReferences(text)).toEqual(["A", "B_2"]);
+  expect(fillSecrets(text, (name) => name.toLowerCase())).toBe("Bearer a.b_2");
+});
+
+test("a value with a dollar sign in it goes in as it is", () => {
+  expect(fillSecrets(ref("A"), () => "$&$1")).toBe("$&$1");
+});
+
+test.each([
+  ["no secret at all", true],
+  ["costs $5 {or so}", true],
+  [ref("GITHUB"), true],
+  [ref("github"), false],
+  [ref(""), false],
+  ["$" + "{OPEN", false],
+])("%s is well written: %p", (text, well) => {
+  expect(secretsWellWritten(text)).toBe(well);
+});
+
+describe("namesCredential", () => {
+  test.each([
+    "Authorization",
+    "authorization",
+    "Cookie",
+    "X-Api-Key",
+    "apikey",
+    "api_key",
+    "PRIVATE-TOKEN",
+    "access_token",
+    "client_secret",
+  ])("%s does", (name) => {
+    expect(namesCredential(name)).toBe(true);
+  });
+
+  test.each(["Accept", "Accept-Language", "X-Requested-With", "keyword", "tokens", "monkey"])(
+    "%s does not",
+    (name) => {
+      expect(namesCredential(name)).toBe(false);
+    },
+  );
+});

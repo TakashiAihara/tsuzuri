@@ -164,15 +164,17 @@ export const feedSource = defineSource({
   },
 
   async fetchItems(ctx): Promise<FetchResult> {
+    let rule: FeedRule;
     let fields: Fields | null;
     try {
-      fields = compileRule(parseRule(feedRuleSchema, ctx.config));
+      rule = parseRule(feedRuleSchema, ctx.config);
+      fields = compileRule(rule);
     } catch (error) {
       if (!(error instanceof RuleError)) throw error;
       return { status: "failed", error: error.message, retryable: false };
     }
 
-    const document = await fetchDocument(ctx);
+    const document = await fetchDocument(ctx, rule.fetch ? { additions: rule.fetch } : {});
     if (document.status !== "fetched") return document;
     const { contentType } = document;
     const { text: decoded } = decodeBody(document.body, contentType);
