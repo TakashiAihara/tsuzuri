@@ -262,6 +262,25 @@ describe("robots.txt", () => {
     answer();
   });
 
+  test("is read as far as a robots.txt has to be, however long it goes on", async () => {
+    let sent = 0;
+    const endless = site(
+      () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              const rules = sent === 0 ? "User-agent: *\nDisallow: /private\n" : "";
+              controller.enqueue(new TextEncoder().encode(rules + "#\n".repeat(50_000)));
+              sent += 1;
+            },
+          }),
+        ),
+    );
+    const own = fetcher();
+    expect(await (await own(`${endless.url}/a`, init)).text()).toBe("page /a");
+    await expect(own(`${endless.url}/private`, init)).rejects.toThrow(RobotsDisallowedError);
+  });
+
   test("its crawl-delay sets the distance between requests", async () => {
     const { url, at } = site(saying("User-agent: *\nCrawl-delay: 0.15"));
     const get = fetcher();

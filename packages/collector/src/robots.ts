@@ -17,7 +17,7 @@ export type RobotsRules = {
 export const ALLOW_ALL: RobotsRules = { allows: () => true, crawlDelay: null };
 
 /** More than the 500 KiB a crawler has to read is not read. */
-const MAX_LENGTH = 512 * 1024;
+export const ROBOTS_MAX_BYTES = 512 * 1024;
 
 type Rule = { allow: boolean; pattern: string };
 type Group = { agents: string[]; rules: Rule[]; crawlDelay: number | null };
@@ -28,7 +28,7 @@ export function productToken(userAgent: string): string {
 }
 
 export function parseRobots(text: string, token: string): RobotsRules {
-  const groups = parseGroups(text.slice(0, MAX_LENGTH));
+  const groups = parseGroups(text);
   const named = groups.filter((group) => group.agents.includes(token));
   const matching = named.length > 0 ? named : groups.filter((group) => group.agents.includes("*"));
   const rules = matching.flatMap((group) => group.rules);

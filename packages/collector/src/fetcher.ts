@@ -2,7 +2,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { RequestAdditions } from "@tsuzuri/core";
 import { createDeadline, type Deadline } from "./deadline.ts";
 import { checkFetchTarget } from "./fetch-target.ts";
-import { ALLOW_ALL, parseRobots, productToken, type RobotsRules } from "./robots.ts";
+import { readBody } from "./read-body.ts";
+import {
+  ALLOW_ALL,
+  parseRobots,
+  productToken,
+  ROBOTS_MAX_BYTES,
+  type RobotsRules,
+} from "./robots.ts";
 import { type FetchSecrets, type FilledRequest, fillRequest } from "./secrets.ts";
 
 /**
@@ -268,7 +275,9 @@ export function createFetcher(options: FetcherOptions): Fetcher {
         await response.body?.cancel().catch(() => {});
         return unreachable(`HTTP ${response.status}`);
       }
-      const text = response.ok ? await response.text() : "";
+      const text = response.ok
+        ? new TextDecoder().decode((await readBody(response, ROBOTS_MAX_BYTES)).bytes)
+        : "";
       if (!response.ok) await response.body?.cancel().catch(() => {});
       const rules = parseRobots(text, token);
       hostOf(new URL(origin).host).intervalMs = Math.max(

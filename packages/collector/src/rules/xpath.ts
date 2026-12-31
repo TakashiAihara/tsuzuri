@@ -254,11 +254,25 @@ export function pathFromTop(expression: string): string | null {
     const starts =
       before === undefined || /^[(,|=<>+[-]$/.test(before) || OPERATORS.has(before as string);
     if (token.startsWith("/") && starts && !open.at(-1)) {
-      return /^[^\s|,)\]]+/.exec(expression.slice(index))?.[0] ?? token;
+      return pathAt(expression, index);
     }
     before = token;
   }
   return null;
+}
+
+/** The path that starts at `start`, with what is in its brackets. */
+function pathAt(expression: string, start: number): string {
+  let depth = 0;
+  const pieces = /"[^"]*"|'[^']*'|./gsu;
+  pieces.lastIndex = start;
+  for (let piece = pieces.exec(expression); piece; piece = pieces.exec(expression)) {
+    const [text] = piece;
+    if (depth === 0 && /^[\s|,)\]=<>!+]$/.test(text)) return expression.slice(start, piece.index);
+    if (text === "(" || text === "[") depth += 1;
+    if (text === ")" || text === "]") depth -= 1;
+  }
+  return expression.slice(start);
 }
 
 /**

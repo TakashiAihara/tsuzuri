@@ -65,6 +65,9 @@ describe("where a path starts", () => {
   test.each([
     ["//h2", "//h2"],
     ["/html/body", "/html/body"],
+    ["//h2[1]", "//h2[1]"],
+    ["normalize-space(//h2[position() = 1]/a)", "//h2[position() = 1]/a"],
+    ["//a[. = ']' or b]/@href = 'x'", "//a[. = ']' or b]/@href"],
     [".//h3 | //h2", "//h2"],
     ["normalize-space(//h2)", "//h2"],
     ["concat(a, '/', //h2)", "//h2"],
