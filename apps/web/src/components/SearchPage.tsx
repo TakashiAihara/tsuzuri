@@ -18,6 +18,7 @@ import { t } from "../i18n.ts";
 import { ALL } from "../reading/scope.ts";
 import { changeView, viewOf } from "../reading/view.ts";
 import { Button } from "../ui/button.tsx";
+import { useElsewhere } from "./elsewhere.ts";
 import { ReadingList } from "./ReadingList.tsx";
 import { LoadError } from "./states.tsx";
 import { useFeeds, useScopeName } from "./subscriptions.ts";
@@ -36,6 +37,7 @@ export function SearchPage() {
   const { data, error, isFetching, refetch } = useQuery(searchQuery(q, scope));
   const marked = useStore(marks);
   const items: readonly ReaderItem[] = data ? withMarks(data.results, data.asked, marked) : [];
+  const elsewhere = useElsewhere(address.item, data && items);
 
   // Arriving without a question means to ask one.
   useEffect(() => {
@@ -113,6 +115,7 @@ export function SearchPage() {
         <ReadingList
           key={q}
           items={items}
+          elsewhere={elsewhere}
           feeds={feeds}
           mode={view.mode}
           // Best match first, so a day is no stretch of the list.

@@ -194,6 +194,13 @@ export async function undo(): Promise<void> {
       const some = ids.slice(start, start + UNDO_AT_ONCE);
       await send(() => api.markMany({ read: false, ids: some, scope: "item" }));
     }
+    // An article that was opened since took the other reports of its story with
+    // it, and those are unread again now. Only the daemon knows which they are.
+    const all = marks.get();
+    for (const id of last.ids) {
+      const read = touched.has(id) ? all.get(id)?.read : undefined;
+      if (read && latest(read, null, 0)) await send(() => api.mark(id, { read: true }));
+    }
     const saved = { value: null, at: now() };
     change(ids, "read", (local) => ({ ...local, saved }));
     // A list asked for since is missing them. One from before has them, and

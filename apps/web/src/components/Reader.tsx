@@ -8,7 +8,6 @@ import { cn } from "../cn.ts";
 import { run, useCommands } from "../commands.ts";
 import { markMany, marks, withMarks } from "../data/marks.ts";
 import {
-  itemQuery,
   type List,
   listQuery,
   newestQuery,
@@ -20,10 +19,11 @@ import {
 import { views } from "../data/settings.ts";
 import { useStore } from "../data/store.ts";
 import { t } from "../i18n.ts";
-import { type Scope, SHOWS, type Show, scopeKey, scopeParams } from "../reading/scope.ts";
+import { type Scope, SHOWS, scopeKey, scopeParams } from "../reading/scope.ts";
 import { nextUnread } from "../reading/tree.ts";
 import { changeView, viewOf } from "../reading/view.ts";
 import { Button } from "../ui/button.tsx";
+import { useElsewhere } from "./elsewhere.ts";
 import { ReadingList } from "./ReadingList.tsx";
 import { LoadError } from "./states.tsx";
 import { useFeeds, useScopeName, useTree } from "./subscriptions.ts";
@@ -105,13 +105,14 @@ function ScopeReader({ scope }: { scope: Scope }) {
   };
 
   /** What is on the page by now, for whoever waited for the daemon. */
-  const showing = useRef<Show | null>(null);
+  const showing = useRef<string | null>(null);
+  const page = `${show} ${openId}`;
   useLayoutEffect(() => {
-    showing.current = show;
+    showing.current = page;
     return () => {
       showing.current = null;
     };
-  }, [show]);
+  }, [page]);
 
   const markAll = async () => {
     if (!first) return;
@@ -121,8 +122,8 @@ function ScopeReader({ scope }: { scope: Scope }) {
         : { read: true, until: first.asOf, ...scopeParams(scope) },
     );
     // What was read one by one stays, to go back to. A list that was dismissed
-    // as a whole is finished.
-    if (count && show === "unread" && showing.current === show) refresh();
+    // as a whole is finished, unless the reader went on in it meanwhile.
+    if (count && show === "unread" && showing.current === page) refresh();
   };
 
   const onward = tree && nextUnread(tree, scope);
@@ -139,16 +140,7 @@ function ScopeReader({ scope }: { scope: Scope }) {
     mode: ({ mode }) => views.set((current) => changeView(current, scope, { mode })),
   });
 
-  // An article that was open when the page was loaded again is read by now, and
-  // no longer in a list of what is unread.
-  const isElsewhere =
-    openId !== undefined && first !== undefined && !items.some((item) => item.id === openId);
-  const { data: alone } = useQuery({ ...itemQuery(openId ?? ""), enabled: isElsewhere });
-  const elsewhere = useMemo(() => {
-    if (!isElsewhere || !alone) return undefined;
-    const { item, readAt, starredAt, sourceIds, imageUrl, asked } = alone;
-    return withMarks([{ ...item, readAt, starredAt, sourceIds, imageUrl }], asked, marked)[0];
-  }, [isElsewhere, alone, marked]);
+  const elsewhere = useElsewhere(openId, first && items);
   const scoring = first?.scoring;
 
   return (

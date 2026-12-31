@@ -585,3 +585,35 @@ test("a starred list is by date, whatever order everything else has", async () =
   expect(testing.screen.getAllByRole("heading", { level: 2 }).length).toBeGreaterThan(2);
   await testing.act(async () => views.set({}));
 });
+
+test("an article opened while its list is being marked read stays open", async () => {
+  visit("/ui/");
+  await shows("Article 0");
+  const release = daemon.holdChanges();
+  await press("A", { shiftKey: true });
+  await press("j");
+  await shows("Body of Article 0");
+  await testing.act(async () => release());
+  await shows(/^Marked/);
+  expect(openArticle()).toBe(id(0));
+});
+
+test("an article stays open when the search around it is widened", async () => {
+  visit(`/ui/search?q=Article%205&label=Tech&item=${id(3)}`);
+  await shows("Body of Article 3");
+});
+
+test("taking back the many marks the story of what was opened since again", async () => {
+  visit("/ui/");
+  await shows("Article 0");
+  await press("n");
+  await press("n");
+  await press("M", { shiftKey: true });
+  await shows(/^Marked/);
+  await press("n");
+  await press("o");
+  await shows("Body of Article 2");
+  await press("z");
+  await shows("Unread again.");
+  expect(daemon.changes.at(-1)).toEqual({ path: `/items/${id(2)}/state`, body: { read: true } });
+});
