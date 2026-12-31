@@ -73,7 +73,7 @@ A field is filled in one of three ways:
 | Setting | Meaning |
 | --- | --- |
 | `from` | A selector for where the value is, or a list of them. The first that finds something counts |
-| `template` | The value written out around selectors in braces: `https://example.com/works/{id}`. Nothing if one of them finds nothing. `{{` and `}}` are the braces themselves. Without selectors it is a fixed value |
+| `template` | The value written out around selectors in braces: `https://example.com/works/{id}`. Nothing if one of them finds nothing. `{{` and `}}` are the braces themselves. Without selectors it is a fixed value. In `url` and `image` a value is escaped where it would break the address, and a selector gives the text of what it finds; for the address of a link write `{a/@href}` |
 | neither | Only for a feed: the value the feed gives the field |
 
 And then changed, if the rule says so:
@@ -115,11 +115,13 @@ XPath 1.0, asked of one row at a time. Names match in any case.
 | `normalize-space(.//p[2])` | A value computed from the row |
 
 - `//h2` would look on the whole page and give every article the same title, so it is refused. If you do mean the page, write `(//h2)[1]`.
-- For `url`, selecting a link is enough: its `href` is taken. For `image`, selecting an `img`, or anything around one, takes the picture it shows, also when a script would load it later (`data-src` and the like). For `publishedAt`, a `time` gives its `datetime` attribute if it has one.
+- For `url`, selecting a link is enough: its `href` is taken. Of anything else the text counts, if it is an address. For `image`, selecting an `img`, or anything around one, takes the picture it shows, also when a script would load it later (`data-src` and the like). For `publishedAt`, a `time` gives its `datetime` attribute if it has one.
 - `content` takes everything the selector finds, as HTML, with addresses made absolute and without scripts and styles. It is not sanitised.
 
 ## When a rule stops fitting
 
 A subscription whose rule for a page finds no rows counts as failed, unless `allowEmpty` says otherwise. So does one whose rule finds no `url`, no `title` or no readable `publishedAt` in **any** row or entry, although the rule names that field, counts as failed. Nothing from that fetch is stored, the reason is its `lastError`, and it is tried again. Missing in some entries is fine.
+
+Reading what was fetched has ten seconds, in a process of its own. A rule that is not through by then, usually for a regular expression that tries too many ways, fails as well and holds up nothing else.
 
 After a rule is changed, the subscription is fetched at the next look, without waiting for its interval.

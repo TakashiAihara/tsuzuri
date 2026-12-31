@@ -24,7 +24,7 @@ export type FetchedDocument = {
  */
 export async function fetchDocument(
   ctx: SourceContext,
-  init: SourceRequestInit = {},
+  { maxBytes = Number.POSITIVE_INFINITY, ...init }: SourceRequestInit & { maxBytes?: number } = {},
 ): Promise<FetchedDocument | Exclude<FetchResult, { status: "fetched" }>> {
   const headers = new Headers(init.headers);
   if (ctx.state.etag) headers.set("If-None-Match", ctx.state.etag);
@@ -56,7 +56,11 @@ export async function fetchDocument(
     };
   }
 
-  const body = new Uint8Array(await response.arrayBuffer());
+  const body = await readBody(response, maxBytes);
+  if (body === null) {
+    const error = `the document is larger than ${maxBytes} bytes, which is not read`;
+    return { status: "failed", error, retryable: true };
+  }
   const hash = contentHash(body);
 
   // The real change gate. A large share of servers ignore If-None-Match and
@@ -79,4 +83,17 @@ export async function fetchDocument(
       ...(lastModified ? { lastModified } : {}),
     },
   };
+}
+
+/** The whole body, or null as soon as it turns out to be larger than allowed. */
+async function readBody(response: Response, maxBytes: number): Promise<Uint8Array | null> {
+  const pieces: Uint8Array[] = [];
+  let length = 0;
+  for await (const piece of response.body ?? []) {
+    length += piece.length;
+    // Leaving the loop cancels the rest of the download.
+    if (length > maxBytes) return null;
+    pieces.push(piece);
+  }
+  return Buffer.concat(pieces);
 }

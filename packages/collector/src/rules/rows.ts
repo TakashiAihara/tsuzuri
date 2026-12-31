@@ -1,6 +1,6 @@
 import { type FetchedItem, type FieldRules, type RawItem, rawItemSchema } from "@tsuzuri/core";
 
-import type { FetchedDocument } from "../fetch-document.ts";
+import type { ReadableDocument } from "../read-apart.ts";
 import { compileFields, type SelectorLanguage } from "./fields.ts";
 
 /** What a document was split into, with the fields of each row filled in. */
@@ -16,7 +16,7 @@ export type RowItems = {
 export type RowReader = {
   /** The Accept header, for a site that has the same thing in several formats. */
   accept: string;
-  read: (document: FetchedDocument, fetchedAt: Date) => RowItems;
+  read: (document: ReadableDocument, fetchedAt: Date) => RowItems;
 };
 
 /** A document split into rows, by whatever way its format has. */
@@ -40,7 +40,7 @@ export function compileRowReader<Row>(options: {
   allowEmpty: boolean;
   fields: FieldRules;
   language: SelectorLanguage<Row>;
-  split: (document: FetchedDocument) => SplitDocument<Row>;
+  split: (document: ReadableDocument) => SplitDocument<Row>;
   /** The row as it was, for the record. */
   deliver: (row: Row) => unknown;
 }): RowReader {

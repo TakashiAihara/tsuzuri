@@ -31,6 +31,7 @@ const replacementSchema = z.strictObject({
   pattern: z
     .string()
     .min(1)
+    .max(1000)
     .refine((pattern) => {
       try {
         new RegExp(pattern, "g");
@@ -39,7 +40,7 @@ const replacementSchema = z.strictObject({
         return false;
       }
     }, "not a regular expression"),
-  with: z.string(),
+  with: z.string().max(1000),
 });
 
 const fieldRuleShape = {
@@ -56,7 +57,7 @@ const fieldRuleShape = {
    */
   template: z.string().min(1).optional(),
   /** Changes to the value, in this order. Every match is replaced. */
-  replace: z.array(replacementSchema).min(1).optional(),
+  replace: z.array(replacementSchema).min(1).max(50).optional(),
 };
 
 /** `title: ".//h2"` is short for `title: { from: ".//h2" }`. */

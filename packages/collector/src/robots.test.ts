@@ -26,6 +26,12 @@ describe("parseRobots", () => {
     expect(parseRobots(text, "another").allows("/a")).toBe(false);
   });
 
+  test("a group for somebody else, or for nobody, is not ours", () => {
+    for (const agent of ["360Spider", "", "2"]) {
+      expect(allows(`User-agent: ${agent}\nDisallow: /`, "/a")).toBe(true);
+    }
+  });
+
   test("groups for one name are read together, and one group can have several names", () => {
     const text = [
       "user-agent: other",

@@ -66,7 +66,9 @@ function parseGroups(text: string): Group[] {
           groups.push(current);
           inHead = true;
         }
-        current.agents.push(value === "*" ? "*" : productToken(value));
+        // Theirs to name whom they like, "360Spider" or nobody.
+        const agent = value.split(/[\s/]/, 1)[0]?.toLowerCase();
+        if (agent) current.agents.push(agent);
         break;
       }
       case "allow":

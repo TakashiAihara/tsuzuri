@@ -18,11 +18,22 @@ const UNREADABLE: ReadonlySet<string> = new Set(["script", "style", "template", 
 const isElement = (node: HtmlNode): node is HtmlElement => "tagName" in node;
 const isText = (node: HtmlNode): node is HtmlText => node.nodeName === "#text";
 
+/** What starts on a line of its own, and so is not one word with what is before it. */
+const BLOCKS: ReadonlySet<string> = new Set(
+  (
+    "address article aside blockquote br dd div dl dt figcaption figure footer h1 h2 h3 h4 h5 h6 " +
+    "header hr li main nav ol p pre section table td th tr ul"
+  ).split(" "),
+);
+
 function collectText(node: HtmlNode, into: string[]): void {
   if (isText(node)) {
     into.push(node.value);
   } else if ("childNodes" in node && !UNREADABLE.has(node.nodeName)) {
+    const apart = BLOCKS.has(node.nodeName);
+    if (apart) into.push(" ");
     for (const child of node.childNodes) collectText(child, into);
+    if (apart) into.push(" ");
   }
 }
 
@@ -62,15 +73,14 @@ export type HtmlPage = {
  */
 export function parsePage(html: string, url: string): HtmlPage {
   const document = parse(html);
+  limitDepth(document);
   const tree = XNode.document<HtmlNode>(document);
   let base: string | null = null;
   let title: string | null = null;
 
-  // Not recursive: how deep a page is nested is up to the page.
-  const waiting: [XNode<HtmlNode>, HtmlNode[]][] = [[tree, document.childNodes]];
-  for (let next = waiting.pop(); next; next = waiting.pop()) {
-    const [parent, children] = next;
-    const below: typeof waiting = [];
+  // A node with all that is in it before the next: the tree counts them, and
+  // XPath goes by that for which comes first.
+  const append = (parent: XNode<HtmlNode>, children: HtmlNode[]): void => {
     for (const child of children) {
       if (isText(child)) {
         parent.appendText(child.value, child);
@@ -80,13 +90,36 @@ export function parsePage(html: string, url: string): HtmlPage {
         if (child.tagName === "base") base ??= attribute(child, "href");
         // The first is the page's; a drawing in the page can have its own.
         if (child.tagName === "title") title ??= textOf(child).trim() || null;
-        below.push([element, child.childNodes]);
+        append(element, child.childNodes);
       }
     }
-    // Last in, first out: the first child is looked into first.
-    waiting.push(...below.reverse());
-  }
+  };
+  append(tree, document.childNodes);
   return { tree, baseUrl: absolute(base ?? "", url) ?? url, title };
+}
+
+/** As deep as browsers go. Everything here and in XPath may then recurse. */
+const MAX_DEPTH = 512;
+
+/** What is nested deeper is put side by side, which is what browsers do with it. */
+function limitDepth(document: DefaultTreeAdapterTypes.Document): void {
+  const inside = (node: HtmlNode) => ("childNodes" in node ? node.childNodes : []);
+  let level: HtmlNode[] = [document];
+  for (let depth = 0; depth < MAX_DEPTH && level.length > 0; depth += 1) {
+    level = level.flatMap(inside);
+  }
+  for (const node of level) {
+    if (!isElement(node)) continue;
+    const flat: HtmlElement["childNodes"] = [];
+    const waiting = node.childNodes.toReversed();
+    for (let next = waiting.pop(); next; next = waiting.pop()) {
+      flat.push(next);
+      if (!isElement(next)) continue;
+      for (const child of next.childNodes.toReversed()) waiting.push(child);
+      next.childNodes = [];
+    }
+    node.childNodes = flat;
+  }
 }
 
 function attribute(element: HtmlElement, name: string): string | null {
@@ -111,14 +144,36 @@ const LAZY_ATTRIBUTES = ["data-src", "data-original", "data-lazy-src", "data-laz
  * script reads. No script runs here, so the placeholder is all there would be.
  */
 function imageAddress(img: HtmlElement): string | null {
-  for (const name of LAZY_ATTRIBUTES) {
-    const lazy = attribute(img, name);
-    if (lazy) return lazy;
-  }
   const src = attribute(img, "src");
-  if (src && !src.startsWith("data:")) return src;
-  const set = attribute(img, "data-srcset") ?? attribute(img, "srcset");
-  return set ? (/^[^\s,]\S*[^\s,]|^\S/.exec(set)?.[0] ?? null) : null;
+  return (
+    lateAddress(img) ??
+    firstOfSet(attribute(img, "data-srcset")) ??
+    (src?.startsWith("data:") ? null : src) ??
+    firstOfSet(attribute(img, "srcset"))
+  );
+}
+
+function lateAddress(element: HtmlElement): string | null {
+  for (const name of LAZY_ATTRIBUTES) {
+    const value = attribute(element, name);
+    // `data-lazy="true"` only says that there is something to load late.
+    if (value && /[/.]/.test(value) && !value.startsWith("data:")) return value;
+  }
+  return null;
+}
+
+/** `a.png 1x, b.png 2x` as its addresses and what is said of each. */
+function parseSet(set: string): { address: string; size: string }[] {
+  // An address ends at a space and may have commas in it, as image services do.
+  return [...set.matchAll(/([^\s,]\S*)([^,]*),?/g)].map(([, address = "", size = ""]) =>
+    address.endsWith(",")
+      ? { address: address.replace(/,+$/, ""), size: "" }
+      : { address, size: size.trim() },
+  );
+}
+
+function firstOfSet(set: string | null): string | null {
+  return set === null ? null : (parseSet(set)[0]?.address ?? null);
 }
 
 function findImage(node: HtmlNode): string | null {
@@ -143,10 +198,16 @@ export function meaningOf(
 ): string {
   const element = node.origin;
   if (element === null || !isElement(element)) return node.text;
-  if (purpose === "url") return attribute(element, "href") ?? "";
-  if (purpose === "image") return findImage(element) ?? "";
+  if (purpose === "url") return attribute(element, "href") ?? writtenAddress(element);
+  if (purpose === "image") return findImage(element) ?? writtenAddress(element);
   if (purpose === "date") return attribute(element, "datetime") ?? textOf(element);
   return textOf(element);
+}
+
+/** An address that is there to be read. Any other text is no address, but a slip. */
+function writtenAddress(element: HtmlElement): string {
+  const text = textOf(element).trim();
+  return /^(?:https?:\/)?\/\S+$/i.test(text) ? text : "";
 }
 
 const ADDRESS_ATTRIBUTES: ReadonlySet<string> = new Set(["href", "src", "poster"]);
@@ -177,10 +238,20 @@ export function escapeText(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+/** What a page may show late. */
+const EMBEDDED: ReadonlySet<string> = new Set(["img", "iframe", "video", "audio", "source"]);
+
 function tidyCopy(node: HtmlElement, baseUrl: string): HtmlElement | null {
   if (UNREADABLE.has(node.tagName)) return null;
+  const lazySet = attribute(node, "data-srcset");
   const attrs = node.attrs
-    .filter(({ name }) => !name.startsWith("on") && !LAZY_ATTRIBUTES.includes(name))
+    .filter(
+      ({ name }) =>
+        !name.startsWith("on") &&
+        !LAZY_ATTRIBUTES.includes(name) &&
+        name !== "data-srcset" &&
+        !(name === "srcset" && lazySet),
+    )
     .map((attr) => {
       if (ADDRESS_ATTRIBUTES.has(attr.name) && !attr.value.startsWith("#")) {
         return { ...attr, value: absolute(attr.value.trim(), baseUrl) ?? attr.value };
@@ -188,8 +259,9 @@ function tidyCopy(node: HtmlElement, baseUrl: string): HtmlElement | null {
       if (attr.name === "srcset") return { ...attr, value: absoluteSet(attr.value, baseUrl) };
       return attr;
     });
-  if (node.tagName === "img") {
-    const address = imageAddress(node);
+  if (lazySet) attrs.push({ name: "srcset", value: absoluteSet(lazySet, baseUrl) });
+  if (EMBEDDED.has(node.tagName)) {
+    const address = node.tagName === "img" ? imageAddress(node) : lateAddress(node);
     const src = address === null ? null : absolute(address, baseUrl);
     if (src !== null) {
       const at = attrs.findIndex((attr) => attr.name === "src");
@@ -210,11 +282,7 @@ function tidyCopy(node: HtmlElement, baseUrl: string): HtmlElement | null {
 
 /** `a.png 1x, b.png 2x` with each address made absolute. */
 function absoluteSet(set: string, baseUrl: string): string {
-  return set
-    .split(/,\s+/)
-    .map((candidate) => {
-      const [address = "", ...size] = candidate.trim().split(/\s+/);
-      return [absolute(address, baseUrl) ?? address, ...size].join(" ");
-    })
+  return parseSet(set)
+    .map(({ address, size }) => `${absolute(address, baseUrl) ?? address} ${size}`.trim())
     .join(", ");
 }

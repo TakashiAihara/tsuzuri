@@ -111,6 +111,16 @@ describeIfDb("loader", () => {
       expect(await count("loaded_objects")).toBe(2);
     });
 
+    test("an image_url nothing should open is left out, and the item stays", async () => {
+      await put(KEY_1, [
+        itemRow(ID_A, { image_url: "javascript:alert(1)" }),
+        itemRow(ID_B, { image_url: "/relative.png" }),
+      ]);
+      expect(await loader().loadPending()).toMatchObject({ inserted: 2, rejected: 0 });
+      const rows = await handle.sql`SELECT image_url FROM items`;
+      expect(rows.map((row) => row.image_url)).toEqual([null, null]);
+    });
+
     test("reads an object written before image_url was a column beside one that has it", async () => {
       const { image_url: _added, ...before } = ITEM_SCHEMA;
       await storage.put(KEY_1, writeParquet([itemRow(ID_A)], before));

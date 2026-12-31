@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { RuleError } from "./fields.ts";
-import { compileXPath, XNode, type XPathOptions } from "./xpath.ts";
+import { compileXPath, pathFromTop, selectsFromTop, XNode, type XPathOptions } from "./xpath.ts";
 
 function tree(): XNode {
   const item = XNode.document().appendElement("item");
@@ -34,6 +34,7 @@ describe("compileXPath", () => {
     ["normalize-space(Title)", "Hello"],
     ["substring-after(media:thumbnail/@url, 'u')", "1"],
     ["count(*)", "3"],
+    ["4-count(*)", "1"],
   ])("%s", (expression, expected) => {
     expect(evaluate(expression)).toEqual(expected);
   });
@@ -57,5 +58,38 @@ describe("compileXPath", () => {
 
   test("a bracket in a text is not a call", () => {
     expect(() => compileXPath("a[contains(., 'f(x)') and (b or c)]/child::text()")).not.toThrow();
+  });
+});
+
+describe("where a path starts", () => {
+  test.each([
+    ["//h2", "//h2"],
+    ["/html/body", "/html/body"],
+    [".//h3 | //h2", "//h2"],
+    ["normalize-space(//h2)", "//h2"],
+    ["concat(a, '/', //h2)", "//h2"],
+    [".//a[contains(@href, 'x') and //h1]", "//h1"],
+    ["a/b//c", null],
+    ["*//c", null],
+    ["a[1]/b", null],
+    ["text()/..", null],
+    ["'//h2'", null],
+    ["(//h1)[1]", null],
+    ["(//h1 | //h2)[1]", null],
+    ["normalize-space((//h1)[1])", null],
+  ])("in %s, from the top: %p", (expression, path) => {
+    expect(pathFromTop(expression)).toBe(path);
+  });
+
+  test.each([
+    ["(//h1)[1]", true],
+    ["(//h1)[1]/a/@href", true],
+    ["(//title)", true],
+    ["(//h1)[1] | .//a", false],
+    ["(//h1)[1] = .//a", false],
+    ["(.//h1)[1]", false],
+    ["(a)[1]", false],
+  ])("%s finds the same from anywhere: %p", (expression, same) => {
+    expect(selectsFromTop(expression)).toBe(same);
   });
 });
