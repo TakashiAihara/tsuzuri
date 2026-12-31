@@ -105,6 +105,7 @@ describe("noticing that the rules no longer fit", () => {
     return fields.misfit(
       rows.map((row) => fields.fill(row, base, NOW)),
       NOW,
+      "https://example.com/news/",
     );
   };
 
@@ -135,6 +136,8 @@ describe("noticing that the rules no longer fit", () => {
     expect(misfit(rules, [{ u: "/log#v1" }, { u: "/log#v2" }])).toMatch(/the same page in all 2/);
     expect(misfit(rules, [{ u: "/log?v=1" }, { u: "/log?v=2" }])).toBeNull();
     expect(misfit(rules, [{ u: "/log#v1" }])).toBeNull();
+    expect(misfit(rules, [{ u: "1" }, { u: "https://example.com/news/1" }])).toMatch(/same page/);
+    expect(misfit(rules, [{ u: "1" }, { u: "/1" }])).toBeNull();
   });
 
   test("no rows at all are not", () => {

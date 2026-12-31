@@ -45,7 +45,7 @@ const PAGE = `<!doctype html><html><head><title>Example News</title></head><body
      one</h2></a><img src="data:image/gif;base64,AA" data-src="/img/1.png"><time>2026.12.30</time>
      <p>Short <b>one</b><script>x()</script></p>
      <div class="body"><p onclick="x()">Body <a href="2.html">two</a><img src="/blank.gif" data-original="b.png"
-       srcset="b.png 1x, b2.png 2x"><script>bad()</script></p></div>
+       srcset="b.png, b2.png 2x"><script>bad()</script></p></div>
   <li><a href="/2.html"><h2>Second</h2></a><time datetime="2026-12-31T10:00:00+09:00">3 hours ago</time>
 </ul></body></html>`;
 
@@ -81,7 +81,7 @@ describe("a page with an XPath rule", () => {
       contentHtml:
         '<div class="body"><p>Body <a href="https://example.com/news/2.html">two</a>' +
         '<img src="https://example.com/news/b.png" ' +
-        'srcset="https://example.com/news/b.png 1x, https://example.com/news/b2.png 2x"></p></div>',
+        'srcset="https://example.com/news/b.png, https://example.com/news/b2.png 2x"></p></div>',
     });
     expect((delivered as { html: string }).html).toStartWith(
       '<li><a href="1.html?utm_source=top">',
@@ -204,6 +204,8 @@ describe("a page with an XPath rule", () => {
     ['<img src="/blank.gif" data-srcset="/a.png 1x, /b.png 2x">', "https://example.com/a.png"],
     ['<img srcset="/w_1,h_2/a.png 1x,/b.png 2x">', "https://example.com/w_1,h_2/a.png"],
     ['<img src="/a.png" data-srcset="data:image/gif;base64,AA 1x">', "https://example.com/a.png"],
+    ['<img srcset="data:image/gif;base64,AA, /b.png 2x">', "https://example.com/b.png"],
+    ['<img srcset="data:image/gif;base64,AA , /b.png 2x">', "https://example.com/b.png"],
     ["<span>https://img.example/a.png</span>", "https://img.example/a.png"],
     ["<span>a picture</span>", null],
   ])("the picture in %s", async (inside, image) => {

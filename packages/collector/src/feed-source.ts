@@ -186,7 +186,7 @@ export function readFeed(rule: FeedRule, document: ReadableDocument): ReadResult
 
   const fetchedAt = new Date();
   const items = toRawItems(entries, fields, fetchedAt);
-  const misfit = fields?.misfit(items, fetchedAt);
+  const misfit = fields?.misfit(items, fetchedAt, baseUrl);
   if (misfit) return { error: misfit };
   return openable(items, baseUrl, { required: rule.fields?.url !== undefined });
 }

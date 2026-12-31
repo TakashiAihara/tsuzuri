@@ -249,6 +249,8 @@ export function createFetcher(options: FetcherOptions): Fetcher {
     } catch (error) {
       // Given up on by whoever asked, which says nothing about the site.
       if (signal.aborted) throw error;
+      // RFC 9309, 2.3.1.2: after five redirects it counts as one that is not
+      // there. It is sites without one that send every address in circles.
       if (error instanceof TooManyRedirectsError) {
         return { rules: ALLOW_ALL, until: until(ROBOTS_TTL_MS) };
       }
