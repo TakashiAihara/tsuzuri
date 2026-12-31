@@ -1,8 +1,8 @@
-import { Link, useRouterState } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { ChevronRight, CircleHelp, Inbox, Star, TriangleAlert } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
-import { scopeLink, useGo, useReaderSearch } from "../address.ts";
+import { scopeLink, useCurrentScope, useGo, useReaderSearch } from "../address.ts";
 import { cn } from "../cn.ts";
 import { run, useCommands } from "../commands.ts";
 import { overlay } from "../data/overlay.ts";
@@ -213,18 +213,4 @@ function Trouble({ node }: { node: FeedNode }) {
       />
     </span>
   );
-}
-
-function useCurrentScope(): Scope | null {
-  const params = useRouterState({ select: (state) => state.matches.at(-1) });
-  switch (params?.routeId) {
-    case "/":
-      return ALL;
-    case "/label/$label":
-      return { kind: "label", label: (params.params as { label: string }).label };
-    case "/feed/$id":
-      return { kind: "feed", id: (params.params as { id: string }).id };
-    default:
-      return null;
-  }
 }

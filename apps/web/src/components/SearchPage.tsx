@@ -5,7 +5,13 @@ import { type FormEvent, useEffect, useRef } from "react";
 import { searchScope, useChangeSearch, useReaderSearch } from "../address.ts";
 import { useCommands } from "../commands.ts";
 import { markMany, marks, withMarks } from "../data/marks.ts";
-import { type ReaderItem, searchQuery } from "../data/queries.ts";
+import {
+  queryClient,
+  type ReaderItem,
+  searchQuery,
+  sourcesQuery,
+  unreadQuery,
+} from "../data/queries.ts";
 import { views } from "../data/settings.ts";
 import { useStore } from "../data/store.ts";
 import { t } from "../i18n.ts";
@@ -46,6 +52,8 @@ export function SearchPage() {
     },
     refresh: () => {
       refetch();
+      queryClient.invalidateQueries(sourcesQuery);
+      queryClient.invalidateQueries(unreadQuery);
     },
     markAllRead: () => markItems(items),
     mode: ({ mode }) => views.set((current) => changeView(current, ALL, { mode })),
@@ -77,7 +85,7 @@ export function SearchPage() {
             type="search"
             name="q"
             defaultValue={q}
-            placeholder={t.searchPlaceholder}
+            placeholder={scope.kind === "all" ? t.searchPlaceholder : t.searchIn(scopeName)}
             aria-label={t.search}
             enterKeyHint="search"
             className="h-9 min-w-0 grow bg-transparent text-base outline-none placeholder:text-muted-foreground"

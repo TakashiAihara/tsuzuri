@@ -26,6 +26,7 @@ Scope and show are in the address, with the open article, so a list can be bookm
 - What is marked is shown at once and sent behind it. It is kept beside what the daemon answered and laid over it (`src/data/marks.ts`), so an answer that was already on its way does not undo it, and a mark that could not be saved falls back to what the daemon has.
 - Marking a list read (`Shift+A`) covers all of it, loaded or not, up to the moment the list was fetched. In a starred list it covers what is loaded, because the daemon marks by label, feed and time and not by star. There is no question before it, because `Z` takes it back, except for what was opened since.
 - When an unread list has nothing left, it offers the next label or feed that has, and `J` goes there. Read to its end one by one, it says so first, and the next `J` goes. A key that is held down stops at the end.
+- `/` searches within the label or feed it is pressed in, says so, and offers everything beside it.
 - A page that cannot be loaded leaves the list as it is and offers to try again below it.
 
 ## Display (target feature 4)

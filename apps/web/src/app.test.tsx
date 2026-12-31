@@ -422,6 +422,17 @@ test("/ on a search page keeps the question", async () => {
   expect(document.activeElement?.getAttribute("type")).toBe("search");
 });
 
+test("/ in a label searches the label, and one press widens it to everything", async () => {
+  visit("/ui/label/Tech");
+  await shows("Article 0");
+  await press("/");
+  const everywhere = await testing.screen.findByRole("button", { name: "Search everywhere" });
+  expect(location.search).toBe("?label=Tech");
+  await testing.act(async () => everywhere.click());
+  await eventually(() => expect(location.search).toBe(""));
+  expect(location.pathname).toBe("/ui/search");
+});
+
 test("read to its end, a list says where it goes on, and goes there on another press", async () => {
   daemon.items.splice(3);
   visit("/ui/label/Tech");

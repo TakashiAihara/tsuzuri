@@ -1,8 +1,8 @@
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 
 import { overlay } from "./data/overlay.ts";
 import { fetchAnew } from "./data/queries.ts";
-import { type Scope, SHOWS, type Show } from "./reading/scope.ts";
+import { ALL, type Scope, SHOWS, type Show } from "./reading/scope.ts";
 import { isOneOf } from "./reading/view.ts";
 
 /**
@@ -59,6 +59,21 @@ export function scopeLink(scope: Scope, show?: Show) {
       return { to: "/label/$label", params: { label: scope.label }, search } as const;
     case "feed":
       return { to: "/feed/$id", params: { id: scope.id }, search } as const;
+  }
+}
+
+/** What is being read, or null on a page that is about something else. */
+export function useCurrentScope(): Scope | null {
+  const params = useRouterState({ select: (state) => state.matches.at(-1) });
+  switch (params?.routeId) {
+    case "/":
+      return ALL;
+    case "/label/$label":
+      return { kind: "label", label: (params.params as { label: string }).label };
+    case "/feed/$id":
+      return { kind: "feed", id: (params.params as { id: string }).id };
+    default:
+      return null;
   }
 }
 

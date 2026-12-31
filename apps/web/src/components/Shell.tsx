@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { type CSSProperties, type ReactNode, useEffect } from "react";
 
-import { type ReaderSearch, useGo } from "../address.ts";
+import { type ReaderSearch, useCurrentScope, useGo } from "../address.ts";
 import { run, useCommands, useKeyboard } from "../commands.ts";
 import { undo } from "../data/marks.ts";
 import { overlay } from "../data/overlay.ts";
@@ -23,6 +23,7 @@ import { Sidebar } from "./Sidebar.tsx";
 export function Shell({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const go = useGo();
+  const here = useCurrentScope();
   const over = useStore(overlay);
   const text = TEXT_STEPS[useStore(textStep)] ?? 1;
   const isWide = useMediaQuery("(min-width: 1024px)");
@@ -38,7 +39,14 @@ export function Shell({ children }: { children: ReactNode }) {
       goStarred: () => go(ALL, "starred"),
       jump: ({ to }) => overlay.set({ kind: "jump", to }),
       help: () => overlay.set({ kind: "help" }),
-      search: () => navigate({ to: "/search" }),
+      search: () =>
+        navigate({
+          to: "/search",
+          search: {
+            ...(here?.kind === "label" ? { label: here.label } : {}),
+            ...(here?.kind === "feed" ? { feed: here.id } : {}),
+          },
+        }),
       undo,
       textLarger: () => changeText(1),
       textSmaller: () => changeText(-1),
