@@ -388,7 +388,8 @@ function screenEnd(): number {
 /** Presses closer together than this are a run through the list, and not an answer. */
 const QUICK_MS = 300;
 
-const CARDS = "grid grid-cols-[repeat(auto-fill,minmax(min(100%,16rem),1fr))] gap-3 p-3";
+const CARDS =
+  "grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-x-4 gap-y-2 p-3 md:p-4";
 
 function pageBy(direction: 1 | -1): void {
   // Less than a screen, so that the last lines read are still there.
@@ -425,7 +426,11 @@ const Entry = memo(function Entry(props: {
         aria-current={isCurrent ? "true" : undefined}
         className={cn(
           "scroll-mb-4",
-          isCurrent && "shadow-[inset_3px_0_0_var(--primary)]",
+          // A picture would cover a mark along the edge.
+          isCurrent &&
+            (mode === "card" && !inPlace
+              ? "rounded-lg ring-2 ring-primary ring-offset-4 ring-offset-background"
+              : "shadow-[inset_3px_0_0_var(--primary)]"),
           isOpen && mode === "column" && "bg-accent",
           inPlace && mode === "card" && "col-span-full rounded-lg border border-border",
         )}

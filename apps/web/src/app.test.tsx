@@ -683,3 +683,20 @@ test("the starred list of a label is at the label", async () => {
   const at = document.querySelector("nav [aria-current=page]");
   expect(at?.textContent).toContain("Tech");
 });
+
+test("a card is its picture, and has the first lines where there is none", async () => {
+  Object.assign(daemon.items[0] as ItemSummary, {
+    summary: "Lines of 0",
+    imageUrl: "https://e.example/0.jpg",
+  });
+  Object.assign(daemon.items[1] as ItemSummary, { summary: "Lines of 1" });
+  visit("/ui/");
+  await shows("Article 0");
+  await press("4");
+  await shows("Lines of 1");
+  expect(testing.screen.queryByText("Lines of 0")).toBeNull();
+  const picture = document.querySelector('img[src="https://e.example/0.jpg"]') as HTMLElement;
+  // It may be gone from where it was.
+  testing.fireEvent.error(picture);
+  await shows("Lines of 0");
+});
