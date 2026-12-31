@@ -93,6 +93,24 @@ export {
   type SubscriptionEvent,
 } from "./subscription.ts";
 export {
+  foldTagging,
+  isTagged,
+  normalizeTagName,
+  TAG_ITEM_KINDS,
+  type Tag,
+  type TagChange,
+  type TagDecision,
+  type TagDecisionState,
+  type TagEvent,
+  type Tagging,
+  type TagItemEvent,
+  type TagState,
+  type TagValue,
+  tagKey,
+  undoneDecision,
+  undoneTag,
+} from "./tag.ts";
+export {
   type FetchResult,
   type NormalizedItem,
   type OpmlOutline,

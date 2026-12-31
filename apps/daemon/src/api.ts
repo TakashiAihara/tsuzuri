@@ -32,7 +32,8 @@ import type { ClusteringService } from "./enrich/clustering.ts";
 import type { EmbeddingService } from "./enrich/embeddings.ts";
 import { EnrichmentPreconditionError, type EnrichmentService } from "./enrich/enrichment.ts";
 import { InterestPreconditionError, type InterestService } from "./enrich/interest.ts";
-import { type ItemStates, ItemStatesNotReadyError } from "./item-state.ts";
+import type { ItemStates } from "./item-state.ts";
+import { NotReadyError } from "./journal.ts";
 import type { LoadRunner } from "./load/runner.ts";
 import { parseOpml, renderOpml } from "./opml.ts";
 import { refuseCrossSiteWrites } from "./same-site.ts";
@@ -216,7 +217,7 @@ export function createApi(deps: ApiDeps) {
     // The change could not be recorded, which says nothing about the request.
     const unavailable =
       error instanceof SubscriptionStorageError ||
-      error instanceof ItemStatesNotReadyError ||
+      error instanceof NotReadyError ||
       error instanceof SpoolError;
     const status = unavailable ? 503 : 500;
     return c.json({ error: error.message }, status);
