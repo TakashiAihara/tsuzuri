@@ -10,7 +10,8 @@
   "scripts": {
     "lint": "biome check .",
     "format": "biome check --write .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p apps/web",
+    "build": "bun run --filter @tsuzuri/web build",
     "test": "bun test",
     "db:up": "docker compose up -d postgres",
     "db:down": "docker compose down",
