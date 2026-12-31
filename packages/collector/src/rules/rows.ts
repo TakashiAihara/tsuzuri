@@ -54,7 +54,9 @@ export function compileRowReader<Row>(options: {
         delivered: shortEnough(options.deliver(row)),
       }));
       const misfit =
-        rows.length === 0 && !options.allowEmpty ? emptiness() : fields.misfit(items, fetchedAt);
+        rows.length === 0 && !options.allowEmpty
+          ? emptiness()
+          : fields.misfit(items, fetchedAt, baseUrl);
       return { items, baseUrl, misfit };
     },
   };

@@ -175,12 +175,13 @@ function lateAddress(element: HtmlElement): string | null {
 
 /** `a.png 1x, b.png 2x` as its addresses and what is said of each. */
 function parseSet(set: string): { address: string; size: string }[] {
-  // An address ends at a space and may have commas in it, as image services do.
-  return [...set.matchAll(/([^\s,]\S*)([^,]*),?/g)].map(([, address = "", size = ""]) =>
-    address.endsWith(",")
-      ? { address: address.replace(/,+$/, ""), size: "" }
-      : { address, size: size.trim() },
-  );
+  // An address may have commas in it, as those of image services do, and ends at
+  // a space. With a comma before that space, nothing is said of it.
+  const candidate = /([^\s,]\S*?)(?:(?<!,),+(?=\s|$)|\s+([^,]*)(?:,|$)|$)/g;
+  return [...set.matchAll(candidate)].map(([, address = "", size = ""]) => ({
+    address,
+    size: size.trim(),
+  }));
 }
 
 function firstOfSet(set: string | null): string | null {
