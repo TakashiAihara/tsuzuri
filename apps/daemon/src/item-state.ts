@@ -40,11 +40,10 @@ import { createSpool, createWriteThrough } from "./spool.ts";
 export type ItemStatesDeps = {
   sql: postgres.Sql;
   storage: Storage;
-  /**
-   * Where events wait for storage, on a disk that outlives the process. Null
-   * when there is none: each change is then written to storage right away.
-   */
-  spoolDir: string | null;
+  /** Where events wait for storage. On a disk that outlives the process. */
+  spoolDir: string;
+  /** False when there is no such disk: each change then goes to storage right away. */
+  spooled?: boolean;
   log: (message: string) => void;
   now?: () => Date;
   flushIntervalMs?: number | undefined;
@@ -70,10 +69,9 @@ export function createItemStates(deps: ItemStatesDeps) {
   const flushIntervalMs = deps.flushIntervalMs ?? FLUSH_INTERVAL_MS;
   // Named after the storage, so that a daemon started on another one from the
   // same directory neither takes these events there nor drops them.
-  const { spoolDir } = deps;
+  const { spoolDir, spooled = true } = deps;
   const spoolName = `item-state-${sha256(storage.describe()).slice(0, 12)}.jsonl`;
-  const spool =
-    spoolDir === null ? createWriteThrough(storage, now) : createSpool(join(spoolDir, spoolName));
+  const spool = spooled ? createSpool(join(spoolDir, spoolName)) : createWriteThrough(storage, now);
 
   /**
    * Two queues. `local` holds what touches the spool or item_state, and never
@@ -122,11 +120,23 @@ export function createItemStates(deps: ItemStatesDeps) {
    * to know, so they are only pointed out.
    */
   const reportOtherSpools = async (): Promise<void> => {
-    if (spoolDir === null) return;
-    for (const name of await readdir(spoolDir)) {
-      if (name === spoolName || !/^item-state-[0-9a-f]{12}\.jsonl$/.test(name)) continue;
+    const names = await readdir(spoolDir).catch((error: unknown) => {
+      // Without a spool there is usually no directory either.
+      if (!spooled) return [];
+      throw error;
+    });
+    for (const name of names) {
+      if ((spooled && name === spoolName) || !/^item-state-[0-9a-f]{12}\.jsonl$/.test(name))
+        continue;
       const path = join(spoolDir, name);
       if ((await stat(path)).size === 0) continue;
+      if (name === spoolName) {
+        log(
+          `${path} holds marks that are not in ${storage.describe()} yet, and SPOOL_ENABLED is false; ` +
+            "start the daemon once with SPOOL_ENABLED=true to write them",
+        );
+        continue;
+      }
       log(
         `${path} holds marks that were made with another TSUZURI_STORAGE and are not in it yet; ` +
           `if it is this one under a new name, stop the daemon, append the file to ${spoolName}, delete it, start the daemon and run tsuzuri rebuild`,
@@ -145,7 +155,7 @@ export function createItemStates(deps: ItemStatesDeps) {
   const project = async (): Promise<number> => {
     // Read before `local`, so that no click waits for it: what is marked in the
     // meantime is still in the spool. Without a spool it would be in neither.
-    const before = spoolDir === null ? null : await readItemStateEvents(storage);
+    const before = spooled ? await readItemStateEvents(storage) : null;
     return local(async () => {
       const events = before ?? (await readItemStateEvents(storage));
       const all = [...events, ...spool.pending()];
@@ -248,7 +258,7 @@ export function createItemStates(deps: ItemStatesDeps) {
     // The one case in which a mark waits for storage. Without a spool every one
     // does, and the first must not get there before the marks from before there
     // were events: see settle().
-    if (spoolDir === null || (await mayLackEverything())) {
+    if (!spooled || (await mayLackEverything())) {
       await open().catch((error: unknown) => {
         throw new ItemStatesNotReadyError(
           `nothing can be marked before earlier marks were looked for in ${storage.describe()}: ${describe(error)}`,
