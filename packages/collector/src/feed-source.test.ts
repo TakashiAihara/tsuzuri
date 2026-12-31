@@ -163,9 +163,23 @@ describe("feedSource: the picture of an entry", () => {
       "an enclosure that is a picture, not the audio beside it",
       '<enclosure url="https://e.com/a.mp3" type="audio/mpeg"/><enclosure url="https://e.com/a.png?x=1&amp;y=2" type="image/png"/>',
     ],
+    [
+      "the next one when the first names no address",
+      '<media:thumbnail url=""/><media:content url="https://e.com/a.png?x=1&amp;y=2" type="image/png"/>',
+    ],
     ["a podcast's episode art", '<itunes:image href="https://e.com/a.png?x=1&amp;y=2"/>'],
   ])("takes %s", async (_name, elements) => {
     expect(await imageOf(rssWith(elements))).toBe("https://e.com/a.png?x=1&y=2");
+  });
+
+  test("reads it from Atom, where an enclosure is a link", async () => {
+    const link = '<link rel="enclosure" type="image/png" href="https://e.com/a.png"/>';
+    const result = await feedSource.fetchItems(context(xml(ATOM.replace("<id>", `${link}<id>`))));
+    if (result.status !== "fetched") throw new Error("expected fetched");
+    expect(result.items[0]).toMatchObject({
+      url: "https://example.com/posts/hello",
+      imageUrl: "https://e.com/a.png",
+    });
   });
 
   test("has none when the entry only shows one in its body", async () => {

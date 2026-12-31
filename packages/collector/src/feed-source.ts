@@ -93,17 +93,23 @@ function imageOf(entry: Record<string, unknown>): string | null {
   // JSON Feed.
   const own = text(entry.image) ?? text(entry.banner_image);
   if (own) return own;
+  const isImage = (item: Record<string, unknown>) =>
+    item["@_medium"] === "image" || String(item["@_type"] ?? "").startsWith("image/");
   // Media RSS, whose elements may sit in a group.
   for (const media of [entry, ...all(entry["media:group"])]) {
-    const isImage = (item: Record<string, unknown>) =>
-      item["@_medium"] === "image" || String(item["@_type"] ?? "").startsWith("image/");
-    const found =
-      all(media["media:thumbnail"])[0] ??
-      all(media["media:content"]).find(isImage) ??
-      all(media.enclosure).find(isImage);
-    const url = text(found?.["@_url"]);
-    if (url) return url;
+    const candidates = [
+      ...all(media["media:thumbnail"]),
+      ...all(media["media:content"]).filter(isImage),
+      ...all(media.enclosure).filter(isImage),
+    ];
+    for (const candidate of candidates) {
+      const url = text(candidate["@_url"]);
+      if (url) return url;
+    }
   }
+  // Atom, which writes an enclosure as one of the entry's links.
+  const enclosure = all(entry.link).find((link) => link["@_rel"] === "enclosure" && isImage(link));
+  if (enclosure) return text(enclosure["@_href"]);
   return text(all(entry["itunes:image"])[0]?.["@_href"]);
 }
 

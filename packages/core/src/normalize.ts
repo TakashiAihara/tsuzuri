@@ -52,7 +52,7 @@ export function normalizeItem(raw: RawItem, options: NormalizeOptions): Normaliz
     publishedAtEstimated,
     contentHtml: raw.contentHtml ? absolutizeHtml(raw.contentHtml, url) : null,
     summary: cleanText(raw.summary),
-    imageUrl: raw.imageUrl ? resolveImageUrl(raw.imageUrl, url) : null,
+    imageUrl: raw.imageUrl ? resolveImageUrl(raw.imageUrl, options.baseUrl) : null,
   };
 }
 
