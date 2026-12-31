@@ -911,7 +911,7 @@ export function createApi(deps: ApiDeps) {
   /** What is configured and what is not, so nobody debugs a component they never enabled. */
   app.get("/doctor", async (c) => {
     const extensions = await db.execute<{ extname: string; extversion: string }>(
-      sql`SELECT extname, extversion FROM pg_extension WHERE extname IN ('pgroonga', 'vector')`,
+      sql`SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'`,
     );
     const [counts] = await db
       .select({

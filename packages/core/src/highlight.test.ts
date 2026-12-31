@@ -1,0 +1,64 @@
+import { describe, expect, test } from "bun:test";
+
+import { searchSnippet } from "./highlight.ts";
+import { snippetToText } from "./snippet.ts";
+
+const mark = (text: string) => `<span class="keyword">${text}</span>`;
+
+describe("searchSnippet", () => {
+  test("wraps every match in the excerpt", () => {
+    expect(searchSnippet("Rust 1.90 is out. Rust!", ["rust"])).toBe(
+      `${mark("Rust")} 1.90 is out. ${mark("Rust")}!`,
+    );
+  });
+
+  test("escapes the article's own markup", () => {
+    const snippet = searchSnippet('Q&A <b> "Rust"', ["Rust"]);
+    expect(snippet).toBe(`Q&amp;A &lt;b&gt; &quot;${mark("Rust")}&quot;`);
+    expect(snippetToText(snippet)).toBe('Q&A <b> "Rust"');
+  });
+
+  test("a word matches whole, Japanese matches anywhere", () => {
+    expect(searchSnippet("He said AI", ["ai"])).toBe(`He said ${mark("AI")}`);
+    expect(searchSnippet("機械学習の論文", ["学習"])).toBe(`機械${mark("学習")}の論文`);
+    expect(searchSnippet("生成AIの話", ["生成ai"])).toBe(`${mark("生成AI")}の話`);
+  });
+
+  test("shows the text as written, whatever width it was searched in", () => {
+    expect(searchSnippet("新しいﾌﾞﾛｸﾞです", ["ブログ"])).toBe(`新しい${mark("ﾌﾞﾛｸﾞ")}です`);
+    expect(searchSnippet("㍿と株式会社", ["株式会社"])).toBe(`${mark("㍿")}と${mark("株式会社")}`);
+  });
+
+  test("a space beside a word does not count, as in the search", () => {
+    expect(searchSnippet("the iPhone 15 case", ["iphone15"])).toBe(`the ${mark("iPhone 15")} case`);
+  });
+
+  test("an unfinished word matches only on the second attempt", () => {
+    expect(searchSnippet("Rust is out", ["rus"])).toBeNull();
+    expect(searchSnippet("Rust is out", ["rus"], { prefix: true })).toBe(`${mark("Rus")}t is out`);
+  });
+
+  test("terms are text, not a pattern", () => {
+    expect(searchSnippet("C++ (2026)", ["c++", "(2026)", ".*"])).toBe(
+      `${mark("C++")} ${mark("(2026)")}`,
+    );
+  });
+
+  test("starts shortly before the first match and stays short", () => {
+    const text = `${"前置き。".repeat(100)}本題${"続き。".repeat(100)}`;
+    const shown = snippetToText(searchSnippet(text, ["本題"]));
+    expect(shown).toContain("本題");
+    expect(shown.indexOf("本題")).toBeLessThanOrEqual(30);
+    expect(shown.length).toBeLessThanOrEqual(120);
+  });
+
+  test("does not cut an emoji in half", () => {
+    const shown = searchSnippet(`${"😀".repeat(40)}x本題${"😀".repeat(80)}`, ["本題"]);
+    expect(shown?.isWellFormed()).toBe(true);
+  });
+
+  test("no match, no snippet", () => {
+    expect(searchSnippet("Rust", ["Go"])).toBeNull();
+    expect(searchSnippet("Rust", [])).toBeNull();
+  });
+});

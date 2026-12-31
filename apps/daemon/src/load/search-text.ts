@@ -1,4 +1,4 @@
-/** Strip markup down to the text pgroonga will index. */
+/** Strip markup down to the text that is searched. */
 export function toSearchText(
   title: string | null,
   html: string | null,

@@ -1,0 +1,131 @@
+# Running without a server
+
+Status: approved 2026-12-31. Step 1 is being built; the rest is plan.
+
+## Summary
+
+- The reader runs on Cloudflare R2 (the store of record), Neon (PostgreSQL) and Google Cloud Run (the daemon's code), all inside their free tiers, and nothing has to be kept up at home.
+- No feature is given up for it, with one exception: feeds and models that only a home network can reach.
+- PostgreSQL stays, so nearly all of the SQL does. What is rebuilt is full-text search, the way reads and stars are recorded, and the background loops.
+- Running everything on one machine as before stays supported, with the same code. It gets easier, because any PostgreSQL with pgvector will do.
+- Six steps, each leaving `main` working on a server as it does today. The server is turned off last.
+
+## Why this shape
+
+The wish was to stop running a server without losing features, for less than the 1,000 yen a month that the hosted reader it replaces costs.
+
+| Shape | Per month | Why not |
+|---|---|---|
+| **R2 + Neon + Cloud Run** | 0; about 3.40 USD once the database passes 1 GB | Chosen |
+| R2 + Supabase + Cloud Run | 0, then 25 USD | Has PGroonga, and the test suite passes on its image. But 500 MB is full at about 30,000 articles, and the next plan is the 25 USD one |
+| R2 + PlanetScale + Cloud Run | 5 USD | No free tier. The next candidate if Neon stops fitting |
+| R2 + Neon + Cloudflare Containers | about 6.70 USD | Needs a paid plan and a container that is always up |
+| R2 + D1 + Vectorize + Workers | 5 USD | All SQL and most of the daemon rewritten. Workers have no child processes, which rules that can hang need, and 10 ms of CPU on the free plan |
+
+Prices were read on the providers' own pages between October and December 2026.
+
+## Target shape
+
+```mermaid
+flowchart LR
+  SCH[Cloud Scheduler<br/>hourly] --> JOB
+  subgraph run [Cloud Run]
+    JOB[job<br/>collect, load, enrich]
+    SVC[service<br/>API and Web UI]
+  end
+  JOB -->|append| R2[(R2<br/>store of record)]
+  SVC -->|reads and stars| R2
+  R2 -->|load| JOB
+  JOB --> PG[(Neon<br/>derived store)]
+  SVC --> PG
+  YOU[browser, CLI, MCP] -->|sign-in in front| SVC
+```
+
+The daemon is one process that both writes (the loops) and answers. Apart, each can stop when it has nothing to do: the job ends, the service scales to zero, and Neon suspends after five minutes without a query.
+
+Cloud Run goes in the region of the database. A page costs several queries and one trip to the reader, so the short distance belongs between the first two.
+
+## What an article takes
+
+Measured 2026-12-31 through `applyItemObject`, on text cut to the shape of seven public feeds. All seven sent summaries only.
+
+| Bytes per article | Summary only (225 characters) | Full text (1,850 characters) |
+|---|---|---|
+| Row in `items` | 2,270 | 8,000 |
+| `item_sources` | 340 | 350 |
+| PGroonga index | 2,050, and 155 MB before the first article | about 12,000 |
+| Index of grams | 650 | 2,960 |
+| Embedding, 1,024 dimensions, `vector` with HNSW | 13,960 | 13,960 |
+| Embedding, 1,024 dimensions, `halfvec` without index | 2,970 | 2,970 |
+
+With 85% summaries and 15% full text (an assumption), 1 GB holds about 120,000 articles: over a year at 300 a day. AI summaries and translations are not counted.
+
+Two things follow. The embeddings are the largest part, not the article HTML, so moving the HTML to storage is not worth a second request for every article opened. And articles are not dropped from the database when it fills up, since they would vanish from search; 0.35 USD per GB and month is the better deal.
+
+## Features
+
+| Feature | |
+|---|---|
+| Fetching, subscriptions, labels, OPML, lists, Web UI | As it is |
+| Rules read in a process of their own (XPath) | As it is; a container has processes |
+| Clustering, interest scoring | As it is |
+| Summaries, translations, tags | As it is; which model is a setting |
+| Full-text search | Rebuilt in step 1. Finds the same articles |
+| Semantic search | Half precision, exact instead of approximate |
+| Reads and stars | Rebuilt in step 3 |
+| Subscriptions to a command's output (planned) | Only commands that are in the image |
+| CLI, MCP | An address and a credential to configure |
+| Feeds and models on a home network | Not reachable from the cloud |
+
+Two things feel different: the first page after a while waits for Cloud Run and Neon to wake, and sites see a cloud provider's address, which some may turn away.
+
+## Steps
+
+### 1. Search and embeddings on a stock PostgreSQL
+
+Neon does not offer PGroonga, and most managed PostgreSQL does not either.
+
+- Full-text search moves to a GIN index of grams, built by SQL functions in a migration: words whole, everything else in pairs of neighbouring characters. The index names candidates; whether an article matches, and its score, comes from counting the term in its text.
+- The rules follow what PGroonga did: NFKC and lower case, words match whole, a word may go on only when nothing has the whole one, terms joined with OR, score divided by the square root of the length.
+- It takes about a third of the room, and ranking no longer depends on the plan. `pgroonga_score()` was 0 for rows that came by any other way than its index.
+- What it costs is time on broad queries, because every candidate's text is read: 0.03 ms for a summary and 0.3 ms for a full article.
+- Embeddings become `halfvec` and lose the HNSW index.
+
+### 2. AI outputs in storage
+
+Step 7 of [the Parquet store](parquet-store-migration.md). Until then summaries, tags and embeddings live only in PostgreSQL, and moving to another database would lose them.
+
+### 3. Reads and stars without a local disk
+
+A container's disk does not outlive it, so the spool cannot hold what has been answered for. A setting makes the daemon write the event to storage before it answers. That is the round trip and the small object per click that step 4 of the Parquet store rejected for a daemon with a disk; the spool stays the default for those. The small objects make its step 5, compaction, worth having.
+
+### 4. The loops as a command that ends
+
+One command does one round: collect what is due, load, embed, cluster, score, enrich, within a time limit. The daemon's loops call the same code. A lock keeps two rounds from overlapping, because there may be one collector per storage. A setting keeps the service from starting any loop.
+
+The service keeps the subscription list in memory as the only writer of it, so there is at most one instance.
+
+### 5. Image and sign-in
+
+A container image published from CI, a setting for the credential that the CLI and MCP server send, and a guide. Who may come in is decided in front of the service (Cloud Run's Identity-Aware Proxy), since the daemon has no accounts.
+
+### 6. Switch over
+
+`tsuzuri rebuild` fills Neon from R2. Counts and search results are compared with the old installation, then its daemon is stopped. Fetching runs on one side only at any time. Going back is starting the old daemon again: the record is in the same bucket.
+
+## Decisions
+
+| # | Question | Decision |
+|---|---|---|
+| D1 | Shape | R2, Neon, Cloud Run |
+| D2 | Full-text search | Grams in PostgreSQL's own GIN index, PGroonga dropped. Rejected: Neon's tokenizer extension, which would tie the project to one provider |
+| D3 | Where models run | Embeddings on Workers AI, which has the bge-m3 in use today. Summaries and translations after comparing their quality |
+| D4 | Running it all on one machine | Stays supported by the same code |
+| D5 | How often new articles arrive | Hourly, which is the default interval of a feed today |
+| D6 | When 1 GB is full | Pay Neon by use |
+
+## Not yet known
+
+- How the real Neon, Cloud Run and Workers AI behave. Everything measured here ran in containers with their versions or limits.
+- How long one round takes with 188 subscriptions. The free tier has room for about five minutes every hour.
+- How many articles a day arrive.

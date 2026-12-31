@@ -126,7 +126,7 @@ describeIfDb("hybridSearch", () => {
     });
 
     test("length normalisation puts the short article about a term above the long one mentioning it", async () => {
-      // PGroonga scores raw term frequency, so without the sqrt(length)
+      // The count is raw term frequency, so without the sqrt(length)
       // correction this ordering is not guaranteed by anything.
       const { hits } = await search({ terms: ["Rust"] });
       const ids = hits.map((h) => h.id);
@@ -134,15 +134,14 @@ describeIfDb("hybridSearch", () => {
     });
 
     test("a Japanese substring query matches inside an unspaced phrase", async () => {
-      // The reason PGroonga is a hard dependency: tsvector would tokenise
-      // 機械学習の論文まとめ as one term and find nothing for 機械学習.
+      // The reason for grams: PostgreSQL's own parser takes 機械学習の論文まとめ
+      // as one word and finds nothing for 機械学習.
       const { hits } = await search({ terms: ["機械学習"] });
       expect(hits.map((h) => h.id)).toContain("ja-ml");
     });
 
     test("terms are OR'd, so a multi-word query still returns something", async () => {
-      // Space-separated is an implicit AND in PGroonga; an agent's phrasing
-      // would otherwise come back empty.
+      // Requiring all of them would leave an agent's phrasing empty-handed.
       const { hits } = await search({ terms: ["Rust", "機械学習", "sourdough"] });
       const ids = hits.map((h) => h.id);
       expect(ids).toContain("short-rust");
@@ -151,10 +150,8 @@ describeIfDb("hybridSearch", () => {
     });
 
     test("query syntax typed by a user is literal, not operators", async () => {
-      // pgroonga_query_escape neutralises these; the query must not error and
-      // must not be interpreted.
-      const { hits } = await search({ terms: ["(OR)", "-Rust", '"quoted"'] });
-      expect(Array.isArray(hits)).toBe(true);
+      const syntax = ["(OR)", "-Rust", '"quoted"', "it's", "a\\b", "Rust:*", "!Rust", "&", "|"];
+      expect((await search({ terms: syntax })).hits).toEqual([]);
     });
 
     test("no terms yields no hits rather than everything", async () => {
@@ -179,10 +176,6 @@ describeIfDb("hybridSearch", () => {
   });
 
   describe("scores survive every filter combination", () => {
-    // The silent failure mode of this whole feature: pgroonga_score() returns 0
-    // for rows the planner did not fetch through the PGroonga index. Results
-    // stay correct, ranking collapses, and nothing raises an error. These cases
-    // exist to catch a plan regression rather than a logic bug.
     const cases: { name: string; options: Record<string, unknown> }[] = [
       { name: "no filters", options: {} },
       { name: "since", options: { since: new Date("2026-08-01T00:00:00Z") } },
@@ -204,10 +197,12 @@ describeIfDb("hybridSearch", () => {
       });
     }
 
-    test("raw text scores are non-zero, which is what a lost index scan destroys", async () => {
+    test("raw text scores are counts of the term", async () => {
       const scores = await textScores(handle.sql, ["Rust"]);
-      expect(scores.length).toBeGreaterThan(0);
-      expect(scores.every((row) => row.score > 0)).toBe(true);
+      expect(scores).toEqual([
+        { id: "long-mentions-rust", score: 5 },
+        { id: "short-rust", score: 2 },
+      ]);
     });
   });
 
@@ -326,5 +321,107 @@ describeIfDb("hybridSearch", () => {
       });
       expect(hits).toHaveLength(2);
     });
+  });
+});
+
+/** What counts as a match, one text at a time. */
+describeIfDb("matching", () => {
+  let handle: ReturnType<typeof createDatabase>;
+
+  beforeAll(async () => {
+    handle = createDatabase({ url: DATABASE_URL as string, max: 2 });
+    await handle.sql.unsafe("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
+    await migrate(handle.sql);
+  });
+
+  afterAll(async () => {
+    await handle?.close();
+  });
+
+  /** Which of the texts the term finds, asking the index and then every row. */
+  async function found(term: string, texts: string[]): Promise<string[]> {
+    const { sql } = handle;
+    await sql`DELETE FROM items`;
+    for (const text of texts) {
+      await sql`
+        INSERT INTO items (id, url, canonical_url, published_at, search_text)
+        VALUES (${text}, ${text}, ${text}, now(), ${text})
+      `;
+    }
+    const answers: string[][] = [];
+    for (const scan of ["enable_seqscan", "enable_bitmapscan"]) {
+      const { hits } = await sql.begin(async (tx) => {
+        await tx.unsafe(`SET LOCAL ${scan} = off`);
+        return hybridSearch(tx as unknown as typeof sql, {
+          terms: [term],
+          limit: 50,
+          userId: DEFAULT_USER_ID,
+        });
+      });
+      answers.push(texts.filter((text) => hits.some((hit) => hit.id === text)));
+      // The excerpt follows the same rules, so what is found is also shown.
+      for (const hit of hits) expect(hit.snippet).toContain('<span class="keyword">');
+    }
+    expect(answers[1]).toEqual(answers[0] as string[]);
+    return answers[0] as string[];
+  }
+
+  const cases: { name: string; term: string; yes: string[]; no: string[] }[] = [
+    {
+      name: "a word is not found inside another",
+      term: "AI",
+      yes: ["生成AIの話", "ai", "(AI)", "AI2026"],
+      no: ["He said so", "email", "AIR"],
+    },
+    {
+      name: "having every pair of characters is not having the term",
+      term: "東京都",
+      yes: ["東京都の天気"],
+      no: ["東京と京都", "京都"],
+    },
+    { name: "one character", term: "猫", yes: ["猫が好き", "黒猫", "猫"], no: ["犬"] },
+    { name: "width and case", term: "ブログ", yes: ["ﾌﾞﾛｸﾞ", "ブログ"], no: ["プログ"] },
+    { name: "full-width letters", term: "ｒｕｓｔ", yes: ["Rust 1.90"], no: ["trust"] },
+    {
+      name: "letters and digits, with and without a space",
+      term: "iPhone15",
+      yes: ["iPhone 15 Pro", "iphone15"],
+      no: ["iPhone 1", "iPhone 150"],
+    },
+    { name: "symbols", term: "C++", yes: ["C++ and C", "c++20"], no: ["C#", "C"] },
+    { name: "a version", term: "1.90", yes: ["Rust 1.90"], no: ["1.9", "190"] },
+    { name: "accents", term: "café", yes: ["Café au lait"], no: ["cafe", "caf"] },
+    { name: "Cyrillic", term: "москва", yes: ["Москва"], no: ["Московский"] },
+    { name: "quotes and backslashes", term: "a\\'b", yes: ["a\\'b"], no: ["ab", "a'b"] },
+    { name: "outside the BMP", term: "𠮷野家", yes: ["𠮷野家の牛丼"], no: ["吉野家"] },
+  ];
+  for (const { name, term, yes, no } of cases) {
+    test(`${name}: ${term}`, async () => {
+      expect(await found(term, [...yes, ...no])).toEqual(yes);
+    });
+  }
+
+  test("an unfinished word finds something, but only when the whole word does not", async () => {
+    expect(await found("rus", ["Rust 1.90", "trust"])).toEqual(["Rust 1.90"]);
+    expect(await found("rus", ["Rust 1.90", "Rus"])).toEqual(["Rus"]);
+  });
+
+  test("a text too long for the index is still stored, and found by its beginning", async () => {
+    // Every pair is different, which is the worst case for a tsvector's 1 MB.
+    let text = "はじめに";
+    for (let i = 0; i < 150_000; i++) {
+      text += String.fromCodePoint(0x20000 + ((i * 7919) % 40_000));
+    }
+    await handle.sql`DELETE FROM items`;
+    await handle.sql`
+      INSERT INTO items (id, url, canonical_url, published_at, search_text)
+      VALUES ('long', 'long', 'long', now(), ${`${text} ${"w".repeat(5000)}`})
+    `;
+    const { hits } = await hybridSearch(handle.sql, {
+      terms: ["はじめに"],
+      limit: 1,
+      userId: DEFAULT_USER_ID,
+    });
+    expect(hits.map((hit) => hit.id)).toEqual(["long"]);
   });
 });

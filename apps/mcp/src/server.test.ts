@@ -156,7 +156,7 @@ describe("search_articles", () => {
       arguments: { query: "Rust" },
     });
     const structured = result.structuredContent as { results: { snippet: string }[] };
-    // pgroonga escapes the text before wrapping matches, so an ampersand in a
+    // The text is escaped before matches are wrapped, so an ampersand in a
     // title would otherwise reach the agent as "&amp;".
     expect(structured.results[0]?.snippet).toBe("Tom & Rust 1.90 released");
   });

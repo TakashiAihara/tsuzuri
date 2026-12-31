@@ -11,7 +11,7 @@ The bar tsuzuri has to clear. tsuzuri aims to feel like Inoreader, and the owner
 | 3 | A strong API | Weak: Custom plan only, tight rate limits | CLI, MCP server and the daemon's HTTP JSON API work today |
 | 4 | Fine-grained control over how lists look | Display mode, sort order and grouping per feed, folder and tag | Five display modes, three orders and headings per day, kept per label and feed ([design](design/web-ui.md)). Grouping by feed is not built. Being able to switch between modes, and a card view led by the picture, are required (owner, 2026-12-31) |
 | 5 | Paging through articles from the keyboard | Yes, see below | Done in the web UI, with the keys below ([where they differ](design/web-ui.md#keys-target-feature-5)) |
-| 6 | Search across all feeds | Search in feeds | Done: hybrid search (PGroonga + pgvector), P2 |
+| 6 | Search across all feeds | Search in feeds | Done: hybrid search (full text + pgvector), P2 |
 | 7 | Suggesting similar feeds | Topics and feed analytics, built from all users' data | Deferred. A service that returns similar sites could feed this; unverified |
 | 8 | Searching feeds you are not subscribed to | Global search and feed finder | Deferred. Inoreader appears to build this from crawling and other users' subscriptions; a single-user install needs an outside index |
 

@@ -1,0 +1,121 @@
+/**
+ * The excerpt of an article shown with a search result.
+ *
+ * Follows the same rules as the search itself (search_key() in
+ * 0011_search_bigrams.sql): compared in NFKC and lower case, a run of letters
+ * or of digits matches as a whole word, everything else matches anywhere.
+ */
+
+/** Runs that match as whole words. The same ranges as search_key(). */
+const LETTER = "a-z\u00df-\u024f\u0370-\u052f";
+const RUN = new RegExp(`[${LETTER}]+|[0-9]+|\\s+|[^${LETTER}0-9\\s]+`, "gu");
+
+/** A character with the marks that NFKC may merge into it, as in ｶﾞ. */
+const CLUSTER = /[\s\S][\u0300-\u036f\u3099\u309a\uff9e\uff9f]*/gu;
+
+const LENGTH = 120;
+/** Characters shown before the first match. */
+const LEAD = 30;
+
+export type SnippetOptions = {
+  /** The last word of a term may go on, as in the search's second attempt. */
+  prefix?: boolean;
+};
+
+/**
+ * Cut an excerpt around the first match and wrap what matched in
+ * `<span class="keyword">`. The rest is escaped, so the result is HTML.
+ * Null when no term occurs in the text.
+ */
+export function searchSnippet(
+  text: string,
+  terms: readonly string[],
+  options: SnippetOptions = {},
+): string | null {
+  const pattern = termsPattern(terms, options.prefix ?? false);
+  if (!pattern) return null;
+
+  const { folded, origin } = fold(text);
+  const matches: { start: number; end: number }[] = [];
+  let from = 0;
+  let to = 0;
+  for (const match of folded.matchAll(pattern)) {
+    const start = origin[match.index] as number;
+    const end = origin[match.index + match[0].length] as number;
+    if (matches.length === 0) {
+      from = boundary(text, Math.max(0, start - LEAD));
+      to = boundary(text, Math.max(end, from + LENGTH));
+    }
+    if (end > to) break;
+    // One character can fold into several, and two matches can share it.
+    if (end > start && start >= (matches.at(-1)?.end ?? 0)) matches.push({ start, end });
+  }
+  if (matches.length === 0) return null;
+
+  let html = "";
+  let at = from;
+  for (const { start, end } of matches) {
+    html += `${escapeHtml(text.slice(at, start))}<span class="keyword">${escapeHtml(text.slice(start, end))}</span>`;
+    at = end;
+  }
+  return html + escapeHtml(text.slice(at, to));
+}
+
+/** The folded text, and for each of its positions the one it came from. */
+function fold(text: string): { folded: string; origin: number[] } {
+  let folded = "";
+  const origin: number[] = [];
+  for (const match of text.matchAll(CLUSTER)) {
+    const piece = foldCase(match[0]);
+    for (let i = 0; i < piece.length; i++) origin.push(match.index);
+    folded += piece;
+  }
+  origin.push(text.length);
+  return { folded, origin };
+}
+
+function foldCase(text: string): string {
+  return text.normalize("NFKC").toLowerCase();
+}
+
+function termsPattern(terms: readonly string[], prefix: boolean): RegExp | null {
+  const alternatives = terms
+    .map((term) => termPattern(foldCase(term).trim(), prefix))
+    .filter((source) => source !== "")
+    // Alternation takes the first that matches; the longest is what was meant.
+    .sort((a, b) => b.length - a.length);
+  return alternatives.length > 0 ? new RegExp(alternatives.join("|"), "gu") : null;
+}
+
+function termPattern(term: string, prefix: boolean): string {
+  const runs = term.match(RUN) ?? [];
+  return runs
+    .map((run, i) => {
+      if (/^\s/u.test(run)) return "\\s*";
+      const literal = run.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+      const kind = new RegExp(`^[${LETTER}]`, "u").test(run)
+        ? LETTER
+        : /^[0-9]/.test(run)
+          ? "0-9"
+          : null;
+      if (!kind) return literal;
+      const open = prefix && i === runs.length - 1;
+      // Spaces beside a word do not count, on either side.
+      return `${i > 0 ? "\\s*" : ""}(?<![${kind}])${literal}${open ? "" : `(?![${kind}])`}${i < runs.length - 1 ? "\\s*" : ""}`;
+    })
+    .join("");
+}
+
+/** Not between the halves of a surrogate pair. */
+function boundary(text: string, index: number): number {
+  const code = text.charCodeAt(index);
+  return code >= 0xdc00 && code <= 0xdfff ? index - 1 : Math.min(index, text.length);
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}

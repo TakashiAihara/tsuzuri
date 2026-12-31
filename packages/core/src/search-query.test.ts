@@ -12,9 +12,8 @@ describe("searchTerms", () => {
   });
 
   test("keeps an unspaced Japanese phrase as one term", () => {
-    // PGroonga segments this internally into a phrase match, which is what a
-    // Japanese substring query wants. Splitting it here would mean shipping a
-    // tokeniser to second-guess the database.
+    // It is looked for as it stands, which is what a Japanese substring query
+    // wants. Splitting it here would take a tokeniser.
     expect(searchTerms("機械学習の論文")).toEqual(["機械学習の論文"]);
   });
 

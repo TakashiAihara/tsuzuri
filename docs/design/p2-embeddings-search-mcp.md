@@ -4,6 +4,8 @@ Covers issues #1 (embedding provider abstraction), #2 (hybrid search), #3 (MCP s
 
 Status: approved 2026-08-10. Being implemented as three chained pull requests; see Delivery.
 
+PGroonga has since been replaced by an index of grams that any PostgreSQL can hold; see [serverless.md](serverless.md). What this document says about PGroonga is why search was built the way it was, and no longer how it works.
+
 ## Scope
 
 - An `EmbeddingProvider` abstraction with one OpenAI-compatible implementation and a disabled default, one active model per instance, and a single command to switch models.

@@ -26,6 +26,7 @@ export {
 } from "./embedding.ts";
 export { compareEvents, type EventStamp } from "./event.ts";
 export { contentHash, itemIdentity, sha256 } from "./hash.ts";
+export { type SnippetOptions, searchSnippet } from "./highlight.ts";
 export {
   affinity,
   clusterCount,
