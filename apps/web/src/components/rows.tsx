@@ -65,24 +65,36 @@ function MagazineRow({ item, feeds, onOpen }: RowProps) {
   );
 }
 
+/**
+ * The picture leads: large, in one shape for all, with only the title and where
+ * it is from under it. An article without one has its first lines there, so
+ * that the rows of cards stay even.
+ */
 function CardRow({ item, feeds, onOpen }: RowProps) {
   return (
-    <Clickable
-      onOpen={onOpen}
-      className="flex h-full flex-col overflow-hidden rounded-lg border border-border"
-    >
-      <Picture item={item} className="aspect-video w-full" />
-      <div className="flex min-w-0 grow flex-col p-3">
-        <div className="flex gap-2">
-          <Dot item={item} className="mt-2" />
-          <Title item={item} onOpen={onOpen} className="line-clamp-3" />
-        </div>
-        <Excerpt item={item} className={item.imageUrl ? "line-clamp-2" : "line-clamp-6"} />
-        <div className="mt-auto flex items-end justify-between pt-1">
+    <Clickable onOpen={onOpen} className="relative flex h-full flex-col overflow-hidden rounded-lg">
+      <div className={cn("aspect-[3/2] w-full overflow-hidden", item.readAt && "opacity-60")}>
+        <Picture
+          item={item}
+          className="size-full transition-transform duration-300 group-hover/row:scale-[1.03] motion-reduce:transition-none"
+          otherwise={
+            <div className="size-full bg-muted p-4">
+              <Excerpt item={item} className="mt-0 line-clamp-6" />
+            </div>
+          }
+        />
+      </div>
+      <div className="flex gap-2 px-1 pt-2 pb-3">
+        <Dot item={item} className="mt-2" />
+        <div className="min-w-0 grow">
+          <Title item={item} onOpen={onOpen} className="line-clamp-2 leading-snug" />
           <Meta item={item} feeds={feeds} />
-          <Tools item={item} className="-mr-2 -mb-2" />
         </div>
       </div>
+      <Tools
+        item={item}
+        className="absolute top-2 right-2 gap-1 [&>span]:rounded-lg [&>span]:bg-background/85"
+      />
     </Clickable>
   );
 }
@@ -197,9 +209,10 @@ function Others({ item }: { item: ReaderItem }) {
 }
 
 /** Decoration beside a title, so nothing is said about it, and nothing is left when it fails. */
-function Picture({ item, className }: { item: ReaderItem; className: string }) {
+function Picture(props: { item: ReaderItem; className: string; otherwise?: ReactNode }) {
+  const { item, className, otherwise = null } = props;
   const [failed, setFailed] = useState(false);
-  if (!item.imageUrl || failed) return null;
+  if (!item.imageUrl || failed) return otherwise;
   return (
     <img
       src={item.imageUrl}
