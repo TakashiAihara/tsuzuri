@@ -76,6 +76,14 @@ export {
   translationPrompt,
   translationReplySchema,
 } from "./prompts.ts";
+export {
+  type FeedRule,
+  type FieldRule,
+  type FieldRules,
+  feedRuleSchema,
+  ITEM_FIELDS,
+  type ItemField,
+} from "./rule.ts";
 export { RRF_K, reciprocalRankFusion, searchTerms } from "./search-query.ts";
 export { hammingDistance, simhash } from "./simhash.ts";
 export { snippetToText } from "./snippet.ts";
@@ -92,6 +100,7 @@ export {
   type SubscriptionEvent,
 } from "./subscription.ts";
 export {
+  type FetchedItem,
   type FetchResult,
   type NormalizedItem,
   type OpmlOutline,

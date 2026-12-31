@@ -54,6 +54,50 @@ describe("tryParseFeedDate: locale formats from scraped pages", () => {
   });
 });
 
+describe("tryParseFeedDate: what scraped pages and APIs write", () => {
+  const read = (input: string, timeZone?: string) =>
+    tryParseFeedDate(input, { now: NOW, ...(timeZone ? { timeZone } : {}) })?.toISOString();
+
+  test("dots, and a weekday in brackets", () => {
+    expect(read("2026.8.9")).toBe("2026-08-09T00:00:00.000Z");
+    expect(read("2026/08/09（日） 10:00")).toBe("2026-08-09T10:00:00.000Z");
+  });
+
+  test("seconds and milliseconds since 1970", () => {
+    expect(read("1786233600")).toBe("2026-08-09T00:00:00.000Z");
+    expect(read("1786233600000")).toBe("2026-08-09T00:00:00.000Z");
+  });
+
+  test("a time without a zone is in the one given, summer and winter", () => {
+    expect(read("2026-08-09 12:00", "Asia/Tokyo")).toBe("2026-08-09T03:00:00.000Z");
+    expect(read("2026-07-01 12:00", "Europe/Berlin")).toBe("2026-07-01T10:00:00.000Z");
+    expect(read("2026-01-01 12:00", "Europe/Berlin")).toBe("2026-01-01T11:00:00.000Z");
+    // The night the clocks go forward: 00:30 is still winter time.
+    expect(read("2026-03-29 00:30", "Europe/Berlin")).toBe("2026-03-28T23:30:00.000Z");
+    expect(read("2026-03-29 03:30", "Europe/Berlin")).toBe("2026-03-29T01:30:00.000Z");
+  });
+
+  test("a time that says its zone keeps it", () => {
+    expect(read("2026-08-09T03:00:00Z", "Asia/Tokyo")).toBe("2026-08-09T03:00:00.000Z");
+    expect(read("Sun, 09 Aug 2026 03:00:00 GMT", "Asia/Tokyo")).toBe("2026-08-09T03:00:00.000Z");
+    expect(read("Sun, 09 Aug 2026 12:00:00 JST", "Europe/Berlin")).toBe("2026-08-09T03:00:00.000Z");
+  });
+
+  test("a date without a year is not a date in 2001", () => {
+    for (const input of ["12/31", "12/31 10:00", "Aug 9", "Aug 9 10:00:00 +0900", "01/01"]) {
+      expect(read(input)).toBeUndefined();
+    }
+    expect(read("Sun, 09 Aug 26 03:00:00 GMT")).toBe("2026-08-09T03:00:00.000Z");
+  });
+
+  test("a written-out date does not depend on the zone of this machine", () => {
+    // Date reads these in the local zone, so one host would store another
+    // time than the next.
+    expect(read("Aug 9, 2026 1:05 AM")).toBe("2026-08-09T01:05:00.000Z");
+    expect(read("9 August 2026", "Asia/Tokyo")).toBe("2026-08-08T15:00:00.000Z");
+  });
+});
+
 describe("tryParseFeedDate: relative timestamps", () => {
   test("resolves Japanese relative times against now", () => {
     expect(tryParseFeedDate("3分前", { now: NOW })?.toISOString()).toBe("2026-08-09T11:57:00.000Z");

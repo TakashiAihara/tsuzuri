@@ -38,6 +38,13 @@ export type Source = {
   id: string;
   /** Decide whether this implementation handles a given URL. Used at subscribe time. */
   matches?: (url: string) => boolean;
+  /**
+   * The configuration in the form to record, or an error saying what is wrong
+   * with it. Used when a person writes it, so that a mistake is answered then
+   * and not by a subscription that never works. An implementation without this
+   * takes no configuration.
+   */
+  checkConfig?: (config: Record<string, unknown>) => Record<string, unknown>;
   fetchItems: (ctx: SourceContext) => Promise<FetchResult>;
 };
 

@@ -1,7 +1,18 @@
 import { extractFromJson, extractFromXml } from "@extractus/feed-extractor";
-import { contentHash, defineSource, type FetchResult, type RawItem } from "@tsuzuri/core";
+import {
+  contentHash,
+  defineSource,
+  type FeedRule,
+  type FetchedItem,
+  type FetchResult,
+  feedRuleSchema,
+} from "@tsuzuri/core";
 
 import { decodeBody } from "./decode.ts";
+import { parseRule } from "./rules/check.ts";
+import { entryTree, feedSelectors } from "./rules/feed-entry.ts";
+import { type CompiledFields, compileFields, RuleError } from "./rules/fields.ts";
+import type { XNode } from "./rules/xpath.ts";
 
 /**
  * Builtin source for RSS, Atom and JSON Feed.
@@ -21,6 +32,9 @@ const PARSER_OPTIONS = {
   useISODateFormat: false,
   // Defaults to 250 characters, which truncates article bodies mid-sentence.
   descriptionMaxLen: 0,
+  // Everything in a feed is text. Read as numbers, a title of "1.10" is "1.1"
+  // and a guid of "007" is "7".
+  xmlParserOptions: { parseTagValue: false },
 } as const;
 
 /** Pull a string out of the several shapes feed parsers produce for one field. */
@@ -60,6 +74,7 @@ function getExtraEntryFields(entry: Record<string, unknown>) {
     _guid: firstText(entry, ["guid", "id"]),
     _rawDate: firstText(entry, ["pubDate", "published", "updated", "dc:date", "date"]),
     _image: imageOf(entry),
+    _entry: entry,
   };
 }
 
@@ -92,20 +107,22 @@ function imageOf(entry: Record<string, unknown>): string | null {
   return text(all(entry["itunes:image"])[0]?.["@_href"]);
 }
 
-function toRawItems(entries: unknown[]): RawItem[] {
-  const items: RawItem[] = [];
+type Fields = CompiledFields<XNode>;
+
+function compileRule(rule: FeedRule): Fields | null {
+  return rule.fields ? compileFields(rule.fields, feedSelectors) : null;
+}
+
+function toRawItems(entries: unknown[], fields: Fields | null, fetchedAt: Date): FetchedItem[] {
+  const items: FetchedItem[] = [];
 
   for (const raw of entries) {
     if (!raw || typeof raw !== "object") continue;
     const entry = raw as Record<string, unknown>;
 
     const url = text(entry.link) ?? text(entry.url);
-    // No URL means no identity and nothing to open. Skipping one entry beats
-    // failing the whole feed.
-    if (!url) continue;
-
-    items.push({
-      url,
+    const item = {
+      url: url ?? "",
       title: text(entry.title),
       author: (entry._author as string | null) ?? null,
       guid: (entry._guid as string | null) ?? text(entry.id),
@@ -113,7 +130,13 @@ function toRawItems(entries: unknown[]): RawItem[] {
       contentHtml: (entry._content as string | null) ?? null,
       summary: text(entry.description),
       imageUrl: (entry._image as string | null) ?? null,
-    });
+    };
+    if (fields) {
+      const tree = entryTree(entry._entry as Record<string, unknown>);
+      items.push({ ...fields.fill(tree, item, fetchedAt), delivered: item });
+    } else {
+      items.push(item);
+    }
   }
 
   return items;
@@ -128,7 +151,21 @@ export const feedSource = defineSource({
   kind: "feed",
   id: "builtin:feed",
 
+  checkConfig(config) {
+    const rule = parseRule(feedRuleSchema, config);
+    compileRule(rule);
+    return rule;
+  },
+
   async fetchItems(ctx): Promise<FetchResult> {
+    let fields: Fields | null;
+    try {
+      fields = compileRule(parseRule(feedRuleSchema, ctx.config));
+    } catch (error) {
+      if (!(error instanceof RuleError)) throw error;
+      return { status: "failed", error: error.message, retryable: false };
+    }
+
     const headers: Record<string, string> = {};
     if (ctx.state.etag) headers["If-None-Match"] = ctx.state.etag;
     if (ctx.state.lastModified) headers["If-Modified-Since"] = ctx.state.lastModified;
@@ -173,9 +210,11 @@ export const feedSource = defineSource({
 
     let entries: unknown[];
     try {
+      // Without a base the parser drops links that are relative.
+      const options = { ...PARSER_OPTIONS, baseUrl: ctx.url, getExtraEntryFields };
       const feed = looksLikeJson(decoded, contentType)
-        ? extractFromJson(decoded, { ...PARSER_OPTIONS, getExtraEntryFields })
-        : extractFromXml(decoded, { ...PARSER_OPTIONS, getExtraEntryFields });
+        ? extractFromJson(decoded, options)
+        : extractFromXml(decoded, options);
       entries = feed?.entries ?? [];
     } catch (error) {
       return {
@@ -187,9 +226,23 @@ export const feedSource = defineSource({
       };
     }
 
+    const fetchedAt = new Date();
+    let items: FetchedItem[];
+    try {
+      items = toRawItems(entries, fields, fetchedAt);
+    } catch (error) {
+      if (!(error instanceof RuleError)) throw error;
+      return { status: "failed", error: error.message, retryable: true };
+    }
+    const misfit = fields?.misfit(items, fetchedAt);
+    // Kept trying like a feed that does not parse: either side may be put right.
+    if (misfit) return { status: "failed", error: misfit, retryable: true };
+
     const result: FetchResult = {
       status: "fetched",
-      items: toRawItems(entries),
+      // No URL means no identity and nothing to open. Skipping one entry beats
+      // failing the whole feed.
+      items: items.filter((item) => item.url),
       contentHash: hash,
     };
     const etag = response.headers.get("etag");

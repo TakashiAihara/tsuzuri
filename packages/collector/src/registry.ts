@@ -1,6 +1,7 @@
 import type { Source, SourceKind } from "@tsuzuri/core";
 
 import { feedSource } from "./feed-source.ts";
+import { RuleError } from "./rules/fields.ts";
 
 /**
  * Source implementations available to the pipeline, keyed by kind.
@@ -11,3 +12,17 @@ import { feedSource } from "./feed-source.ts";
  * interface.
  */
 export const registry = new Map<SourceKind, Source>([["feed", feedSource]]);
+
+/**
+ * The configuration of a subscription in the form to record. Throws a RuleError
+ * that says what is wrong with it.
+ */
+export function checkSourceConfig(
+  kind: SourceKind,
+  config: Record<string, unknown>,
+): Record<string, unknown> {
+  const check = registry.get(kind)?.checkConfig;
+  if (check) return check(config);
+  if (Object.keys(config).length > 0) throw new RuleError(`kind "${kind}" takes no configuration`);
+  return {};
+}

@@ -2,7 +2,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FetchResult, RawItem, Source, SourceContext } from "@tsuzuri/core";
+import {
+  type FetchedItem,
+  type FetchResult,
+  type RawItem,
+  type Source,
+  type SourceContext,
+  sha256,
+} from "@tsuzuri/core";
 import { fileStorage, readParquet, type Storage } from "@tsuzuri/store";
 import {
   type CollectorState,
@@ -85,7 +92,7 @@ function post(name: string): RawItem {
   return raw(`https://example.com/posts/${name}`, { title: name });
 }
 
-function fetched(items: RawItem[], extra: Partial<FetchResult> = {}): FetchResult {
+function fetched(items: FetchedItem[], extra: Partial<FetchResult> = {}): FetchResult {
   return { status: "fetched", items, contentHash: "h1", ...extra } as FetchResult;
 }
 
@@ -197,7 +204,12 @@ describe("state loading (behaviour 1)", () => {
 
   test("the saved fetch state is what the source sees", async () => {
     await seed({
-      a: entry({ etag: "e1", lastModified: "Sat, 01 Aug 2026 00:00:00 GMT", contentHash: "h0" }),
+      a: entry({
+        etag: "e1",
+        lastModified: "Sat, 01 Aug 2026 00:00:00 GMT",
+        contentHash: "h0",
+        configHash: sha256('{"depth":2}').slice(0, 16),
+      }),
     });
     const harness = fakeSources({ "https://a.example/feed.xml": fetched([]) });
     const signal = new AbortController().signal;
@@ -2336,4 +2348,87 @@ describe("seedState (step 2c)", () => {
     expect(run?.items).toBe(2);
     expect((await storedState()).subscriptions.a?.recentIds).toEqual([P_A, P_B]);
   });
+});
+
+describe("a changed configuration", () => {
+  const URL_A = "https://a.example/feed.xml";
+  const later = "2026-11-08T20:00:00.000Z";
+  const rule = { fields: { title: { from: "x" } } };
+
+  test("is tried at once, without what the site last sent and without the backoff", async () => {
+    await seed({
+      a: entry({
+        etag: "e1",
+        lastModified: "m1",
+        contentHash: "h1",
+        nextFetchAt: later,
+        consecutiveFailures: 5,
+        lastError: "no titles",
+        status: "degraded",
+        recentIds: [P_A],
+      }),
+    });
+    const harness = fakeSources({ [URL_A]: fetched([post("a"), post("b")]) });
+    const collector = make(harness);
+
+    const { subscriptions } = await collector.tick([sub("a", { config: rule })]);
+
+    expect(harness.calls.map((ctx) => ctx.state)).toEqual([
+      { etag: null, lastModified: null, contentHash: null },
+    ]);
+    // What is stored already is not written again.
+    expect(subscriptions).toEqual([{ id: "a", status: "fetched", seen: 2, written: 1 }]);
+    expect((await collector.state()).subscriptions.a).toMatchObject({
+      status: "active",
+      consecutiveFailures: 0,
+      lastError: null,
+      recentIds: [P_A, P_B],
+    });
+  });
+
+  test("is tried once, also when it fails, and again after a restart only when it is due", async () => {
+    await seed({ a: entry({ nextFetchAt: later, contentHash: "h1" }) });
+    const harness = fakeSources({
+      [URL_A]: { status: "failed", error: "still no titles", retryable: true },
+    });
+    const collector = make(harness);
+    await collector.tick([sub("a", { config: rule })]);
+    await collector.tick([sub("a", { config: rule })]);
+    expect(harness.calls).toHaveLength(1);
+    await collector.flush();
+    expect((await storedState()).subscriptions.a).toMatchObject({
+      consecutiveFailures: 1,
+      contentHash: null,
+    });
+
+    await make(harness).tick([sub("a", { config: rule })]);
+    expect(harness.calls).toHaveLength(1);
+    // Taking the rule away is a change as well.
+    await make(harness).tick([sub("a")]);
+    expect(harness.calls).toHaveLength(2);
+  });
+
+  test("a state saved before there were configurations belongs to a subscription without one", async () => {
+    const saved = entry({ nextFetchAt: later });
+    await seed({ a: saved });
+    const harness = fakeSources({});
+    const collector = make(harness);
+    await collector.tick([sub("a")]);
+    expect(harness.calls).toEqual([]);
+    expect((await collector.state()).subscriptions.a).toEqual(saved);
+  });
+});
+
+test("an item made by a rule is recorded with what it was made from", async () => {
+  const delivered = { url: "https://example.com/posts/a", title: "PR: a" };
+  const harness = fakeSources({
+    "https://a.example/feed.xml": fetched([{ ...post("a"), delivered }]),
+  });
+  const collector = make(harness);
+  await collector.tick([sub("a")]);
+  await collector.flush();
+  const [key] = await storage.list("items/");
+  const [row] = await rowsAt(key as string);
+  expect(row?.title).toBe("a");
+  expect(JSON.parse(row?.raw as string)).toEqual(delivered);
 });

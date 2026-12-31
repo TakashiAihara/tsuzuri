@@ -21,6 +21,12 @@ export type ParseFeedDateOptions = {
    * feed formats almost always carry an explicit offset.
    */
   assumeOffsetMinutes?: number;
+  /**
+   * The IANA zone of timestamps that carry none, in place of a fixed offset.
+   * Which offset it had is looked up for each timestamp, so a page read in
+   * winter dates its summer articles right.
+   */
+  timeZone?: string;
   /** Reject timestamps more than this far in the future. Defaults to 24 hours. */
   maxFutureMs?: number;
   /** Reject timestamps before this instant. Defaults to 2000-01-01T00:00:00Z. */
@@ -68,9 +74,18 @@ const TIMEZONE_ABBREVIATIONS: Record<string, string> = {
 const JAPANESE_DATE =
   /^(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s*[(（][^)）]*[)）])?(?:\s*(?:(\d{1,2})\s*:\s*(\d{1,2})(?:\s*:\s*(\d{1,2}))?|(\d{1,2})\s*時\s*(\d{1,2})\s*分?(?:\s*(\d{1,2})\s*秒)?))?\s*$/;
 
-/** "2026-08-09 12:57:49" and "2026/08/09 12:57" with no zone attached. */
+/**
+ * "2026-08-09 12:57:49", "2026/08/09（日） 12:57" and "2026.8.9", with no zone
+ * attached.
+ */
 const PLAIN_DATE =
-  /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/;
+  /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:\s*[(（][^)）]*[)）])?(?:[T\s]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/;
+
+/** Seconds or milliseconds since 1970, which is how JSON APIs like to say it. */
+const EPOCH = /^(?:(\d{10})(?:\.\d+)?|(\d{13}))$/;
+
+/** How a timestamp ends that says which zone it is in: Z, +09:00, GMT, JST. */
+const ENDS_IN_ZONE = /(?:\dZ|[+-]\d{2}:?\d{2}|\b(?!AM\b|PM\b)[A-Z]{2,5})(?:\s*\([^)]*\))?\s*$/;
 
 const RELATIVE_UNITS_MS: Record<string, number> = {
   second: 1000,
@@ -162,7 +177,11 @@ export function tryParseFeedDate(
   const maxFutureMs = options.maxFutureMs ?? DEFAULT_MAX_FUTURE_MS;
   const minInstant = options.minInstant ?? DEFAULT_MIN_INSTANT;
 
-  const candidate = parseRelative(raw, now) ?? parseAbsolute(raw, assumeOffsetMinutes);
+  const candidate =
+    parseRelative(raw, now) ??
+    (options.timeZone === undefined
+      ? parseAbsolute(raw, assumeOffsetMinutes)
+      : parseInZone(raw, options.timeZone));
 
   if (!candidate) return null;
 
@@ -174,6 +193,32 @@ export function tryParseFeedDate(
   return candidate;
 }
 
+/**
+ * Whether a date says which year it is in. "12/31" and "Aug 9" do not, and the
+ * engine then quietly makes it 2001.
+ */
+function saysYear(raw: string): boolean {
+  const numbers = raw.replace(/\d{1,2}:\d{2}\S*|[+-]\d{4}\b/g, " ").match(/\d+/g) ?? [];
+  const namesMonth = /[a-z]{3}/i.test(raw);
+  return numbers.some((n) => n.length === 4) || numbers.length >= (namesMonth ? 2 : 3);
+}
+
+/**
+ * The offset a zone has depends on the instant, and the instant on the offset.
+ * Reading the clock time as if it were UTC is at most a day off, which is close
+ * enough to look the offset up, except in the hours around a clock change; the
+ * second look settles those.
+ */
+function parseInZone(raw: string, timeZone: string): Date | null {
+  let parsed = parseAbsolute(raw, 0);
+  for (let look = 0; look < 2 && parsed; look += 1) {
+    const offset = timeZoneOffsetMinutes(timeZone, parsed);
+    if (offset === null) return null;
+    parsed = parseAbsolute(raw, offset);
+  }
+  return parsed;
+}
+
 function parseAbsolute(raw: string, assumeOffsetMinutes: number): Date | null {
   const ja = JAPANESE_DATE.exec(raw);
   if (ja) {
@@ -182,6 +227,9 @@ function parseAbsolute(raw: string, assumeOffsetMinutes: number): Date | null {
       assumeOffsetMinutes,
     );
   }
+
+  const epoch = EPOCH.exec(raw);
+  if (epoch) return new Date(epoch[2] ? Number(raw) : Number(raw) * 1000);
 
   const plain = PLAIN_DATE.exec(raw);
   if (plain) return fromParts(plain.slice(1), assumeOffsetMinutes);
@@ -193,7 +241,21 @@ function parseAbsolute(raw: string, assumeOffsetMinutes: number): Date | null {
   );
 
   const parsed = new Date(withNumericZone);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+  if (Number.isNaN(parsed.getTime()) || !saysYear(withNumericZone)) return null;
+  if (ENDS_IN_ZONE.test(withNumericZone)) return parsed;
+  // "Aug 9, 2026 12:57" was read in the zone this process happens to run in.
+  // What it says on the clock is right; the zone is the assumed one.
+  return new Date(
+    Date.UTC(
+      parsed.getFullYear(),
+      parsed.getMonth(),
+      parsed.getDate(),
+      parsed.getHours(),
+      parsed.getMinutes(),
+      parsed.getSeconds(),
+    ) -
+      assumeOffsetMinutes * 60 * 1000,
+  );
 }
 
 /**

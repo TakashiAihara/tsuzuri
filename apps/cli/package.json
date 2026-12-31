@@ -12,6 +12,7 @@
     "@tsuzuri/collector": "workspace:*",
     "@tsuzuri/core": "workspace:*",
     "@tsuzuri/store": "workspace:*",
-    "commander": "^15.0.0"
+    "commander": "^15.0.0",
+    "zod": "^4.4.3"
   }
 }

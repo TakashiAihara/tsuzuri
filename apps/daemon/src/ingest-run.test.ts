@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { doctorStorageSchema } from "@tsuzuri/api";
+import { doctorStorageSchema, type PreviewResponse, previewResponseSchema } from "@tsuzuri/api";
 import { collectOnce, collectorConfigSchema, type Fetcher } from "@tsuzuri/collector";
 import { sha256 } from "@tsuzuri/core";
 import { createDatabase, migrate } from "@tsuzuri/db";
@@ -185,6 +185,7 @@ describeIfDb("ingest through the collector and the loader", () => {
       itemStates: ingestion.itemStates,
       collector: ingestion.collector,
       loads: ingestion.loads,
+      preview: ingestion.preview,
     });
   }
 
@@ -921,6 +922,9 @@ describeIfDb("ingest through the collector and the loader", () => {
       ["a label that cannot be stored", { labels: { add: ["a\u0000"] } }],
       ["half a character in a label", { labels: { add: ["\ud800"] } }],
       ["disabled as a string", { disabled: "true" }],
+      ["a rule for a field there is not", { config: { fields: { titel: "x" } } }],
+      ["a rule that is not XPath", { config: { fields: { title: "a[" } } }],
+      ["a rule that cannot be stored", { config: { fields: { author: { template: "\u0000" } } } }],
     ] as const) {
       test(`PATCH with ${name} is a 400 and records nothing`, async () => {
         const id = await subscribe(FEED);
@@ -936,6 +940,9 @@ describeIfDb("ingest through the collector and the loader", () => {
         { url: FEED, labels: [" "] },
         { url: `${FEED}?${"x".repeat(3000)}` },
         { url: `${FEED}?\ud800` },
+        { url: FEED, config: { fields: { title: "a[" } } },
+        { url: FEED, config: [] },
+        { url: FEED, kind: "plugin", config: { a: 1 } },
       ]) {
         expect((await post("/sources", body)).status).toBe(400);
       }
@@ -1038,6 +1045,99 @@ describeIfDb("ingest through the collector and the loader", () => {
       app = build();
       expect((await post("/sources", { url: FEED })).status).toBe(503);
       expect((await get("/sources/export-opml")).status).toBe(503);
+    });
+  });
+
+  describe("a subscription with a rule", () => {
+    const shorter = (pattern: string) => ({
+      fields: { title: { replace: [{ pattern, with: "" }] } },
+    });
+    const titles = async () => (await listed()).map((item) => item.title);
+
+    test("its articles are what the rule makes of them, and a rebuild keeps the rule", async () => {
+      const response = await post("/sources", { url: FEED, config: shorter(" (of|mig|si).*$") });
+      expect(response.status).toBe(201);
+      await ingest();
+      const expected = ["Ferrets", "Numbat", "Okapi"];
+      expect(await titles()).toEqual(expected);
+
+      const sourcesBefore = await json<{ sources: { config: unknown }[] }>(await get("/sources"));
+      expect(sourcesBefore.sources[0]?.config).toEqual(shorter(" (of|mig|si).*$"));
+      await handle.sql`TRUNCATE items, sources, loaded_objects CASCADE`;
+      app = build();
+      await post("/rebuild");
+      expect(await titles()).toEqual(expected);
+      const { sources } = await json<{ sources: { config: unknown }[] }>(await get("/sources"));
+      expect(sources[0]?.config).toEqual(sourcesBefore.sources[0]?.config);
+    });
+
+    test("a rule given later is used at the next look, though the feed is not due and the same", async () => {
+      const id = await subscribe(FEED);
+      await ingest();
+      expect((await ingest("")).polled).toBe(0);
+
+      const patched = await send("PATCH", `/sources/${id}`, { config: { fields: { title: "x" } } });
+      expect(patched.status).toBe(200);
+      const body = await ingest("");
+      expect(body.outcomes).toMatchObject([
+        { id, status: "failed", error: "fields.title (x) found nothing in any of 3 rows" },
+      ]);
+      // What is stored stays.
+      expect((await titles()).length).toBe(3);
+
+      const events = await storage.list("events/");
+      await send("PATCH", `/sources/${id}`, { config: { fields: { title: { from: "x" } } } });
+      expect(await storage.list("events/")).toEqual(events);
+      await send("PATCH", `/sources/${id}`, { config: {} });
+      expect((await ingest("")).outcomes).toMatchObject([{ id, status: "fetched" }]);
+    });
+  });
+
+  describe("POST /sources/preview", () => {
+    test("answers with the articles a rule makes, and records nothing", async () => {
+      const response = await post("/sources/preview", {
+        url: FEED,
+        config: { fields: { author: { template: "Zoo" } } },
+      });
+      expect(response.status).toBe(200);
+      const { items } = previewResponseSchema.parse(await json<PreviewResponse>(response));
+      expect(items[0]).toEqual({
+        url: postUrl("alpha"),
+        title: "Ferrets of the Andes",
+        author: "Zoo",
+        publishedAt: "2026-11-07T09:00:00.000Z",
+        publishedAtEstimated: false,
+        summary: null,
+        imageUrl: "https://news.example/ferret.jpg",
+        contentHtml: null,
+      });
+      expect(items).toHaveLength(3);
+      expect(await storage.list("")).toEqual([]);
+      expect(await count("items")).toBe(0);
+    });
+
+    test("says what is wrong: with the request, with the rule, with the site", async () => {
+      const answer = async (body: unknown) => {
+        const response = await post("/sources/preview", body);
+        return [response.status, (await json<{ error: unknown }>(response)).error];
+      };
+      expect((await answer({ url: "nonsense" }))[0]).toBe(400);
+      expect(await answer({ url: "http://169.254.169.254/" })).toEqual([
+        400,
+        "refusing to fetch: 169.254.169.254 is not a permitted address",
+      ]);
+      expect(await answer({ url: FEED, config: { fields: { title: "a[" } } })).toEqual([
+        400,
+        expect.stringMatching(/fields\.title.*not XPath/),
+      ]);
+      expect(await answer({ url: BROKEN_FEED })).toEqual([422, "HTTP 500"]);
+      expect(fetched).toEqual([BROKEN_FEED]);
+    });
+
+    test("a daemon that does not fetch does not fetch for this either", async () => {
+      app = build(undefined, { COLLECTOR_ENABLED: false });
+      expect((await post("/sources/preview", { url: FEED })).status).toBe(409);
+      expect(fetched).toEqual([]);
     });
   });
 
