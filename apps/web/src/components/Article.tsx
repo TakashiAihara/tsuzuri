@@ -4,7 +4,7 @@ import type { Source } from "@tsuzuri/api";
 import { Circle, CircleDot, ExternalLink, Star, X } from "lucide-react";
 import { useMemo } from "react";
 
-import { scopeLink } from "../address.ts";
+import { arrive, scopeLink } from "../address.ts";
 import { sanitize } from "../article/sanitize.ts";
 import { cn } from "../cn.ts";
 import { mark } from "../data/marks.ts";
@@ -39,6 +39,7 @@ export function Article(props: {
                 <Link
                   key={id}
                   {...scopeLink({ kind: "feed", id })}
+                  onClick={() => arrive({ kind: "feed", id })}
                   className="font-medium text-foreground hover:underline"
                 >
                   {feedName(feed)}
@@ -156,7 +157,7 @@ export function StarButton({ item, withText, touch }: MarkButton) {
       }}
     >
       <Star className={cn(starred && "fill-star text-star")} />
-      {(withText || touch) && t.show.starred}
+      {(withText || touch) && t.commands.toggleStar}
     </Button>
   );
 }

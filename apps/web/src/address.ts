@@ -77,12 +77,17 @@ export function useCurrentScope(): Scope | null {
   }
 }
 
+/** What `useGo` does beside going, for a link that the browser follows. */
+export function arrive(scope: Scope): void {
+  overlay.set(null);
+  fetchAnew(scope);
+}
+
 /** Go to a list, and see what is in it now. Whatever lay over the page is done with. */
 export function useGo() {
   const navigate = useNavigate();
   return (scope: Scope, show?: Show) => {
-    overlay.set(null);
-    fetchAnew(scope);
+    arrive(scope);
     return navigate(scopeLink(scope, show));
   };
 }

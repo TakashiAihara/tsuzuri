@@ -388,6 +388,17 @@ test("going to a list shows what was added to it since", async () => {
   await shows("Article 5");
 });
 
+test("the feed's name on an article leads to the feed as it is now", async () => {
+  visit("/ui/feed/blog");
+  await shows("Article 0");
+  await press("j");
+  await shows("Body of Article 0");
+  const name = () => document.querySelector<HTMLElement>('[data-article] a[href*="/feed/blog"]');
+  await testing.act(async () => name()?.click());
+  await eventually(() => expect(testing.screen.queryByText("Article 0")).toBeNull());
+  await shows("Article 2");
+});
+
 test("G A where one already is shows the list anew, and it stays alive", async () => {
   visit("/ui/");
   await shows("Article 0");

@@ -2,11 +2,9 @@ import { Link } from "@tanstack/react-router";
 import { ChevronRight, CircleHelp, Inbox, Star, TriangleAlert } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
-import { scopeLink, useCurrentScope, useGo, useReaderSearch } from "../address.ts";
+import { arrive, scopeLink, useCurrentScope, useGo, useReaderSearch } from "../address.ts";
 import { cn } from "../cn.ts";
 import { run, useCommands } from "../commands.ts";
-import { overlay } from "../data/overlay.ts";
-import { fetchAnew } from "../data/queries.ts";
 import { expandedLabels } from "../data/settings.ts";
 import { useStore } from "../data/store.ts";
 import { t } from "../i18n.ts";
@@ -144,12 +142,6 @@ export function Sidebar() {
       </Button>
     </nav>
   );
-}
-
-/** What `useGo` does, for a link that the browser follows. */
-function arrive(scope: Scope): void {
-  overlay.set(null);
-  fetchAnew(scope);
 }
 
 const LINE = "flex h-8 items-center gap-2 rounded-md pr-2 hover:bg-accent";
