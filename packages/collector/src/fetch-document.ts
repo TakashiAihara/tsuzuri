@@ -6,6 +6,7 @@ import {
 } from "@tsuzuri/core";
 
 import { RobotsDisallowedError } from "./fetcher.ts";
+import { readBody } from "./read-body.ts";
 
 /** What was fetched, when it is worth reading. */
 export type FetchedDocument = {
@@ -56,8 +57,8 @@ export async function fetchDocument(
     };
   }
 
-  const body = await readBody(response, maxBytes);
-  if (body === null) {
+  const { bytes: body, complete } = await readBody(response, maxBytes);
+  if (!complete) {
     const error = `the document is larger than ${maxBytes} bytes, which is not read`;
     return { status: "failed", error, retryable: true };
   }
@@ -83,17 +84,4 @@ export async function fetchDocument(
       ...(lastModified ? { lastModified } : {}),
     },
   };
-}
-
-/** The whole body, or null as soon as it turns out to be larger than allowed. */
-async function readBody(response: Response, maxBytes: number): Promise<Uint8Array | null> {
-  const pieces: Uint8Array[] = [];
-  let length = 0;
-  for await (const piece of response.body ?? []) {
-    length += piece.length;
-    // Leaving the loop cancels the rest of the download.
-    if (length > maxBytes) return null;
-    pieces.push(piece);
-  }
-  return Buffer.concat(pieces);
 }

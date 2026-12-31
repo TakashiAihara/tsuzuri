@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import {
   type FeedRule,
   type FetchedItem,
@@ -73,29 +74,38 @@ export async function readApart(
 ): Promise<ReadResult> {
   await turn(signal);
   try {
+    signal.throwIfAborted();
     return await readInProcess(job, signal, limitMs);
   } finally {
-    running -= 1;
-    waiting.shift()?.();
+    done();
   }
 }
 
+/** Returns with a place taken, which whoever leaves hands to the next in line. */
 async function turn(signal: AbortSignal): Promise<void> {
-  while (running >= MAX_AT_ONCE) {
-    signal.throwIfAborted();
-    await new Promise<void>((resolve) => {
-      const go = () => {
-        signal.removeEventListener("abort", go);
-        const at = waiting.indexOf(go);
-        if (at >= 0) waiting.splice(at, 1);
-        resolve();
-      };
-      waiting.push(go);
-      signal.addEventListener("abort", go);
-    });
-  }
   signal.throwIfAborted();
-  running += 1;
+  if (running < MAX_AT_ONCE) {
+    running += 1;
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const take = () => {
+      signal.removeEventListener("abort", leave);
+      resolve();
+    };
+    const leave = () => {
+      waiting.splice(waiting.indexOf(take), 1);
+      reject(signal.reason);
+    };
+    waiting.push(take);
+    signal.addEventListener("abort", leave, { once: true });
+  });
+}
+
+function done(): void {
+  const next = waiting.shift();
+  if (next) next();
+  else running -= 1;
 }
 
 function readInProcess(job: ReadJob, signal: AbortSignal, limitMs: number): Promise<ReadResult> {
@@ -109,7 +119,7 @@ function readInProcess(job: ReadJob, signal: AbortSignal, limitMs: number): Prom
     };
     const stop = () => settle(() => reject(signal.reason));
     const child = Bun.spawn(
-      [process.execPath, "--no-env-file", new URL("./reader-process.ts", import.meta.url).pathname],
+      [process.execPath, "--no-env-file", join(import.meta.dir, "reader-process.ts")],
       {
         // It needs nothing from here, and here are keys and passwords.
         env: {},

@@ -74,5 +74,7 @@ describe("readApart", () => {
     stop.abort(new Error("stopping"));
     expect((await settled).map((result) => result.status)).toEqual(Array(6).fill("rejected"));
     expect(await after).toHaveProperty("items");
+    // Given up on before it started.
+    await expect(readApart(job("One", replacing("x")), stop.signal)).rejects.toThrow("stopping");
   });
 });
