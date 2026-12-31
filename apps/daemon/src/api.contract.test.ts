@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  changedItemsResponseSchema,
   doctorStorageSchema,
   embeddingStatusSchema,
   enrichPruneResponseSchema,
@@ -24,6 +25,7 @@ import {
   tagStatusResponseSchema,
   tagsResponseSchema,
   translateResponseSchema,
+  unreadResponseSchema,
 } from "@tsuzuri/api";
 import { createCollector } from "@tsuzuri/collector";
 import { ChatError, type ChatProvider, type ChatRequest } from "@tsuzuri/core";
@@ -231,6 +233,22 @@ describeIfDb("api contract", () => {
   test("GET /items/:id", async () => {
     const body = await parsed(itemResponseSchema, `/items/${ITEM_ID}`);
     expect(body.item.id).toBe(ITEM_ID);
+  });
+
+  test("GET /unread", async () => {
+    const body = await parsed(unreadResponseSchema, "/unread");
+    expect(body.total).toBe(1);
+  });
+
+  test("POST /items/state", async () => {
+    const change = async (read: boolean) =>
+      parsed(changedItemsResponseSchema, "/items/state", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ read, ids: [ITEM_ID] }),
+      });
+    expect((await change(true)).changed).toEqual([ITEM_ID]);
+    expect((await change(false)).changed).toEqual([ITEM_ID]);
   });
 
   test("POST /items/:id/state", async () => {

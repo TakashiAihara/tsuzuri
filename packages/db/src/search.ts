@@ -32,8 +32,8 @@ import { itemEmbeddingsExists } from "./embeddings.ts";
 export type SearchFilters = {
   /** Only items published at or after this instant. */
   since?: Date | null;
-  /** Only items delivered by this subscription. */
-  sourceId?: string | null;
+  /** Only items delivered by one of these subscriptions. */
+  sourceIds?: readonly string[] | null;
   /** Exclude items already read by the user. */
   unreadOnly?: boolean;
   userId: string;
@@ -138,7 +138,8 @@ export async function hybridSearch(
   const depth = candidateDepthFor(options);
   const maxDistance = options.maxDistance ?? DEFAULT_MAX_DISTANCE;
   const since = options.since ? options.since.toISOString() : null;
-  const sourceId = options.sourceId ?? null;
+  const anySource = !options.sourceIds;
+  const sourceIds = [...(options.sourceIds ?? [])];
   const unreadOnly = options.unreadOnly ?? false;
 
   // Narrowed here rather than relying on useVector, so the vector literal is
@@ -156,9 +157,9 @@ export async function hybridSearch(
             FROM items i
             WHERE i.search_text &@~ ${query}
               AND (${since}::timestamptz IS NULL OR i.published_at >= ${since}::timestamptz)
-              AND (${sourceId}::uuid IS NULL OR EXISTS (
+              AND (${anySource}::boolean OR EXISTS (
                 SELECT 1 FROM item_sources s
-                WHERE s.item_id = i.id AND s.source_id = ${sourceId}::uuid
+                WHERE s.item_id = i.id AND s.source_id = ANY(${sourceIds}::uuid[])
               ))
               AND (NOT ${unreadOnly}::boolean OR NOT EXISTS (
                 SELECT 1 FROM item_state st
@@ -179,9 +180,9 @@ export async function hybridSearch(
                 WHERE i.id = e.item_id
                   AND (${since}::timestamptz IS NULL OR i.published_at >= ${since}::timestamptz)
               )
-              AND (${sourceId}::uuid IS NULL OR EXISTS (
+              AND (${anySource}::boolean OR EXISTS (
                 SELECT 1 FROM item_sources s
-                WHERE s.item_id = e.item_id AND s.source_id = ${sourceId}::uuid
+                WHERE s.item_id = e.item_id AND s.source_id = ANY(${sourceIds}::uuid[])
               ))
               AND (NOT ${unreadOnly}::boolean OR NOT EXISTS (
                 SELECT 1 FROM item_state st
@@ -233,9 +234,9 @@ export async function hybridSearch(
             FROM items i
             WHERE i.search_text &@~ ${query}
               AND (${since}::timestamptz IS NULL OR i.published_at >= ${since}::timestamptz)
-              AND (${sourceId}::uuid IS NULL OR EXISTS (
+              AND (${anySource}::boolean OR EXISTS (
                 SELECT 1 FROM item_sources s
-                WHERE s.item_id = i.id AND s.source_id = ${sourceId}::uuid
+                WHERE s.item_id = i.id AND s.source_id = ANY(${sourceIds}::uuid[])
               ))
               AND (NOT ${unreadOnly}::boolean OR NOT EXISTS (
                 SELECT 1 FROM item_state st

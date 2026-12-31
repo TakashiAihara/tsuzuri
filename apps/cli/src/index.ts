@@ -442,6 +442,8 @@ program
   .description("list unread items, newest first")
   .option("--limit <n>", "how many", "20")
   .option("--source <id>", "restrict to one subscription")
+  .option("--label <label>", "restrict to the subscriptions under a label")
+  .option("--starred", "list starred items, read or not")
   .option("--all", "include items already read")
   // No default: an omitted --by sends no `sort`, which leaves the choice to the
   // daemon's TIMELINE_DEFAULT_SORT. Defaulting to "recent" here would send it
@@ -452,12 +454,19 @@ program
     async (opts: {
       limit: string;
       source?: string;
+      label?: string;
+      starred?: boolean;
       all?: boolean;
       by?: string;
       collapse: boolean;
     }) => {
-      const params = new URLSearchParams({ limit: opts.limit, unread: String(!opts.all) });
+      const params = new URLSearchParams({
+        limit: opts.limit,
+        unread: String(!opts.all && !opts.starred),
+      });
       if (opts.source) params.set("sourceId", opts.source);
+      if (opts.label) params.set("label", opts.label);
+      if (opts.starred) params.set("starred", "true");
       if (opts.by) params.set("sort", opts.by);
       if (!opts.collapse) params.set("collapse", "false");
 
@@ -474,7 +483,8 @@ program
         // below would change the contract of `tsuzuri read --json` based on
         // server configuration. `scoring: null` is "no ranking was applied".
         if (globals().json) return printJson({ items: body.items, scoring: null });
-        if (body.items.length === 0) return log("nothing unread");
+        if (body.items.length === 0)
+          return log(opts.starred ? "nothing starred" : "nothing unread");
         for (const item of body.items) {
           out(
             `${item.id.slice(0, 8)}  ${formatAge(item.publishedAt).padEnd(5)} ${item.title ?? item.url}${otherReports(item, opts.collapse)}`,
@@ -526,15 +536,17 @@ program
   .option("--limit <n>", "how many", "20")
   .option("--since <when>", "only items newer than this, e.g. 7d or an ISO date")
   .option("--source <id>", "restrict to one subscription")
+  .option("--label <label>", "restrict to the subscriptions under a label")
   .option("--unread", "exclude items already read")
   .action(
     async (
       query: string[],
-      opts: { limit: string; since?: string; source?: string; unread?: boolean },
+      opts: { limit: string; since?: string; source?: string; label?: string; unread?: boolean },
     ) => {
       const params = new URLSearchParams({ q: query.join(" "), limit: opts.limit });
       if (opts.since) params.set("since", opts.since);
       if (opts.source) params.set("sourceId", opts.source);
+      if (opts.label) params.set("label", opts.label);
       if (opts.unread) params.set("unreadOnly", "true");
 
       const response = await call<SearchResponse>(globals(), `/search?${params}`);
