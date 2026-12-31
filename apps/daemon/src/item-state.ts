@@ -227,6 +227,62 @@ export function createItemStates(deps: ItemStatesDeps) {
     if (!opened) await remote(settle);
   };
 
+  /**
+   * Decide on marks from what is known about these items, record one event for
+   * each and show them. All of them or none.
+   */
+  const record = async (
+    itemIds: string[],
+    decide: (known: ItemState[]) => Mark[],
+  ): Promise<Mark[]> => {
+    // The one case in which a mark waits for storage.
+    if (await mayLackEverything()) {
+      await open().catch((error: unknown) => {
+        throw new ItemStatesNotReadyError(
+          `nothing can be marked before earlier marks were looked for in ${storage.describe()}: ${describe(error)}`,
+          { cause: error },
+        );
+      });
+    }
+    return local(async () => {
+      await readySpool();
+      let marks: Mark[] = [];
+      try {
+        await sql.begin(async (tx) => {
+          const known = (await readItemStates(tx, itemIds)).filter(
+            (state) => state.userId === DEFAULT_USER_ID,
+          );
+          marks = decide(known);
+          if (marks.length === 0) return;
+          // The last event decides, so a clock that stepped back must not put
+          // these before what is already recorded about the same items.
+          const last = known.reduce((max, state) => Math.max(max, state.updatedAt.getTime()), 0);
+          const at = new Date(Math.max(now().getTime(), last + 1));
+          const events = marks.map(
+            ({ itemId, kind }): ItemStateEvent => ({
+              eventId: crypto.randomUUID(),
+              at,
+              kind,
+              userId: DEFAULT_USER_ID,
+              itemId,
+            }),
+          );
+          await writeItemStates(tx, foldItemStates(events, known));
+          // Last, so that an event is recorded only for a change PostgreSQL
+          // takes, and shown only once it is recorded.
+          await spool.append(events);
+        });
+      } catch (error) {
+        // It may be recorded all the same, when the commit is what failed.
+        // The next one then shows it.
+        shown = false;
+        throw error;
+      }
+      schedule();
+      return marks;
+    });
+  };
+
   return {
     /**
      * Take up the spool. Throws when it cannot be used, which would otherwise
@@ -247,56 +303,32 @@ export function createItemStates(deps: ItemStatesDeps) {
      * own time.
      */
     mark: async (itemId: string, change: ItemStateChange, story: string[] = []): Promise<void> => {
-      // The one case in which a mark waits for storage.
-      if (await mayLackEverything()) {
-        await open().catch((error: unknown) => {
-          throw new ItemStatesNotReadyError(
-            `nothing can be marked before earlier marks were looked for in ${storage.describe()}: ${describe(error)}`,
-            { cause: error },
-          );
-        });
-      }
-      await local(async () => {
-        await readySpool();
-        try {
-          await sql.begin(async (tx) => {
-            const known = (await readItemStates(tx, [itemId, ...story])).filter(
-              (state) => state.userId === DEFAULT_USER_ID,
-            );
-            // The last event decides, so a clock that stepped back must not put
-            // this one before what is already recorded about the same items.
-            const last = Math.max(0, ...known.map((state) => state.updatedAt.getTime()));
-            const at = new Date(Math.max(now().getTime(), last + 1));
-            const event = (id: string, kind: ItemStateKind): ItemStateEvent => ({
-              eventId: crypto.randomUUID(),
-              at,
-              kind,
-              userId: DEFAULT_USER_ID,
-              itemId: id,
-            });
-
-            const events = kindsOf(change).map((kind) => event(itemId, kind));
-            if (change.read !== undefined) {
-              const read = new Set(known.filter((s) => s.readAt).map((s) => s.itemId));
-              for (const id of story) {
-                if (change.read && read.has(id)) continue;
-                events.push(event(id, change.read ? "read" : "unread"));
-              }
-            }
-            if (events.length === 0) return;
-            await writeItemStates(tx, foldItemStates(events, known));
-            // Last, so that an event is recorded only for a change PostgreSQL
-            // takes, and shown only once it is recorded.
-            await spool.append(events);
-          });
-        } catch (error) {
-          // It may be recorded all the same, when the commit is what failed.
-          // The next one then shows it.
-          shown = false;
-          throw error;
+      await record([itemId, ...story], (known) => {
+        const marks: Mark[] = kindsOf(change).map((kind) => ({ itemId, kind }));
+        if (change.read !== undefined) {
+          const read = readIds(known);
+          for (const id of story) {
+            if (change.read && read.has(id)) continue;
+            marks.push({ itemId: id, kind: change.read ? "read" : "unread" });
+          }
         }
-        schedule();
+        return marks;
       });
+    },
+
+    /**
+     * Mark many items read, or unread again, and answer with the ones it
+     * changed. Those that are already so keep the time they have, and handing
+     * the answer back takes back exactly this.
+     */
+    markRead: async (itemIds: string[], read: boolean): Promise<string[]> => {
+      const marks = await record(itemIds, (known) => {
+        const already = readIds(known);
+        return [...new Set(itemIds)]
+          .filter((id) => already.has(id) !== read)
+          .map((itemId) => ({ itemId, kind: read ? "read" : "unread" }));
+      });
+      return marks.map((mark) => mark.itemId);
     },
 
     /** Write what is waiting to storage. */
@@ -317,6 +349,13 @@ export function createItemStates(deps: ItemStatesDeps) {
       await flush();
     },
   };
+}
+
+/** What one event says about one item. */
+type Mark = { itemId: string; kind: ItemStateKind };
+
+function readIds(states: ItemState[]): Set<string> {
+  return new Set(states.filter((state) => state.readAt).map((state) => state.itemId));
 }
 
 function kindsOf(change: ItemStateChange): ItemStateKind[] {
