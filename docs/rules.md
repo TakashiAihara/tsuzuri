@@ -91,7 +91,7 @@ Dates are understood in the usual feed formats, as `2026-12-31`, `2026/12/31ï¼ˆæ
 
 ## Selectors for a feed
 
-XPath 1.0, asked of one entry at a time:
+XPath 1.0 without `lang()`, asked of one entry at a time:
 
 | Selector | Finds |
 | --- | --- |
