@@ -232,7 +232,7 @@ describeIfDb("the daemon process", () => {
     test("what falls due before the next round is fetched in this one", async () => {
       await round();
       // Due in an hour, give or take a tenth.
-      expect((await round({ ROUND_INTERVAL_SECONDS: "7000" })).said).toContain("fetch: 0 of 1");
+      expect((await round({ ROUND_INTERVAL_SECONDS: "6000" })).said).toContain("fetch: 0 of 1");
       expect((await round({ ROUND_INTERVAL_SECONDS: "8000" })).said).toContain("fetch: 1 of 1");
     }, 60_000);
 
