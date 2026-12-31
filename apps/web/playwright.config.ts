@@ -15,7 +15,8 @@ export default defineConfig({
   outputDir: "e2e/results",
   workers: 1,
   timeout: 20_000,
-  reporter: [["list"]],
+  // On GitHub a failure also shows on the check itself.
+  reporter: process.env.GITHUB_ACTIONS ? [["list"], ["github"]] : [["list"]],
   use: {
     ...devices["Desktop Chrome"],
     channel: "chrome",

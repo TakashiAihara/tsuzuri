@@ -1,0 +1,75 @@
+# Web UI
+
+Status: the first version is built (issue #8). What it leaves out is listed at the end.
+
+## Summary
+
+- The bar is reading every day in a browser instead of in another reader, from a desk with the keyboard and from a phone with a thumb.
+- `apps/web` is React with TanStack Router and Query, Tailwind and components in the manner of shadcn/ui, built by Vite into static files. The daemon serves them at `/ui/`. One process, nothing to configure.
+- It is a client of the daemon's HTTP API like the CLI and the MCP server, and has no endpoint of its own.
+
+## What is being read
+
+Three words carry the whole UI.
+
+- A scope is everything, a label, or a feed. It is what the sidebar chooses.
+- Show is which of its items: unread, all, or starred.
+- A view is how that list looks: display mode, order, and headings.
+
+Scope and show are in the address, with the open article, so a list can be bookmarked, a reload shows the same thing, and Back closes the article. However many articles are read one after the other, that is one step back and not one per article.
+
+## Lists
+
+- A list keeps what it showed until it is asked for again (`R`, or going to it from the sidebar). Articles that are read turn grey and stay. Fetching again behind the reader's back would take them out of an unread list while the next one is being looked for. When something newer has arrived, a button says so.
+- Pages of 50 load ahead of the reader. They continue behind an item and not at an offset (`after`), so reading in between skips nothing.
+- Opening an article marks it read. Scrolling past one does not.
+- Marking a list read (`Shift+A`) covers all of it, loaded or not, up to the moment the list was fetched, and can be undone (`Z`). There is no question before it, because there is a way back after it.
+- When a list has nothing left, it offers the next label or feed that has, and `J` goes there.
+
+## Display (target feature 4)
+
+| Setting | Values |
+| --- | --- |
+| Display mode | list, expanded, column, card, magazine, on keys 1 to 5 as in Inoreader |
+| Order | newest first, oldest first, by interest |
+| Headings | one per day, or none |
+
+- Kept per scope. A label or feed without settings of its own follows the list of everything, setting by setting: a label that was given an order still follows when the display mode changes.
+- Kept in the browser and not by the daemon. The right display mode on a phone is not the right one on a desk, and the two should not overwrite each other. The cost is that a second desk starts from the defaults. If that turns out to matter, a setting becomes an event keyed by the scope, as labels were designed to allow (`parquet-store-migration.md`, step 3).
+- An article opens in place, below its row's neighbours, in every mode but column, which shows it beside the list. A screen too narrow for two columns shows magazine instead.
+
+## Keys (target feature 5)
+
+The keys are Inoreader's, from the table in `docs/target-features.md`. `apps/web/src/reading/keys.ts` is the list, and `H` or `?` shows it. Where they differ:
+
+- `F` and `L` both star. tsuzuri has one mark for keeping an article, not a "read later" and a "like".
+- `Space` scrolls down the open article, and from its end goes to the next. `docs/target-features.md` could not confirm what Inoreader does. This is what Google Reader did, and it lets one key read a whole list.
+- The arrow keys scroll, as in any page.
+- `V` and `B` both open the original in a new tab. A page cannot open one in the background.
+- `Z` undoes marking many read. Inoreader has no key for that in the table.
+- `W` (load the full text), `Q` (translate), `T`, `E`, `A` and `Shift+D` / `Shift+R` are free. What they would do is not built.
+
+Letters are read with Shift and not by case, so Caps Lock changes nothing. Digits are read by the physical key, because Shift+2 is `@` on one layout and `"` on another. Letters also work while a Japanese input method is on.
+
+## Articles from strangers
+
+A feed's markup is shown on the origin that the API is on, and the API has no password. A script in an article could read and change everything. Three things stand in its way, each enough by itself for the usual case:
+
+- DOMPurify cleans the body before it is shown (`src/article/sanitize.ts`). Styles, classes and ids go too, or a feed could cover the page or make itself unreadable in the dark. An embedded frame becomes a link to what it showed.
+- The page's Content-Security-Policy allows no script but the UI's own files, no request but to the daemon, no form and no frame (`apps/daemon/src/ui.ts`).
+- The daemon refuses changes that a browser makes for a page of another site (`apps/daemon/src/same-site.ts`).
+
+Pictures load from wherever the article says, without a referrer. The site that serves them sees the reader's address, as with any reader that does not pass pictures through a server.
+
+## Checks
+
+- `src/reading/*.test.ts`: keys, settings, the sidebar and dates, as plain functions.
+- `src/app.test.tsx`: the whole UI driven by key presses, in a DOM without a layout and against a daemon in memory.
+- `e2e/`: Chrome against the real daemon with made-up feeds: where the page scrolls to, whether anything is wider than a phone, and an article that attacks the page. CI runs it and keeps the pictures. `bun apps/web/e2e/serve.ts` starts the same daemon to look at by hand.
+
+## Not in this version
+
+- Changing subscriptions and labels. The CLI does it; the API is there.
+- Grouping a label's list by feed. It needs an order by feed from the daemon, because a list is loaded page by page.
+- Showing which other reports a story has. The row says how many.
+- Signing in. Who can reach the daemon can read and change everything, so it belongs behind a VPN or a proxy that asks.
