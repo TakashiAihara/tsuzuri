@@ -94,7 +94,7 @@ All settings are environment variables. Only `DATABASE_URL` is required.
 | `FETCH_ALLOW_PRIVATE_TARGETS` | `false` | Allow subscriptions on your own network (loopback and private ranges). Link-local stays blocked |
 | `SEARCH_MAX_DISTANCE` | `0.6` | Cosine distance beyond which a vector match is not a result |
 
-The CLI reads `TSUZURI_ENDPOINT` (default `http://127.0.0.1:8787`), so it works against a daemon on another machine.
+The CLI reads `TSUZURI_ENDPOINT` (default `http://127.0.0.1:8787`), so it works against a daemon on another machine. If something in front of that daemon asks who is there, `TSUZURI_TOKEN_COMMAND` is a shell command that prints a bearer token for it. The MCP server reads both as well.
 
 ### Fetching without the daemon
 

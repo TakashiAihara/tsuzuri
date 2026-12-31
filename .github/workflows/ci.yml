@@ -70,3 +70,27 @@ jobs:
       - name: PostgreSQL logs on failure
         if: failure()
         run: docker logs tsuzuri-postgres
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t tsuzuri .
+      # Without a disk of its own, as it will run.
+      - name: One round, and then the daemon
+        run: |
+          docker run -d --name postgres --network host -e POSTGRES_PASSWORD=ci pgvector/pgvector:pg18
+          for i in $(seq 1 60); do
+            docker exec postgres pg_isready -h localhost -U postgres >/dev/null 2>&1 && break
+            sleep 1
+          done
+          options=(--network host --read-only --tmpfs /tmp --memory 512m
+            -e DATABASE_URL=postgres://postgres:ci@localhost:5432/postgres
+            -e TSUZURI_STORAGE=file:///tmp/data
+            -e LOOPS_ENABLED=false -e SPOOL_ENABLED=false)
+          docker run --rm "${options[@]}" tsuzuri bun run apps/daemon/src/round.ts
+          docker run -d --name tsuzuri "${options[@]}" tsuzuri
+          curl -sf --retry 20 --retry-delay 1 --retry-connrefused http://localhost:8787/health
+          curl -sf http://localhost:8787/ui/ | grep -q '<div id="root">'
+          docker stop tsuzuri
+          test "$(docker inspect -f '{{.State.ExitCode}}' tsuzuri)" = 0

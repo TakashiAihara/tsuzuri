@@ -1,0 +1,9 @@
+**/node_modules
+**/dist
+.git
+.github
+data
+spool
+docs
+.env*
+apps/web/e2e

@@ -1,4 +1,5 @@
 import type { Item, ItemStatePatch, ItemSummary, SearchResponse, Source } from "@tsuzuri/api";
+import type { Authorize } from "@tsuzuri/api/authorization";
 
 /**
  * HTTP client for the daemon.
@@ -10,6 +11,8 @@ import type { Item, ItemStatePatch, ItemSummary, SearchResponse, Source } from "
 
 export type ClientOptions = {
   endpoint: string;
+  /** Headers for whatever stands in front of the daemon. */
+  authorize?: Authorize;
   /** Applied to every request. Agents retry; a hung tool call helps nobody. */
   timeoutMs?: number;
 };
@@ -35,12 +38,19 @@ export function createClient(options: ClientOptions) {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   async function call<T>(path: string, init?: RequestInit & { signal?: AbortSignal }): Promise<T> {
+    let authorization: Record<string, string>;
+    try {
+      authorization = (await options.authorize?.()) ?? {};
+    } catch (error) {
+      throw new DaemonError(error instanceof Error ? error.message : String(error));
+    }
     let response: Response;
     try {
       response = await fetch(`${endpoint}${path}`, {
         ...init,
         headers: {
           ...(init?.body ? { "content-type": "application/json" } : {}),
+          ...authorization,
           ...init?.headers,
         },
         // The caller's deadline, when it has one, on top of the per-request

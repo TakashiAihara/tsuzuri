@@ -1,6 +1,6 @@
 # Running without a server
 
-Status: approved 2026-12-31. Steps 1, 3 and 4 are built; the rest is plan.
+Status: approved 2026-12-31. Steps 1, 3, 4 and 5 are built; the rest is plan.
 
 ## Summary
 
@@ -114,7 +114,11 @@ The service keeps the subscription list in memory as the only one that changes i
 
 ### 5. Image and sign-in
 
-A container image published from CI, a setting for the credential that the CLI and MCP server send, and a guide. Who may come in is decided in front of the service (Cloud Run's Identity-Aware Proxy), since the daemon has no accounts.
+One image (`Dockerfile`) runs both the service and the round. It needs no disk and no root. CI builds it and runs one round and the daemon in it.
+
+Who may come in is decided in front of the service (Cloud Run's Identity-Aware Proxy), since the daemon has no accounts. A browser signs in there. The CLI and the MCP server send a token that a command of the user's prints (`TSUZURI_TOKEN_COMMAND`), because what guards a cloud service gives out tokens that last an hour.
+
+The image is not published anywhere: Cloud Run builds it from the source. The guide is written in step 6, from commands that have been run.
 
 ### 6. Switch over
 
@@ -134,5 +138,5 @@ A container image published from CI, a setting for the credential that the CLI a
 ## Not yet known
 
 - How the real Neon, Cloud Run and Workers AI behave. Everything measured here ran in containers with their versions or limits.
-- How long one round takes with 188 subscriptions. The free tier has room for about five minutes every hour.
+- How long one round takes on the real 188 subscriptions. With 188 made-up feeds that answer within 1.7 seconds, one vCPU and 512 MB, a round took 61 seconds: 10 to fetch, and most of the rest to cluster 5,640 new articles at once. It used 85 MB. The free tier has room for about five minutes every hour.
 - How many articles a day arrive.

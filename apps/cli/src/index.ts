@@ -18,6 +18,7 @@ import type {
   TagStatusResponse,
   TranslateResponse,
 } from "@tsuzuri/api";
+import { authorizeWith } from "@tsuzuri/api/authorization";
 import { snippetToText } from "@tsuzuri/core";
 import { Command } from "commander";
 
@@ -37,6 +38,8 @@ type RankedItemsResponse = { items: RankedItem[]; scoring: ScoringState };
 type ItemWithEnrichment = { item: Item; enrichment: ItemEnrichment };
 
 const DEFAULT_ENDPOINT = process.env.TSUZURI_ENDPOINT ?? "http://127.0.0.1:8787";
+
+const authorize = authorizeWith(process.env.TSUZURI_TOKEN_COMMAND);
 
 type GlobalOptions = { endpoint: string; json?: boolean };
 
@@ -63,12 +66,20 @@ async function callText(
   path: string,
   init?: RequestInit & { raw?: string },
 ): Promise<string> {
+  let authorization: Record<string, string>;
+  try {
+    authorization = await authorize();
+  } catch (error) {
+    log(error instanceof Error ? error.message : String(error));
+    process.exit(2);
+  }
   let response: Response;
   try {
     response = await fetch(`${options.endpoint}${path}`, {
       ...init,
       headers: {
         ...(init?.body || init?.raw ? { "content-type": "application/json" } : {}),
+        ...authorization,
         ...init?.headers,
       },
       body: init?.raw ?? init?.body,
