@@ -203,6 +203,7 @@ describe("a page with an XPath rule", () => {
     ['<img src="/a.png" data-src="data:image/gif;base64,AA">', "https://example.com/a.png"],
     ['<img src="/blank.gif" data-srcset="/a.png 1x, /b.png 2x">', "https://example.com/a.png"],
     ['<img srcset="/w_1,h_2/a.png 1x,/b.png 2x">', "https://example.com/w_1,h_2/a.png"],
+    ['<img src="/a.png" data-srcset="data:image/gif;base64,AA 1x">', "https://example.com/a.png"],
     ["<span>https://img.example/a.png</span>", "https://img.example/a.png"],
     ["<span>a picture</span>", null],
   ])("the picture in %s", async (inside, image) => {
@@ -259,6 +260,12 @@ describe("a rule that does not fit", () => {
 
   test("a document too large to be a list is not read", async () => {
     expect(await failure(`${PAGE}${" ".repeat(10_000_000)}`)).toMatch(/larger than 10000000 bytes/);
+  });
+
+  test("rows that lead to one page by several addresses are as well", async () => {
+    const rows = ["a", "b"].map((from) => `<li><a href="1.html?utm_source=${from}">x</a>`);
+    const rule = { rows: RULE.rows, fields: { url: ".//a" } };
+    expect(await failure(`<ul id="news">${rows.join("")}</ul>`, rule)).toContain("the same page");
   });
 
   test("one row among others that has no link is left out", async () => {

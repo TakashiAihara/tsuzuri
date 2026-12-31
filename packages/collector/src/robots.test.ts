@@ -8,6 +8,7 @@ describe("productToken", () => {
   test("is the name in the user agent", () => {
     expect(productToken("tsuzuri/0.1 (+https://example.com)")).toBe("tsuzuri");
     expect(productToken("My-Reader")).toBe("my-reader");
+    expect(productToken("Reader2/1.0")).toBe("reader2");
     expect(productToken("  ")).toBe("tsuzuri");
   });
 });
@@ -71,6 +72,14 @@ describe("parseRobots", () => {
     ["/日本", "/%E6%97%A5%E6%9C%AC/1", false],
   ])("Disallow: %s and %s", (pattern, path, allowed) => {
     expect(allows(`User-agent: *\nDisallow: ${pattern}`, path)).toBe(allowed);
+  });
+
+  test("an escape is the same in any case, and not the same as what it stands for", () => {
+    const text = "User-agent: *\nDisallow: /a%2fb\nDisallow: /%7euser\nDisallow: /日本";
+    for (const path of ["/a%2Fb", "/~user", "/%e6%97%a5%e6%9c%ac"]) {
+      expect(allows(text, path)).toBe(false);
+    }
+    for (const path of ["/a/b", "/a%252Fb"]) expect(allows(text, path)).toBe(true);
   });
 
   test("a pattern made to be slow is not", () => {

@@ -115,7 +115,8 @@ export function compileFields<Row>(
 
 /** The URL as far as it tells articles apart, whether or not it is absolute. */
 function identityOf(url: string): string {
-  return canonicalUrl(url) ?? (url.split("#", 1)[0] as string);
+  const base = "http://relative.invalid/";
+  return URL.canParse(url, base) ? (canonicalUrl(new URL(url, base).href) ?? url) : url;
 }
 
 function readDate(value: string, rule: FieldRule, now: Date): Date | null {
