@@ -97,7 +97,8 @@ export function parsePage(html: string, url: string): HtmlPage {
       } else if (isElement(child)) {
         const element = parent.appendElement(child.tagName, child);
         for (const { name, value } of child.attrs) element.setAttribute(name, value);
-        if (child.tagName === "base") base ??= attribute(child, "href");
+        if (child.tagName === "base")
+          base ??= child.attrs.find(({ name }) => name === "href")?.value ?? null;
         // The first is the page's; a drawing in the page can have its own.
         if (child.tagName === "title") title ??= textOf(child).trim() || null;
         append(element, child.childNodes);
@@ -183,7 +184,8 @@ function parseSet(set: string): { address: string; size: string }[] {
 }
 
 function firstOfSet(set: string | null): string | null {
-  return set === null ? null : (parseSet(set)[0]?.address ?? null);
+  if (set === null) return null;
+  return parseSet(set).find(({ address }) => !address.startsWith("data:"))?.address ?? null;
 }
 
 function findImage(node: HtmlNode): string | null {

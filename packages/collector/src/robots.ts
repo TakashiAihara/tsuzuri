@@ -24,7 +24,7 @@ type Group = { agents: string[]; rules: Rule[]; crawlDelay: number | null };
 
 /** The name a site addresses this crawler by: `tsuzuri` for `tsuzuri/0.1 (+https://…)`. */
 export function productToken(userAgent: string): string {
-  return (/^[a-z_-]+/i.exec(userAgent.trim())?.[0] ?? "tsuzuri").toLowerCase();
+  return (/^[a-z\d_-]+/i.exec(userAgent.trim())?.[0] ?? "tsuzuri").toLowerCase();
 }
 
 export function parseRobots(text: string, token: string): RobotsRules {
@@ -96,13 +96,18 @@ function parseGroups(text: string): Group[] {
   return groups;
 }
 
-/** One spelling for a path, so that `/日本` and `/%E6%97%A5…` are the same. */
+/**
+ * One spelling for a path, so that `/日本` and `/%e6%97%a5…` are the same. What
+ * is escaped because it would mean something else, as in `/a%2Fb`, stays so.
+ */
 function normalizePath(path: string): string {
-  try {
-    return encodeURI(decodeURI(path));
-  } catch {
-    return path;
-  }
+  return path
+    .replace(/%[\da-f]{2}/gi, (escaped) => {
+      const character = String.fromCharCode(Number.parseInt(escaped.slice(1), 16));
+      return /[\w.~-]/.test(character) ? character : escaped.toUpperCase();
+    })
+    .toWellFormed()
+    .replace(/[^\x21-\x7e]/gu, encodeURIComponent);
 }
 
 /**
