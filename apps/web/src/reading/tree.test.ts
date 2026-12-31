@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Source, UnreadResponse } from "@tsuzuri/api";
+import type { Source, Tag, UnreadResponse } from "@tsuzuri/api";
 
 import { buildTree, feedName, nextUnread, stepLine, visibleLines } from "./tree.ts";
 
@@ -25,6 +25,21 @@ const tree = buildTree(sources, counts);
 const names = (expanded: string[]) => visibleLines(tree, new Set(expanded)).map((line) => line.key);
 
 describe("the sidebar", () => {
+  test("tags stand between everything and the labels, and lead nowhere once they are read", () => {
+    const tags = ["zig", "Rust"].map((name) => ({ id: name, name, unread: 1 }) as Tag);
+    const tagged = buildTree(sources, counts, tags);
+    expect(visibleLines(tagged, new Set()).map((line) => line.key)).toEqual([
+      "all",
+      "tag:Rust",
+      "tag:zig",
+      "label:News",
+      "label:Tech",
+      "/feed:loose",
+    ]);
+    expect(nextUnread(tagged, { kind: "tag", id: "Rust" })).toBeNull();
+    expect(nextUnread(tagged, { kind: "all" })?.name).toBe("Tech");
+  });
+
   test("a feed stands under each of its labels, sorted by name", () => {
     expect(tree.labels.map((node) => [node.label, node.feeds.map((f) => f.name)])).toEqual([
       ["News", ["a", "b"]],

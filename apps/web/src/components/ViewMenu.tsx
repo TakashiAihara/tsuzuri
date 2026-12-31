@@ -1,6 +1,7 @@
 import { Settings2 } from "lucide-react";
 
 import { run } from "../commands.ts";
+import { startSelecting } from "../data/selection.ts";
 import { views } from "../data/settings.ts";
 import { useStore } from "../data/store.ts";
 import { t } from "../i18n.ts";
@@ -48,7 +49,7 @@ export function ViewMenu(props: { scope: Scope; show?: Show; modeOnly?: boolean 
           <MenuChoice
             title={t.view}
             value={view.sort}
-            options={sortsOf(show).map((sort) => ({ value: sort, label: t.sort[sort] }))}
+            options={sortsOf(scope, show).map((sort) => ({ value: sort, label: t.sort[sort] }))}
             onChange={(sort) => change({ sort })}
           />
           <MenuLine />
@@ -68,6 +69,10 @@ export function ViewMenu(props: { scope: Scope; show?: Show; modeOnly?: boolean 
           </MenuItem>
         </>
       )}
+      <MenuLine />
+      <MenuItem onSelect={startSelecting} hint="X">
+        {t.selectArticles}
+      </MenuItem>
       <MenuLine />
       <MenuItem onSelect={() => run({ do: "textLarger" })} hint="+">
         {t.commands.textLarger}

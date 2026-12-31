@@ -1,22 +1,27 @@
-import type { Source, UnreadResponse } from "@tsuzuri/api";
+import type { Source, Tag, UnreadResponse } from "@tsuzuri/api";
 
 import { ALL, type Scope, sameScope, scopeKey } from "./scope.ts";
 
 /**
- * The subscriptions as the sidebar shows them: labels with the feeds under
- * them, and the feeds that are under none.
+ * What the sidebar lists: the tags, the labels with the feeds under them, and
+ * the feeds that are under none.
  */
 
 export type FeedNode = { scope: Scope; feed: Source; name: string; unread: number };
 export type LabelNode = { scope: Scope; label: string; unread: number; feeds: FeedNode[] };
-export type Tree = { unread: number; labels: LabelNode[]; unfiled: FeedNode[] };
+export type TagNode = { scope: Scope; tag: Tag; name: string; unread: number };
+export type Tree = { unread: number; tags: TagNode[]; labels: LabelNode[]; unfiled: FeedNode[] };
 
 export function feedName(feed: Pick<Source, "title" | "url">): string {
   if (feed.title) return feed.title;
   return feed.url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
 }
 
-export function buildTree(sources: readonly Source[], counts: UnreadResponse | undefined): Tree {
+export function buildTree(
+  sources: readonly Source[],
+  counts: UnreadResponse | undefined,
+  tags: readonly Tag[] = [],
+): Tree {
   const byFeed = new Map(counts?.sources.map(({ id, unread }) => [id, unread]));
   const byLabel = new Map(counts?.labels.map(({ label, unread }) => [label, unread]));
   const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare;
@@ -43,6 +48,14 @@ export function buildTree(sources: readonly Source[], counts: UnreadResponse | u
 
   return {
     unread: counts?.total ?? 0,
+    tags: tags
+      .map((tag) => ({
+        scope: { kind: "tag" as const, id: tag.id },
+        tag,
+        name: tag.name,
+        unread: tag.unread,
+      }))
+      .sort((a, b) => byName(a.name, b.name)),
     labels,
     unfiled: nodes.filter((node) => node.feed.labels.length === 0),
   };
@@ -61,6 +74,12 @@ export function visibleLines(tree: Tree, expanded: ReadonlySet<string>): TreeLin
   });
   return [
     { key: "all", scope: ALL, unread: tree.unread, parent: null },
+    ...tree.tags.map(({ scope, unread }) => ({
+      key: scopeKey(scope),
+      scope,
+      unread,
+      parent: null,
+    })),
     ...tree.labels.flatMap((node) => [
       { key: scopeKey(node.scope), scope: node.scope, unread: node.unread, parent: null },
       ...(expanded.has(node.label) ? node.feeds.map((feed) => feedLine(feed, node.label)) : []),
@@ -81,9 +100,11 @@ export function stepLine(lines: readonly TreeLine[], from: string | null, step: 
  * something unread, starting over at the top.
  *
  * Among its own kind only. After a label comes a label, or a feed under none;
- * after a feed the next feed, so that nothing is offered twice.
+ * after a feed the next feed, so that nothing is offered twice. After a tag
+ * comes nothing: it was picked for what is under it.
  */
 export function nextUnread(tree: Tree, scope: Scope): { scope: Scope; name: string } | null {
+  if (scope.kind === "tag") return null;
   const labels = tree.labels.map((node) => ({ ...node, name: node.label }));
   const ring =
     scope.kind === "feed"

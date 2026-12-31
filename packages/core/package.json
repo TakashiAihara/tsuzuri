@@ -5,7 +5,8 @@
   "type": "module",
   "license": "MIT",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./tag": "./src/tag.ts"
   },
   "dependencies": {
     "zod": "^4.4.3"

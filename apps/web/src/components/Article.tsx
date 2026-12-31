@@ -1,13 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type { Source } from "@tsuzuri/api";
-import { Circle, CircleDot, ExternalLink, Star, X } from "lucide-react";
+import type { Source, TagOnItem } from "@tsuzuri/api";
+import { Circle, CircleDot, ExternalLink, Star, Tag, X } from "lucide-react";
 import { useMemo } from "react";
 
 import { arrive, scopeLink } from "../address.ts";
 import { sanitize } from "../article/sanitize.ts";
 import { cn } from "../cn.ts";
 import { mark } from "../data/marks.ts";
+import { overlay } from "../data/overlay.ts";
 import { itemQuery, type ReaderItem } from "../data/queries.ts";
 import { locale, t } from "../i18n.ts";
 import { fullDate } from "../reading/dates.ts";
@@ -60,6 +61,18 @@ export function Article(props: {
         <div className="mt-3 -ml-2 flex flex-wrap gap-1">
           <StarButton item={item} withText />
           <ReadButton item={item} withText />
+          <Button
+            title={`${t.commands.tag} (T)`}
+            onClick={() =>
+              overlay.set({
+                kind: "tag",
+                on: { what: "tag", target: { ids: [item.id] }, items: [item], count: 1 },
+              })
+            }
+          >
+            <Tag />
+            {t.tag}
+          </Button>
           <a href={item.url} target="_blank" rel="noopener noreferrer" className={buttonStyle()}>
             <ExternalLink />
             {t.original}
@@ -71,6 +84,22 @@ export function Article(props: {
             </Button>
           )}
         </div>
+        {item.tags.length > 0 && (
+          <ul aria-label={t.tags} className="mt-3 flex flex-wrap gap-1.5 text-xs">
+            {item.tags.map((tag) => (
+              <li key={tag.id}>
+                <Link
+                  {...scopeLink({ kind: "tag", id: tag.id })}
+                  onClick={() => arrive({ kind: "tag", id: tag.id })}
+                  title={tag.by === "model" ? t.taggedByModel : undefined}
+                  className={cn(CHIP, "block px-2.5 py-1 hover:bg-accent", isGuess(tag) && GUESS)}
+                >
+                  {tag.name}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
         <Body item={item} />
       </div>
     </article>
@@ -90,7 +119,7 @@ function Body({ item }: { item: ReaderItem }) {
       </p>
     );
   }
-  const { enrichment, tags } = data;
+  const { enrichment } = data;
   const summary = data.item.summary;
   return (
     <>
@@ -117,16 +146,33 @@ function Body({ item }: { item: ReaderItem }) {
           </p>
         </div>
       )}
-      {tags.length > 0 && (
-        <ul className="mt-6 flex flex-wrap gap-1.5 text-muted-foreground text-xs">
-          {tags.map((tag) => (
-            <li key={tag.id} className="rounded-full bg-muted px-2.5 py-1">
-              {tag.name}
-            </li>
-          ))}
-        </ul>
-      )}
     </>
+  );
+}
+
+const CHIP = "max-w-48 truncate rounded-full bg-muted";
+/** A model put it there, and the reader has not said anything about it. */
+const isGuess = (tag: TagOnItem) => tag.by === "model";
+const GUESS = "border border-border border-dashed bg-transparent text-muted-foreground";
+
+const NAMES_IN_ROW = 3;
+
+/** The tags of an article, in its row. */
+export function TagNames({ item }: { item: ReaderItem }) {
+  const more = item.tags.length - NAMES_IN_ROW;
+  if (item.tags.length === 0) return null;
+  return (
+    <span
+      className="flex min-w-0 shrink-0 gap-1 text-xs"
+      title={item.tags.map((tag) => tag.name).join(", ")}
+    >
+      {item.tags.slice(0, NAMES_IN_ROW).map((tag) => (
+        <span key={tag.id} className={cn(CHIP, "px-1.5", isGuess(tag) && GUESS)}>
+          {tag.name}
+        </span>
+      ))}
+      {more > 0 && <span>+{more}</span>}
+    </span>
   );
 }
 

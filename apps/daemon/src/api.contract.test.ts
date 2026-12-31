@@ -27,6 +27,7 @@ import {
   suggestionAnsweredSchema,
   tagCreatedSchema,
   tagOperationSchema,
+  tagsOfItemsSchema,
   tagsResponseSchema,
   translateResponseSchema,
   unreadResponseSchema,
@@ -482,6 +483,9 @@ describeIfDb("api contract", () => {
     const on = [{ id, name: "later", by: "person" as const }];
     expect((await parsed(itemsResponseSchema, `/items?tag=${id}`)).items[0]?.tags).toEqual(on);
     expect((await parsed(itemResponseSchema, `/items/${ITEM_ID}`)).tags).toEqual(on);
+    expect(
+      await parsed(tagsOfItemsSchema, "/tags/of-items", send("POST", { ids: [ITEM_ID, TWIN_A] })),
+    ).toEqual({ tags: { [ITEM_ID]: on } });
     expect((await parsed(searchResponseSchema, `/search?q=Rust&tag=${id}`)).results).toHaveLength(
       1,
     );

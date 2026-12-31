@@ -48,6 +48,7 @@ const PREFIX_MS = 1_500;
 const ONCE = new Set<CommandName>([
   ...(["toggleRead", "toggleStar", "toggleOpen", "openOriginal"] as const),
   ...(["markAllRead", "markBelowRead", "markAboveRead", "undo"] as const),
+  ...(["tag", "untag", "select", "selectAll"] as const),
 ]);
 
 const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);

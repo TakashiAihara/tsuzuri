@@ -4,7 +4,13 @@ import {
   QueryClient,
   queryOptions,
 } from "@tanstack/react-query";
-import type { ItemSummary, RankedItem, ScoringState, SearchHit } from "@tsuzuri/api";
+import type {
+  ItemSummary,
+  RankedItem,
+  ScoringState,
+  SearchHit,
+  SearchResponse,
+} from "@tsuzuri/api";
 
 import { type Scope, type Show, scopeKey, scopeParams } from "../reading/scope.ts";
 import type { Sort } from "../reading/view.ts";
@@ -44,6 +50,7 @@ export type ReaderItem = Pick<
   | "starredAt"
   | "sourceIds"
   | "imageUrl"
+  | "tags"
 > &
   Partial<Pick<ItemSummary, "author" | "publishedAtEstimated" | "clusterSize">> &
   Partial<Pick<RankedItem, "exploration">> &
@@ -112,7 +119,8 @@ export const newestQuery = (list: List) =>
       const { items } = await api.items({ ...listParams({ ...list, sort: "newest" }), limit: 1 });
       return items[0] ?? null;
     },
-    enabled: list.sort === "newest" && list.show !== "starred",
+    // What is new under a star or a tag, the reader put there.
+    enabled: list.sort === "newest" && list.show !== "starred" && list.scope.kind !== "tag",
     refetchInterval: POLL_MS,
   });
 
@@ -147,6 +155,28 @@ export const unreadQuery = queryOptions({
   refetchInterval: POLL_MS,
   refetchOnWindowFocus: "always",
 });
+
+/** The tags there are, with how much is under each. */
+export const tagsQuery = queryOptions({
+  queryKey: ["tags"] as const,
+  queryFn: async () => (await api.tags()).tags,
+  refetchInterval: 5 * POLL_MS,
+});
+
+/** Every article that is in a list, a search or by itself somewhere on this page. */
+export function loadedIds(): string[] {
+  const lists = queryClient.getQueriesData<ListData>({ queryKey: ["list"] });
+  const searches = queryClient.getQueriesData<SearchResponse>({ queryKey: ["search"] });
+  const single = queryClient.getQueriesData({ queryKey: ["item"] });
+  return [
+    ...new Set([
+      ...lists.flatMap(([, data]) => data?.pages.flatMap((page) => page.items) ?? []).map(idOf),
+      ...searches.flatMap(([, data]) => data?.results ?? []).map(idOf),
+      ...single.map(([[, id]]) => String(id)),
+    ]),
+  ].filter((id) => /^[0-9a-f]{64}$/.test(id));
+}
+const idOf = ({ id }: { id: string }) => id;
 
 /**
  * Going to a list by name asks for what is in it now. Back shows it as it was

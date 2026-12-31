@@ -5,7 +5,7 @@ import { t } from "../i18n.ts";
 import { Dialog } from "../ui/dialog.tsx";
 import { useTree } from "./subscriptions.ts";
 
-/** Go to a label or feed by typing part of its name. */
+/** Go to a label, a tag or a feed by typing part of its name. */
 export function JumpDialog(props: {
   to: "anything" | "feed" | "label" | null;
   onOpenChange: (open: boolean) => void;
@@ -44,6 +44,17 @@ export function JumpDialog(props: {
                 keywords={[node.label]}
                 name={node.label}
                 kind={t.labels}
+                onSelect={() => go(node.scope)}
+              />
+            ))}
+          {to !== "feed" &&
+            tree?.tags.map((node) => (
+              <Choice
+                key={node.tag.id}
+                value={node.tag.id}
+                keywords={[node.name]}
+                name={node.name}
+                kind={t.tags}
                 onSelect={() => go(node.scope)}
               />
             ))}

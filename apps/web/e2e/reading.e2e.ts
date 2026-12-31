@@ -180,6 +180,63 @@ test("the jump box and the list of keys open from the keyboard", async ({ page }
   await expect(page.getByRole("heading", { name: "架空エンジニアリング日誌" })).toBeVisible();
 });
 
+test("articles are tagged by key, by picking them and by the whole search", async ({ page }) => {
+  const box = page.getByRole("combobox");
+  await page.goto("label/技術");
+  await expect(row(page, "追記だけのログ")).toBeVisible();
+  await page.keyboard.press("n");
+  await page.keyboard.press("t");
+  await expect(box).toBeFocused();
+  await box.fill("あとで読む");
+  await picture(page, "tag-new");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("「あとで読む」を付けました")).toBeVisible();
+  const menu = page.getByRole("navigation");
+  await expect(menu.getByRole("link", { name: /^あとで読む/ })).toBeVisible();
+
+  // A box shows up under the mouse, and Shift takes everything in between.
+  const second = page.locator("li[data-item]").nth(1);
+  await second.hover();
+  await second.getByRole("checkbox").click();
+  await page
+    .locator("li[data-item]")
+    .nth(3)
+    .getByRole("checkbox")
+    .click({ modifiers: ["Shift"], force: true });
+  await expect(page.getByText("3 件を選択中")).toBeVisible();
+  await page.keyboard.press("t");
+  await box.fill("技術メモ");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("3 件に「技術メモ」を付けました")).toBeVisible();
+  await picture(page, "tag-picked");
+  await page.keyboard.press("Escape");
+
+  await menu.getByRole("link", { name: /^技術メモ/ }).click();
+  await expect(page.locator("li[data-item]")).toHaveCount(3);
+  await picture(page, "tag-list");
+
+  await page.goto("search?q=ログ");
+  await expect(page.locator("li[data-item]").first()).toBeVisible();
+  await page.keyboard.press("Shift+S");
+  await expect(page.getByText(/^言葉がすべて一致する \d+ 件を選択中$/)).toBeVisible();
+  await page.keyboard.press("t");
+  await box.fill("技術メモ");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText(/「技術メモ」を付けました$/)).toBeVisible();
+
+  await page.getByRole("button", { name: "タグの整理" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "名前を変える: 技術メモ" }).click();
+  await dialog.getByRole("textbox").fill("あとで読む");
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByRole("button", { name: "「あとで読む」に統合" })).toBeVisible();
+  await picture(page, "tag-manage");
+  await dialog.getByRole("button", { name: "「あとで読む」に統合" }).click();
+  await expect(menu.getByRole("link", { name: /^技術メモ/, includeHidden: true })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "削除: あとで読む" }).click();
+  await expect(dialog.getByText("まだタグがありません")).toBeVisible();
+});
+
 test("an article that attacks the page is only text", async ({ page }) => {
   await page.goto("label/技術");
   await row(page, "悪さをする記事").click();
@@ -254,6 +311,24 @@ test.describe("on a phone", () => {
     await page.getByRole("button", { name: "購読" }).tap();
     await page.getByRole("dialog").getByRole("link", { name: "スター付き" }).tap();
     await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test("articles are picked and tagged with a thumb", async ({ page }) => {
+    await page.goto("");
+    await expect(row(page, "桟橋の朝市")).toBeVisible();
+    await page.getByRole("button", { name: "表示", exact: true }).tap();
+    await page.getByRole("menuitem", { name: "記事を選ぶ" }).tap();
+    await page.locator("li[data-item]").nth(0).getByRole("checkbox").tap();
+    await page.locator("li[data-item]").nth(1).getByRole("checkbox").tap();
+    await fits(page);
+    await picture(page, "phone-picking");
+    await page.getByRole("button", { name: "タグを付ける" }).tap();
+    await page.getByRole("combobox").fill("電車で");
+    await page.getByRole("option", { name: "「電車で」を新しく作る" }).tap();
+    await expect(page.getByText("2 件に「電車で」を付けました")).toBeVisible();
+    await fits(page);
+    await page.getByRole("button", { name: /元に戻す/ }).tap();
+    await expect(page.getByText("元に戻しました。")).toBeVisible();
   });
 
   test("no display mode is wider than the screen", async ({ page }) => {

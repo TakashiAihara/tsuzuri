@@ -20,6 +20,10 @@ export type Command =
   | { do: "openOriginal" }
   | { do: "toggleRead" }
   | { do: "toggleStar" }
+  | { do: "tag" }
+  | { do: "untag" }
+  | { do: "select" }
+  | { do: "selectAll" }
   | { do: "markAllRead" }
   | { do: "markBelowRead" }
   | { do: "markAboveRead" }
@@ -64,6 +68,10 @@ export const BINDINGS: readonly Binding[] = [
 
   { keys: ["m"], command: { do: "toggleRead" }, section: "marks" },
   { keys: ["f", "l"], command: { do: "toggleStar" }, section: "marks" },
+  { keys: ["t"], command: { do: "tag" }, section: "marks" },
+  { keys: ["Shift+t"], command: { do: "untag" }, section: "marks" },
+  { keys: ["x"], command: { do: "select" }, section: "marks" },
+  { keys: ["Shift+s"], command: { do: "selectAll" }, section: "marks" },
   { keys: ["Shift+a"], command: { do: "markAllRead" }, section: "marks" },
   { keys: ["Shift+m"], command: { do: "markBelowRead" }, section: "marks" },
   { keys: ["Ctrl+m"], command: { do: "markAboveRead" }, section: "marks" },
