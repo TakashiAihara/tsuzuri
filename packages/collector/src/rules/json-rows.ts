@@ -71,5 +71,6 @@ function outline(document: unknown): string {
   const keys = Object.keys(document);
   if (keys.length === 0) return "an empty object";
   const named = keys.slice(0, 10).join(", ");
-  return `an object with ${named}${keys.length > 10 ? ", …" : ""}`;
+  const all = keys.length <= 10 && named.length <= 200;
+  return `an object with ${named.slice(0, 200)}${all ? "" : ", …"}`;
 }

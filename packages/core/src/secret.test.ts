@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 
-import { fillSecrets, namesCredential, secretReferences, secretsWellWritten } from "./secret.ts";
+import {
+  fillSecrets,
+  namesCredential,
+  secretReferences,
+  secretsWellWritten,
+  writesCredential,
+} from "./secret.ts";
 
 /** Written this way so that no template string is meant. */
 const ref = (name: string) => `$\{${name}}`;
@@ -25,6 +31,16 @@ test.each([
   ["$" + "{OPEN", false],
 ])("%s is well written: %p", (text, well) => {
   expect(secretsWellWritten(text)).toBe(well);
+});
+
+test.each([
+  [`Bearer ${ref("A")}`, false],
+  [`session=${ref("A")}; theme=dark; timezone=Asia/Tokyo`, false],
+  [`ApiKey ${ref("ID")}:${ref("KEY")}`, false],
+  ["Bearer abc", true],
+  [`${ref("A")}ghp0123456789abcdefgh`, true],
+])("%s has a credential written out: %p", (value, written) => {
+  expect(writesCredential(value)).toBe(written);
 });
 
 describe("namesCredential", () => {

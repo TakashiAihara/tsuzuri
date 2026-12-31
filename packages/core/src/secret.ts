@@ -33,6 +33,17 @@ export function secretsWellWritten(text: string): boolean {
 const CREDENTIAL =
   /^(proxy-)?authorization$|^cookie$|(^|[-_.])(key|token|secret|password|passwd|pwd|auth)$|api-?_?key$/i;
 
+/**
+ * Whether a value that should only name its secret has one written out: nothing
+ * is named, or beside the names there is a run of letters and digits as long
+ * as a key. `Bearer` and `session=` are neither.
+ */
+export function writesCredential(value: string): boolean {
+  if (secretReferences(value).length === 0) return true;
+  const runs = value.replace(REFERENCE, " ").match(/[\w+/-]{16,}/g) ?? [];
+  return runs.some((run) => /\d/.test(run) && /[a-z]/i.test(run));
+}
+
 export function namesCredential(name: string): boolean {
   // `accessToken` is `access-token`.
   return CREDENTIAL.test(name.replace(/([a-z\d])([A-Z])/g, "$1-$2"));

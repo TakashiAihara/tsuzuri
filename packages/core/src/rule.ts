@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { timeZoneOffsetMinutes } from "./date.ts";
-import { namesCredential, secretReferences, secretsWellWritten } from "./secret.ts";
+import { namesCredential, secretsWellWritten, writesCredential } from "./secret.ts";
 
 /**
  * How a subscription turns what it fetches into items, as a person writes it.
@@ -135,7 +135,7 @@ function additionsSchema(where: "header" | "parameter") {
       if (!secretsWellWritten(value)) {
         // biome-ignore lint/suspicious/noTemplateCurlyInString: how a rule writes it
         issue("a secret is written ${NAME}, in capitals, digits and underscores");
-      } else if (namesCredential(name) && secretReferences(value).length === 0) {
+      } else if (namesCredential(name) && writesCredential(value)) {
         // Rules are recorded in the storage and shown by the API.
         issue(
           // biome-ignore lint/suspicious/noTemplateCurlyInString: how a rule writes it

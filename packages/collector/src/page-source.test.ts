@@ -429,6 +429,7 @@ describe("an API with a JSON rule", () => {
       "rows.each (posts[*]) found nothing in an object with error, status",
     );
     expect(await failure('{"posts": []}', JSON_RULE)).toContain("found nothing");
+    expect((await failure(json({ ["x".repeat(5000)]: 1 }), JSON_RULE)).length).toBeLessThan(300);
     const allowing = { ...JSON_RULE, rows: { ...JSON_RULE.rows, allowEmpty: true } };
     expect(await items('{"posts": []}', allowing)).toEqual([]);
     // Allowed to be empty, not to be gone.
