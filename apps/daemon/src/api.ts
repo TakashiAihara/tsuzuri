@@ -4,6 +4,7 @@ import {
   checkSourceConfig,
   type createCollector,
   RuleError,
+  registry,
   toCollectorSubscription,
 } from "@tsuzuri/collector";
 import { leadImage, normalizeLabel, type OpmlOutline, searchTerms } from "@tsuzuri/core";
@@ -1020,7 +1021,7 @@ export function createApi(deps: ApiDeps) {
         llm: await enrichment.status(),
         headless: { enabled: false, reason: "not implemented until P6" },
       },
-      sourceKinds: ["feed"],
+      sourceKinds: [...registry.keys()],
     });
   });
 

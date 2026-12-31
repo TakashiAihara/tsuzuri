@@ -176,6 +176,18 @@ describe("feedSource: the picture of an entry", () => {
       '<itunes:image/><itunes:image href="https://e.com/a.png?x=1&amp;y=2"/>',
     ],
     ["a podcast's episode art", '<itunes:image href="https://e.com/a.png?x=1&amp;y=2"/>'],
+    [
+      "the picture itself, not the thumbnail of it",
+      '<media:thumbnail url="https://e.com/s.png" width="75"/><media:content url="https://e.com/a.png?x=1&amp;y=2" medium="image"/>',
+    ],
+    [
+      "the widest of several sizes",
+      '<media:content url="https://e.com/s.png" width="140" type="image/png"/><media:content url="https://e.com/a.png?x=1&amp;y=2" width="700" type="image/png"/><media:content url="https://e.com/m.png" width="460" type="image/png"/>',
+    ],
+    [
+      "the picture after the author's face",
+      '<media:content url="https://1.gravatar.com/avatar/0a1b?s=96&amp;d=identicon" medium="image"/><media:content url="https://e.com/a.png?x=1&amp;y=2" medium="image"/>',
+    ],
   ])("takes %s", async (_name, elements) => {
     expect(await imageOf(rssWith(elements))).toBe("https://e.com/a.png?x=1&y=2");
   });
@@ -194,6 +206,9 @@ describe("feedSource: the picture of an entry", () => {
     expect(await imageOf(xml(RSS.replace("Full body", '<img src="/pixel.gif">')))).toBeNull();
     expect(
       await imageOf(rssWith('<enclosure url="https://e.com/a.mp3" type="audio/mpeg"/>')),
+    ).toBeNull();
+    expect(
+      await imageOf(rssWith('<media:thumbnail url="https://e.com/p.gif" width="1" height="1"/>')),
     ).toBeNull();
   });
 

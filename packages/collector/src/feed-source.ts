@@ -5,6 +5,7 @@ import {
   type FetchedItem,
   type FetchResult,
   feedRuleSchema,
+  MIN_PICTURE_SIZE,
 } from "@tsuzuri/core";
 
 import { decodeBody } from "./decode.ts";
@@ -100,33 +101,45 @@ function imageOf(entry: Record<string, unknown>): string | null {
   // JSON Feed.
   const own = text(entry.image) ?? text(entry.banner_image);
   if (own) return own;
-  const isImage = (item: Record<string, unknown>) =>
-    item["@_medium"] === "image" || String(item["@_type"] ?? "").startsWith("image/");
   // Media RSS, whose elements may sit in a group.
   const groups = [entry, ...all(entry["media:group"])];
   // A video or a sound has its picture inside it.
   const contents = groups.flatMap((group) => all(group["media:content"]));
-  for (const media of [...groups, ...contents]) {
-    const candidates = [
-      ...all(media["media:thumbnail"]),
-      ...all(media["media:content"]).filter(isImage),
-      ...all(media.enclosure).filter(isImage),
-    ];
-    for (const candidate of candidates) {
-      const url = text(candidate["@_url"]);
-      if (url) return url;
-    }
-  }
-  // Atom, which writes an enclosure as one of the entry's links.
-  const enclosures = all(entry.link).filter(
-    (link) => link["@_rel"] === "enclosure" && isImage(link),
+  const media = [...groups, ...contents];
+  const pictures = [
+    ...media.flatMap((one) => [...all(one["media:content"]), ...all(one.enclosure)]),
+    // Atom, which writes an enclosure as one of the entry's links.
+    ...all(entry.link).filter((link) => link["@_rel"] === "enclosure"),
+  ].filter(
+    (item) => item["@_medium"] === "image" || String(item["@_type"] ?? "").startsWith("image/"),
   );
-  for (const link of [...enclosures, ...all(entry["itunes:image"])]) {
-    const url = text(link["@_href"]);
-    if (url) return url;
-  }
-  return null;
+  return (
+    bestOf(pictures) ??
+    bestOf(media.flatMap((one) => all(one["media:thumbnail"]))) ??
+    bestOf(all(entry["itunes:image"]))
+  );
 }
+
+/** The widest of the pictures that say how wide they are, or else the first. */
+function bestOf(pictures: Record<string, unknown>[]): string | null {
+  let best: { url: string; width: number } | null = null;
+  for (const picture of pictures) {
+    const url = text(picture["@_url"]) ?? text(picture["@_href"]);
+    if (!url || AVATAR.test(url)) continue;
+    const [width, height] = [size(picture["@_width"]), size(picture["@_height"])];
+    if (Math.min(width ?? Infinity, height ?? Infinity) < MIN_PICTURE_SIZE) continue;
+    if (best === null || (width ?? 0) > best.width) best = { url, width: width ?? 0 };
+  }
+  return best?.url ?? null;
+}
+
+function size(value: unknown): number | null {
+  const parsed = Number.parseInt(String(value), 10);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+/** WordPress.com lists the author's face before the pictures of the article. */
+const AVATAR = /^https?:\/\/(?:[\w-]+\.)?gravatar\.com\/avatar\//i;
 
 type Fields = CompiledFields<XNode>;
 
