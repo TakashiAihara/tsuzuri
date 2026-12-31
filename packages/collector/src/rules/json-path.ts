@@ -13,11 +13,25 @@ export function compileJsonPath(path: string): (value: unknown) => unknown[] {
   return follow(parseSteps(path));
 }
 
-/** The same up to the first `[*]`: the list itself, which can be there and empty. */
-export function compileListPath(path: string): (value: unknown) => unknown[] {
+/**
+ * Whether what `path` leads to is gone, which is not the same as a list on the
+ * way that is there and empty.
+ */
+export function compileIsGone(path: string): (value: unknown) => boolean {
   const steps = parseSteps(path);
-  const first = steps.findIndex((step) => "every" in step);
-  return follow(first < 0 ? steps : steps.slice(0, first));
+  return (value) => {
+    let found = [value];
+    for (const step of steps) {
+      const next = found.flatMap((at) => take(at, step));
+      if (next.length === 0) {
+        const isEmptyList =
+          "every" in step && found.some((at) => typeof at === "object" && at !== null);
+        return !isEmptyList;
+      }
+      found = next;
+    }
+    return false;
+  };
 }
 
 function follow(steps: Step[]): (value: unknown) => unknown[] {

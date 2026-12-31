@@ -8,7 +8,8 @@
  */
 
 const REFERENCE = /\$\{([^}]*)\}/g;
-const NAME = /^[A-Z][A-Z0-9_]*$/;
+/** `FETCH_SECRET_X_ORIGIN` is about the secret X, so none is called X_ORIGIN. */
+const NAME = /^(?!.*_ORIGIN$)[A-Z][A-Z0-9_]*$/;
 
 /** The names of the secrets a text refers to. */
 export function secretReferences(text: string): string[] {

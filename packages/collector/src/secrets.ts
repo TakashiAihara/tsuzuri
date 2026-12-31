@@ -23,7 +23,7 @@ export function fetchSecretsFromEnv(env: Record<string, string | undefined>): Fe
     if (!variable.startsWith(PREFIX) || !value) continue;
     if (variable.endsWith(ORIGIN_SUFFIX)) {
       if (!env[variable.slice(0, -ORIGIN_SUFFIX.length)])
-        wrong.push(`${variable} is for no secret`);
+        wrong.push(`${variable} is for no secret, and no secret's name ends in ${ORIGIN_SUFFIX}`);
       continue;
     }
     const name = variable.slice(PREFIX.length);
@@ -214,6 +214,10 @@ export function createRedactor(secrets: readonly string[]): Redactor {
               controller.close();
               return;
             }
+            // Two bytes to a letter, where a secret would go by unseen.
+            if (value.includes(0)) {
+              throw new Error("an answer in UTF-16 is not read when a secret was sent for it");
+            }
             rest += Buffer.from(value).toString("latin1");
             if (rest.length > held) {
               controller.enqueue(take(rest.length - held));
@@ -223,6 +227,7 @@ export function createRedactor(secrets: readonly string[]): Redactor {
         } catch (cause) {
           // An answer that breaks off says which URL it was.
           controller.error(error(cause));
+          await reader.cancel().catch(() => {});
         }
       },
       cancel: (reason) => reader.cancel(reason),

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { RuleError } from "./fields.ts";
-import { compileJsonPath, parseJson } from "./json-path.ts";
+import { compileIsGone, compileJsonPath, parseJson } from "./json-path.ts";
 
 const DOCUMENT = {
   title: "top",
@@ -53,6 +53,18 @@ describe("compileJsonPath", () => {
     expect(() => compileJsonPath(path)).toThrow(RuleError);
     expect(() => compileJsonPath(path)).toThrow(message);
   });
+});
+
+test.each([
+  ["items[*]", { items: [] }, false],
+  ["items[*]", { items: null }, true],
+  ["items[*]", { error: "x" }, true],
+  ["groups[*].items[*]", { groups: [] }, false],
+  ["groups[*].items[*]", { groups: [{ items: [] }] }, false],
+  ["groups[*].items[*]", { groups: [{ moved: [] }] }, true],
+  ["data.*.items[*]", { data: { error: "x" } }, true],
+])("%s in %j is gone: %p", (path, document, gone) => {
+  expect(compileIsGone(path)(document)).toBe(gone);
 });
 
 test("a number that JavaScript would round keeps the digits it was written with", () => {

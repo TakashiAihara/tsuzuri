@@ -21,6 +21,7 @@ test.each([
   [ref("GITHUB"), true],
   [ref("github"), false],
   [ref(""), false],
+  [ref("SITE_ORIGIN"), false],
   ["$" + "{OPEN", false],
 ])("%s is well written: %p", (text, well) => {
   expect(secretsWellWritten(text)).toBe(well);

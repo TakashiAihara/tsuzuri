@@ -3,7 +3,7 @@ import type { FieldRules, PageRule } from "@tsuzuri/core";
 import { decodeJson } from "../decode.ts";
 import { textFromMarkup } from "../html.ts";
 import { RuleError, type SelectorLanguage } from "./fields.ts";
-import { compileJsonPath, compileListPath, parseJson } from "./json-path.ts";
+import { compileIsGone, compileJsonPath, parseJson } from "./json-path.ts";
 import { compileRowReader, type RowReader } from "./rows.ts";
 
 type JsonRows = Extract<PageRule["rows"], { type: "json" }>;
@@ -33,7 +33,7 @@ function asText(value: unknown): string | null {
 
 export function compileJsonRows(rule: JsonRows, fields: FieldRules): RowReader {
   const each = compileJsonPath(rule.each);
-  const list = compileListPath(rule.each);
+  const isGone = compileIsGone(rule.each);
   return compileRowReader<unknown>({
     accept: "application/json, */*;q=0.8",
     allowEmpty: rule.allowEmpty ?? false,
@@ -57,9 +57,7 @@ export function compileJsonRows(rule: JsonRows, fields: FieldRules): RowReader {
       }
       const emptiness = () => `rows.each (${rule.each}) found nothing in ${outline(document)}`;
       // An error in JSON has no list at all. `allowEmpty` is about an empty one.
-      if (!list(document).some((value) => typeof value === "object" && value !== null)) {
-        throw new RuleError(emptiness());
-      }
+      if (isGone(document)) throw new RuleError(emptiness());
       return { rows, baseUrl: url, emptiness };
     },
     deliver: (row) => row,

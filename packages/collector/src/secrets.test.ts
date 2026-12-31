@@ -161,6 +161,17 @@ describe("a request with secrets", () => {
     expect(Bun.inspect(failed)).not.toContain("s3cr3t");
   });
 
+  test("one in UTF-16 is not let through", async () => {
+    answer = () =>
+      new Response(Buffer.from(`{"a": "${VALUE}"}`, "utf16le"), {
+        headers: { "content-type": "application/json; charset=utf-16le" },
+      });
+    const response = await fetcher(base, { additions: inHeader });
+    await expect(response.text()).rejects.toThrow("UTF-16");
+    // Without a secret there is nothing to hide.
+    expect((await (await fetcher(base)).arrayBuffer()).byteLength).toBeGreaterThan(0);
+  });
+
   test("a large answer takes no time to look through", async () => {
     answer = () => new Response(`${"s3cr3t/with ".repeat(800_000)}${VALUE}`);
     const startedAt = performance.now();
