@@ -28,11 +28,22 @@ const MAX_TERMS = 32;
  * is the database's work, search_key(), so that both sides get the same.
  */
 export function searchTerms(input: string): string[] {
-  return input
+  return capMarks(input)
     .trim()
     .split(/\s+/)
     .filter((term) => term.length > 0)
     .slice(0, MAX_TERMS);
+}
+
+/**
+ * Leave at most 30 combining marks on a character.
+ *
+ * No writing has more, but a page can: putting them in order, which comparing
+ * texts begins with, takes time by the square of how many there are. 40,000 on
+ * one character kept PostgreSQL busy for seven seconds.
+ */
+export function capMarks(text: string): string {
+  return text.replace(/(\p{M}{30})\p{M}+/gu, "$1");
 }
 
 /**

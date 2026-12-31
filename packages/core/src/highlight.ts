@@ -10,8 +10,14 @@
 const LETTER = "a-z\u00df-\u024f\u0370-\u052f";
 const RUN = new RegExp(`[${LETTER}]+|[0-9]+|\\s+|[^${LETTER}0-9\\s]+`, "gu");
 
-/** A character with the marks that NFKC may merge into it, as in ｶﾞ. */
-const CLUSTER = /[\s\S][\u0300-\u036f\u3099\u309a\uff9e\uff9f]*/gu;
+/**
+ * A character with what NFKC may merge into it: accents, the voicing marks of
+ * ｶﾞ, the later parts of a Korean syllable.
+ */
+const CLUSTER = /[\s\S][\u0300-\u036f\u1160-\u11ff\u3099\u309a\ud7b0-\ud7ff\uff9e\uff9f]*/gu;
+
+/** As far as search_key() reads. */
+const SEARCHED = 100_000;
 
 const LENGTH = 120;
 /** Characters shown before the first match. */
@@ -28,10 +34,11 @@ export type SnippetOptions = {
  * Null when no term occurs in the text.
  */
 export function searchSnippet(
-  text: string,
+  whole: string,
   terms: readonly string[],
   options: SnippetOptions = {},
 ): string | null {
+  const text = whole.slice(0, boundary(whole, SEARCHED));
   const pattern = termsPattern(terms, options.prefix ?? false);
   if (!pattern) return null;
 
@@ -75,7 +82,8 @@ function fold(text: string): { folded: string; origin: number[] } {
 }
 
 function foldCase(text: string): string {
-  return text.normalize("NFKC").toLowerCase();
+  // Lower case knows two forms of sigma, by where in a word it stands.
+  return text.normalize("NFKC").toLowerCase().replaceAll("ς", "σ");
 }
 
 function termsPattern(terms: readonly string[], prefix: boolean): RegExp | null {
