@@ -81,6 +81,7 @@ All settings are environment variables. Only `DATABASE_URL` is required.
 | `DATABASE_URL` | — | PostgreSQL connection string |
 | `TSUZURI_STORAGE` | `file://./data` | Where fetched items, your subscriptions and what you read, starred or skipped are kept: `file://<dir>` or `s3://<bucket>` (credentials from the `AWS_*` variables). PostgreSQL is rebuilt from it with `tsuzuri rebuild` |
 | `SPOOL_DIR` | `./spool` | Local directory where reads, stars and skips wait until they are written to the storage: up to a minute, longer while the storage does not answer. Put it on a disk that outlives the process |
+| `SPOOL_ENABLED` | `true` | Turn off where no disk outlives the process. Each change is then written to the storage before it is answered, which takes a round trip and an object of its own |
 | `HOST` | `127.0.0.1` | Daemon bind address |
 | `PORT` | `8787` | Daemon port |
 | `USER_AGENT` | `tsuzuri/0.1 (+…)` | Sent on every request so site owners can identify the crawler |

@@ -1,12 +1,21 @@
 import { mkdir, open, readFile, rename } from "node:fs/promises";
 import { dirname } from "node:path";
 import { ITEM_STATE_KINDS, type ItemStateEvent } from "@tsuzuri/core";
+import { appendItemStateEvents, type Storage } from "@tsuzuri/store";
 import { z } from "zod";
 
-/** The spool file could not be read or did not take an event. */
+/** An event could not be put where it is safe. */
 export class SpoolError extends Error {}
 
-export type Spool = ReturnType<typeof createSpool>;
+/** Where events go before the request that made them is answered. */
+export type Spool = {
+  /** Those that are not in storage yet, oldest first. */
+  pending: () => readonly ItemStateEvent[];
+  load: () => Promise<void>;
+  append: (events: ItemStateEvent[]) => Promise<void>;
+  /** Forget the oldest `count` events: storage has them. */
+  drop: (count: number) => Promise<void>;
+};
 
 const lineSchema = z.object({
   eventId: z.string().min(1),
@@ -25,7 +34,7 @@ const lineSchema = z.object({
  *
  * Calls must not overlap; the caller queues them.
  */
-export function createSpool(path: string) {
+export function createSpool(path: string): Spool {
   let pending: ItemStateEvent[] = [];
   /** How long the file is when it holds exactly `pending`. */
   let length = 0;
@@ -103,9 +112,34 @@ export function createSpool(path: string) {
         length += bytes.byteLength;
       }),
 
-    /** Forget the oldest `count` events: storage has them. */
-    drop: (count: number): Promise<void> =>
-      attempt("cannot rewrite the spool", () => rewrite(pending.slice(count))),
+    drop: (count) => attempt("cannot rewrite the spool", () => rewrite(pending.slice(count))),
+  };
+}
+
+/**
+ * No spool: an event goes to storage at once, and nothing ever waits.
+ *
+ * For a daemon whose disk goes when it does. Every change then costs a round
+ * trip and an object of its own. A write that is reported as failed may still
+ * have arrived; the article then changes at the next rebuild, unless it has
+ * been marked again since.
+ */
+export function createWriteThrough(storage: Storage, now: () => Date): Spool {
+  return {
+    pending: () => [],
+    load: async () => {},
+    append: async ([first, ...rest]) => {
+      if (!first) return;
+      try {
+        await appendItemStateEvents(storage, [first, ...rest], now());
+      } catch (error) {
+        throw new SpoolError(
+          `cannot write to ${storage.describe()}: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+    },
+    drop: async () => {},
   };
 }
 

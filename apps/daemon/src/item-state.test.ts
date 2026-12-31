@@ -320,6 +320,62 @@ describeIfDb("item states", () => {
     });
   });
 
+  describe("without a spool", () => {
+    beforeEach(() => {
+      states = start({ spoolDir: null });
+    });
+
+    test("a change is in storage when the request is answered, and nothing is left on disk", async () => {
+      await states.mark(A, { read: true }, [B]);
+      expect(await recorded()).toEqual(await shown());
+      expect(await shown()).toHaveLength(2);
+      await states.stop();
+      expect(await storage.list("events/")).toHaveLength(1);
+      expect(await readdir(dir)).toEqual(["storage"]);
+    });
+
+    test("a change that storage does not take is refused and not shown", async () => {
+      let down = false;
+      states = start({
+        spoolDir: null,
+        storage: {
+          ...storage,
+          put: (key, data) =>
+            down ? Promise.reject(new Error("storage is down")) : storage.put(key, data),
+        },
+      });
+      await states.mark(A, { read: true });
+      down = true;
+      await expect(states.mark(B, { read: true })).rejects.toBeInstanceOf(SpoolError);
+      expect((await shown()).map((state) => state.itemId)).toEqual([A]);
+      down = false;
+      await states.mark(B, { read: true });
+      expect(await recorded()).toEqual(await shown());
+    });
+
+    test("marks from before there were events get there before the first change", async () => {
+      await seed(A, "read_at", minutes(-60));
+      await states.mark(B, { read: true });
+      expect(await kinds()).toEqual(["read a", "read b"]);
+      expect(await recorded()).toEqual(await shown());
+    });
+
+    test("an empty table is filled before the first change", async () => {
+      await states.mark(A, { read: true });
+      await handle.sql`TRUNCATE item_state`;
+      const next = start({ spoolDir: null });
+      await next.mark(B, { starred: true });
+      expect((await shown()).map((state) => state.itemId)).toEqual([A, B]);
+    });
+
+    test("a change made during a rebuild is not lost to it", async () => {
+      await states.mark(A, { read: true });
+      await Promise.all([states.rebuild(), states.mark(B, { read: true }), states.rebuild()]);
+      expect((await shown()).map((state) => state.itemId)).toEqual([A, B]);
+      expect(await recorded()).toEqual(await shown());
+    });
+  });
+
   test("events that storage took but the spool could not let go are not written twice", async () => {
     await states.open();
     await states.mark(A, { read: true });

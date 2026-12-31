@@ -14,7 +14,11 @@ export type IngestionDeps = {
   fetcher: Fetcher;
   config: Pick<
     Config,
-    "DEGRADE_AFTER_FAILURES" | "FETCH_CONCURRENCY" | "FETCH_TIMEOUT_MS" | "SPOOL_DIR"
+    | "DEGRADE_AFTER_FAILURES"
+    | "FETCH_CONCURRENCY"
+    | "FETCH_TIMEOUT_MS"
+    | "SPOOL_DIR"
+    | "SPOOL_ENABLED"
   >;
   log: (message: string) => void;
   /** The collector's own default (five minutes) when left out. */
@@ -43,7 +47,7 @@ export function createIngestion(deps: IngestionDeps) {
   const itemStates = createItemStates({
     sql: deps.sql,
     storage: deps.storage,
-    spoolDir: deps.config.SPOOL_DIR,
+    spoolDir: deps.config.SPOOL_ENABLED ? deps.config.SPOOL_DIR : null,
     log: (message) => deps.log(`item state: ${message}`),
   });
   // A row's link to its subscription is made when its object loads and not

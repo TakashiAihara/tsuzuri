@@ -32,6 +32,13 @@ const configSchema = z.object({
    */
   SPOOL_DIR: z.string().min(1).default("./spool"),
 
+  /**
+   * Off for a daemon whose disk goes when it does, as in a container that is
+   * started on demand. Reads, stars and skips are then written to storage
+   * before the request is answered, each as an object of its own.
+   */
+  SPOOL_ENABLED: z.stringbool().default(true),
+
   /** Default polling interval for a new subscription. */
   DEFAULT_FETCH_INTERVAL_SECONDS: z.coerce.number().int().min(60).default(3600),
 

@@ -1,5 +1,5 @@
 import { readdir, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import {
   foldItemStates,
   type ItemState,
@@ -22,7 +22,7 @@ import {
 } from "@tsuzuri/store";
 import type postgres from "postgres";
 
-import { createSpool } from "./spool.ts";
+import { createSpool, createWriteThrough } from "./spool.ts";
 
 /**
  * What a person marked: read, starred, skipped. The one place in the daemon
@@ -33,13 +33,18 @@ import { createSpool } from "./spool.ts";
  * and made by a click. Its event goes to a file on local disk (the spool) and
  * the row to PostgreSQL before the request is answered, and what has gathered
  * in the spool is written to storage as one object at most once a minute.
+ *
+ * Without a disk to spool to, it does wait for storage. See createWriteThrough().
  */
 
 export type ItemStatesDeps = {
   sql: postgres.Sql;
   storage: Storage;
-  /** Where events wait for storage. On a disk that outlives the process. */
-  spoolDir: string;
+  /**
+   * Where events wait for storage, on a disk that outlives the process. Null
+   * when there is none: each change is then written to storage right away.
+   */
+  spoolDir: string | null;
   log: (message: string) => void;
   now?: () => Date;
   flushIntervalMs?: number | undefined;
@@ -65,17 +70,18 @@ export function createItemStates(deps: ItemStatesDeps) {
   const flushIntervalMs = deps.flushIntervalMs ?? FLUSH_INTERVAL_MS;
   // Named after the storage, so that a daemon started on another one from the
   // same directory neither takes these events there nor drops them.
-  const spoolPath = join(
-    deps.spoolDir,
-    `item-state-${sha256(storage.describe()).slice(0, 12)}.jsonl`,
-  );
-  const spool = createSpool(spoolPath);
+  const { spoolDir } = deps;
+  const spoolName = `item-state-${sha256(storage.describe()).slice(0, 12)}.jsonl`;
+  const spool =
+    spoolDir === null ? createWriteThrough(storage, now) : createSpool(join(spoolDir, spoolName));
 
   /**
    * Two queues. `local` holds what touches the spool or item_state, and never
    * waits for storage: a click must not. `remote` holds what reads or writes
    * the events in storage, and queues its own local parts. So while something
    * in `remote` runs, no event leaves the spool but by its hand.
+   *
+   * Without a spool `local` does wait for storage, and with it the next click.
    */
   const local = createQueue();
   const remote = createQueue();
@@ -116,13 +122,14 @@ export function createItemStates(deps: ItemStatesDeps) {
    * to know, so they are only pointed out.
    */
   const reportOtherSpools = async (): Promise<void> => {
-    for (const name of await readdir(deps.spoolDir)) {
-      if (name === basename(spoolPath) || !/^item-state-[0-9a-f]{12}\.jsonl$/.test(name)) continue;
-      const path = join(deps.spoolDir, name);
+    if (spoolDir === null) return;
+    for (const name of await readdir(spoolDir)) {
+      if (name === spoolName || !/^item-state-[0-9a-f]{12}\.jsonl$/.test(name)) continue;
+      const path = join(spoolDir, name);
       if ((await stat(path)).size === 0) continue;
       log(
         `${path} holds marks that were made with another TSUZURI_STORAGE and are not in it yet; ` +
-          `if it is this one under a new name, stop the daemon, append the file to ${basename(spoolPath)}, delete it, start the daemon and run tsuzuri rebuild`,
+          `if it is this one under a new name, stop the daemon, append the file to ${spoolName}, delete it, start the daemon and run tsuzuri rebuild`,
       );
     }
   };
@@ -136,8 +143,11 @@ export function createItemStates(deps: ItemStatesDeps) {
 
   /** In `remote`. Write item_state anew from every event there is. */
   const project = async (): Promise<number> => {
-    const events = await readItemStateEvents(storage);
+    // Read before `local`, so that no click waits for it: what is marked in the
+    // meantime is still in the spool. Without a spool it would be in neither.
+    const before = spoolDir === null ? null : await readItemStateEvents(storage);
     return local(async () => {
+      const events = before ?? (await readItemStateEvents(storage));
       const all = [...events, ...spool.pending()];
       const states = foldItemStates(all);
       const recorded = new Set(all.map(markOf));
@@ -235,8 +245,10 @@ export function createItemStates(deps: ItemStatesDeps) {
     itemIds: string[],
     decide: (known: ItemState[]) => Mark[],
   ): Promise<Mark[]> => {
-    // The one case in which a mark waits for storage.
-    if (await mayLackEverything()) {
+    // The one case in which a mark waits for storage. Without a spool every one
+    // does, and the first must not get there before the marks from before there
+    // were events: see settle().
+    if (spoolDir === null || (await mayLackEverything())) {
       await open().catch((error: unknown) => {
         throw new ItemStatesNotReadyError(
           `nothing can be marked before earlier marks were looked for in ${storage.describe()}: ${describe(error)}`,
