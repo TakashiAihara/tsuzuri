@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { feedRuleSchema } from "./rule.ts";
+import { feedRuleSchema, pageRuleSchema } from "./rule.ts";
 
 const problems = (rule: unknown) =>
   feedRuleSchema
@@ -40,5 +40,20 @@ describe("feedRuleSchema", () => {
     ["rows, which a feed has already", { rows: { type: "xpath", each: "//a" } }, /rows/],
   ])("refuses %s", (_name, rule, message) => {
     expect(problems(rule)?.join("\n")).toMatch(message);
+  });
+});
+
+describe("pageRuleSchema", () => {
+  test("keeps what it is given, and fills in how it is fetched", () => {
+    const rule = {
+      fetch: { robots: "ignore" },
+      rows: { type: "xpath", each: "//li", allowEmpty: true },
+      fields: { url: ".//a" },
+    };
+    expect(pageRuleSchema.parse(rule)).toEqual({
+      fetch: { type: "http", robots: "ignore" },
+      rows: { type: "xpath", each: "//li", allowEmpty: true },
+      fields: { url: { from: ".//a" } },
+    });
   });
 });

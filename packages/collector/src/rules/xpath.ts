@@ -206,23 +206,23 @@ export function compileXPath(expression: string, options: XPathOptions = {}): Co
   if (unknown) throw new RuleError(`"${expression}" calls ${unknown}(), which XPath 1.0 lacks`);
   const compiled: CompiledXPath = {
     evaluate<O>(node: XNode<O>): XPathResult<O> {
-      const result = parsed.evaluate({
-        node: node as unknown as Node,
-        namespaces,
-        ...(options.html ? { isHtml: true } : {}),
-      });
+      let result: xpath.XPathEvaluationResult;
+      try {
+        result = parsed.evaluate({
+          node: node as unknown as Node,
+          namespaces,
+          ...(options.html ? { isHtml: true } : {}),
+        });
+      } catch (error) {
+        throw new RuleError(`"${expression}" cannot be evaluated: ${firstLine(error)}`);
+      }
       if (isNodeSet(result)) return { nodes: result.toArray() as unknown as XNode<O>[] };
       return { value: result.stringValue() };
     },
   };
   // Too few arguments, or a variable, only show when it is evaluated. Better
   // while the rule is being written.
-  try {
-    const trial = XNode.document();
-    compiled.evaluate(trial.appendElement("x"));
-  } catch (error) {
-    throw new RuleError(`"${expression}" cannot be evaluated: ${firstLine(error)}`);
-  }
+  compiled.evaluate(XNode.document().appendElement("x"));
   return compiled;
 }
 

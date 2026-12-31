@@ -3,7 +3,7 @@ import type { NormalizedItem, Source, SourceKind } from "@tsuzuri/core";
 import { createDeadline } from "./deadline.ts";
 import type { Fetcher } from "./fetcher.ts";
 import { normalizeFetched } from "./normalize-fetched.ts";
-import { registry } from "./registry.ts";
+import { registry, sourceFetch } from "./registry.ts";
 
 export type PreviewOptions = {
   fetcher: Fetcher;
@@ -32,7 +32,7 @@ export async function previewSubscription(
       url,
       config,
       state: { etag: null, lastModified: null, contentHash: null },
-      fetch: (target, init) => fetcher(target, { ...init, deadline }),
+      fetch: sourceFetch(kind, fetcher, deadline),
       signal: deadline.signal,
     });
     if (result.status === "failed") return { error: result.error };

@@ -104,6 +104,57 @@ const fieldRulesSchema = z.strictObject({
 export type FieldRules = z.infer<typeof fieldRulesSchema>;
 export type FieldRule = NonNullable<FieldRules["publishedAt"]>;
 
+/** How the content is had. More ways than HTTP come here, told apart by `type`. */
+const fetchSchema = z.strictObject({
+  type: z.literal("http").default("http"),
+  /**
+   * `ignore` fetches a page although the site's robots.txt asks crawlers not
+   * to. A person's decision about one subscription, and recorded with it.
+   */
+  robots: z.enum(["obey", "ignore"]).optional(),
+});
+
+const rowsShape = {
+  /**
+   * A page may have nothing to list and still be read right. Without this no
+   * rows is a failure, because it is how a site that changed looks as well.
+   */
+  allowEmpty: z.boolean().optional(),
+};
+
+/** How the content is split into rows, each of which becomes an item. */
+const rowsSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("xpath"),
+    /** Selects the element around each article. */
+    each: selectorSchema,
+    ...rowsShape,
+  }),
+]);
+
+/** The rule of a subscription whose URL is not a feed, which has to say it all. */
+export const pageRuleSchema = z.strictObject({
+  fetch: fetchSchema.optional(),
+  rows: rowsSchema,
+  fields: fieldRulesSchema
+    .refine((fields) => fields.url !== undefined, {
+      message: "an article needs one",
+      path: ["url"],
+    })
+    .superRefine((fields, context) => {
+      for (const [field, rule] of Object.entries(fields)) {
+        if (rule && rule.from === undefined && rule.template === undefined) {
+          context.addIssue({
+            code: "custom",
+            path: [field],
+            message: "needs from or template: only a feed has a value of its own to change",
+          });
+        }
+      }
+    }),
+});
+export type PageRule = z.infer<typeof pageRuleSchema>;
+
 /** The rule of a subscription whose URL is a feed: only the fields to change. */
 export const feedRuleSchema = z.strictObject({ fields: fieldRulesSchema.optional() });
 export type FeedRule = z.infer<typeof feedRuleSchema>;

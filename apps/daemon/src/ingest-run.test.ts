@@ -29,6 +29,7 @@ const describeIfDb = DATABASE_URL ? describe : describe.skip;
 
 const FEED = "http://127.0.0.1/feeds/animals.xml";
 const BROKEN_FEED = "http://127.0.0.1/feeds/broken.xml";
+const PAGE = "http://127.0.0.1/news/";
 
 type Entry = { slug: string; title: string; pubDate: string; image?: string };
 
@@ -115,6 +116,8 @@ describeIfDb("ingest through the collector and the loader", () => {
   let itemStates: ReturnType<typeof createIngestion>["itemStates"];
   /** Every URL the fake fetcher was asked for, in order. */
   let fetched: string[];
+  /** The HTML at PAGE. */
+  let page: string;
   /** While set, every fetch waits for it before answering. */
   let hold: Promise<void> | null;
 
@@ -122,6 +125,9 @@ describeIfDb("ingest through the collector and the loader", () => {
     fetched.push(String(url));
     if (hold) await hold;
     if (String(url) === BROKEN_FEED) return new Response("down", { status: 500 });
+    if (String(url) === PAGE) {
+      return new Response(page, { headers: { "content-type": "text/html" } });
+    }
     return new Response(rss(ENTRIES), {
       status: 200,
       headers: { "content-type": "application/rss+xml" },
@@ -1069,6 +1075,42 @@ describeIfDb("ingest through the collector and the loader", () => {
       expect(await titles()).toEqual(expected);
       const { sources } = await json<{ sources: { config: unknown }[] }>(await get("/sources"));
       expect(sources[0]?.config).toEqual(sourcesBefore.sources[0]?.config);
+    });
+
+    test("a page without a feed is read the same way, and one that changed keeps its articles", async () => {
+      page = `<ul>${["a", "b"].map((n) => `<li><a href="${n}">Item ${n}</a><img src="${n}.png">`).join("")}</ul>`;
+      const config = {
+        rows: { type: "xpath", each: "//li" },
+        fields: { url: "a", title: "a", image: "img" },
+      };
+      expect((await post("/sources", { url: PAGE, kind: "rule", config })).status).toBe(201);
+      await ingest();
+      const shown = async () => {
+        const { items } = await json<{
+          items: { url: string; title: string; imageUrl: string }[];
+        }>(await get("/items?unread=false"));
+        return items.map((item) => [item.url, item.title, item.imageUrl]).sort();
+      };
+      const expected = [
+        [`${PAGE}a`, "Item a", `${PAGE}a.png`],
+        [`${PAGE}b`, "Item b", `${PAGE}b.png`],
+      ];
+      expect(await shown()).toEqual(expected);
+
+      page = "<title>New design</title><ol><li>moved</ol>".replaceAll("li", "dd");
+      for (let i = 0; i < 3; i += 1) await ingest();
+      const { sources } = await json<{ sources: Record<string, unknown>[] }>(await get("/sources"));
+      expect(sources).toMatchObject([
+        {
+          kind: "rule",
+          status: "degraded",
+          lastError: 'rows.each (//li) found nothing on the page, whose title is "New design"',
+        },
+      ]);
+      await handle.sql`TRUNCATE items, sources, loaded_objects CASCADE`;
+      app = build();
+      await post("/rebuild");
+      expect(await shown()).toEqual(expected);
     });
 
     test("a rule given later is used at the next look, though the feed is not due and the same", async () => {

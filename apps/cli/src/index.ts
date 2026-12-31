@@ -125,6 +125,12 @@ async function ruleFrom(path: string): Promise<RuleFile> {
   }
 }
 
+/** Fetching what a site asks crawlers not to is a decision, and not to be made by copying a file. */
+function warnAboutRobots(rule: Record<string, unknown>, url: string): void {
+  const { robots } = (rule.fetch ?? {}) as { robots?: unknown };
+  if (robots === "ignore") log(`note: this rule fetches ${url} whatever its robots.txt says`);
+}
+
 /** The part of a subscription that decides what is fetched and how it is read. */
 async function whatToFetch(
   url: string | undefined,
@@ -137,6 +143,7 @@ async function whatToFetch(
     process.exit(2);
   }
   const rule = file && Object.keys(file.rule).length > 0 ? file.rule : null;
+  if (rule) warnAboutRobots(rule, target);
   return {
     request: { url: target, ...(rule ? { kind: kindOf(rule), config: rule } : {}) },
     file,
@@ -230,6 +237,7 @@ feed
       log(`${path} is for ${file.url}, and the subscription is to ${current.url}`);
       process.exit(2);
     }
+    if (file) warnAboutRobots(file.rule, current.url);
     const source = await patchSource(id, { config: file?.rule ?? {} });
     if (globals().json) return printJson({ source });
     log(`${source.title ?? source.url}: rule ${opts.clear ? "taken away" : "replaced"}`);

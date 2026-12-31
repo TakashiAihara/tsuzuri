@@ -1,6 +1,6 @@
 # Rules
 
-A rule says how a subscription turns what it fetches into articles. A feed needs none. A rule for a feed changes how some of its fields are filled.
+A rule says how a subscription turns what it fetches into articles. A feed needs none. A rule for a feed changes how some of its fields are filled, and a rule for a page says where the articles on it are.
 
 Rules are written in YAML, one subscription to a file:
 
@@ -26,6 +26,35 @@ tsuzuri feed rule <id> --clear              # take it away
 The file is only how a rule is written down. `add` records the rule with the subscription in the storage, so a rebuild and `tsuzuri collect` on another host have it, and changing the file later changes nothing until you give it back with `feed rule`.
 
 **Preview before you subscribe.** An article is stored once and keeps the content it had first. A better rule is used from the next fetch on, but articles that are already stored stay as they are.
+
+## Pages
+
+A page without a feed needs `rows`, which says what on the page is one article, and `fields`, where at least `url` has to be filled:
+
+```yaml
+url: https://example.com/news/
+title: Example News
+rows:
+  type: xpath
+  each: //ul[@id='news']/li
+fields:
+  url: .//a
+  title: .//h2
+  image: .//img
+  publishedAt: { from: .//time, timezone: Asia/Tokyo }
+  content: .//div[@class='body']
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `rows.type` | `xpath` |
+| `rows.each` | Selects the element around each article |
+| `rows.allowEmpty` | `true` if the page may have no articles. Otherwise finding none counts as a failure, because it is also what a redesigned page looks like |
+| `fetch.robots` | `ignore` to fetch the page although the site's robots.txt asks crawlers not to. Your decision for this one subscription; it is kept to otherwise |
+
+- The page is read as a browser reads it, so a path copied from its developer tools fits. What scripts add later is not there.
+- One page can be subscribed to several times with different rules by adding a `#name` of your own to the URL.
+- If the articles have no page of their own, make the URLs differ in a way the site does not mind: `url: { template: "https://example.com/changelog?v={h2}" }`.
 
 ## Fields
 
@@ -74,8 +103,23 @@ XPath 1.0, asked of one entry at a time:
 
 Prefixes need no declaration. Entries of a JSON Feed are asked the same way, with keys as elements: `attachments[1]/url`.
 
+## Selectors for a page
+
+XPath 1.0, asked of one row at a time. Names match in any case.
+
+| Selector | Finds |
+| --- | --- |
+| `.//h2` | The first `h2` in the row |
+| `.//a/@href` | An attribute |
+| `.//span[contains(@class, 'date')]` | An element by a class it has |
+| `normalize-space(.//p[2])` | A value computed from the row |
+
+- `//h2` would look on the whole page and give every article the same title, so it is refused. If you do mean the page, write `(//h2)[1]`.
+- For `url`, selecting a link is enough: its `href` is taken. For `image`, selecting an `img`, or anything around one, takes the picture it shows, also when a script would load it later (`data-src` and the like). For `publishedAt`, a `time` gives its `datetime` attribute if it has one.
+- `content` takes everything the selector finds, as HTML, with addresses made absolute and without scripts and styles. It is not sanitised.
+
 ## When a rule stops fitting
 
-A subscription whose rule finds no `url`, no `title` or no readable `publishedAt` in **any** entry, although the rule names that field, counts as failed. Nothing from that fetch is stored, the reason is its `lastError`, and it is tried again. Missing in some entries is fine.
+A subscription whose rule for a page finds no rows counts as failed, unless `allowEmpty` says otherwise. So does one whose rule finds no `url`, no `title` or no readable `publishedAt` in **any** row or entry, although the rule names that field, counts as failed. Nothing from that fetch is stored, the reason is its `lastError`, and it is tried again. Missing in some entries is fine.
 
 After a rule is changed, the subscription is fetched at the next look, without waiting for its interval.

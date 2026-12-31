@@ -83,6 +83,8 @@ export {
   feedRuleSchema,
   ITEM_FIELDS,
   type ItemField,
+  type PageRule,
+  pageRuleSchema,
 } from "./rule.ts";
 export { RRF_K, reciprocalRankFusion, searchTerms } from "./search-query.ts";
 export { hammingDistance, simhash } from "./simhash.ts";
@@ -92,6 +94,7 @@ export {
   type FetchState,
   type Source,
   type SourceContext,
+  type SourceRequestInit,
 } from "./source.ts";
 export {
   foldSubscriptions,

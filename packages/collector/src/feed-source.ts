@@ -1,6 +1,5 @@
 import { extractFromJson, extractFromXml } from "@extractus/feed-extractor";
 import {
-  contentHash,
   defineSource,
   type FeedRule,
   type FetchedItem,
@@ -9,6 +8,7 @@ import {
 } from "@tsuzuri/core";
 
 import { decodeBody } from "./decode.ts";
+import { fetchDocument } from "./fetch-document.ts";
 import { parseRule } from "./rules/check.ts";
 import { entryTree, feedSelectors } from "./rules/feed-entry.ts";
 import { type CompiledFields, compileFields, RuleError } from "./rules/fields.ts";
@@ -172,47 +172,10 @@ export const feedSource = defineSource({
       return { status: "failed", error: error.message, retryable: false };
     }
 
-    const headers: Record<string, string> = {};
-    if (ctx.state.etag) headers["If-None-Match"] = ctx.state.etag;
-    if (ctx.state.lastModified) headers["If-Modified-Since"] = ctx.state.lastModified;
-
-    let response: Response;
-    try {
-      response = await ctx.fetch(ctx.url, { headers, signal: ctx.signal });
-    } catch (error) {
-      return {
-        status: "failed",
-        error: error instanceof Error ? error.message : String(error),
-        retryable: true,
-      };
-    }
-
-    if (response.status === 304) {
-      return { status: "unchanged", reason: "not-modified" };
-    }
-
-    if (!response.ok) {
-      return {
-        status: "failed",
-        error: `HTTP ${response.status}`,
-        // 4xx other than rate limiting means the subscription itself is wrong;
-        // retrying on a schedule will not fix a 404.
-        retryable: response.status >= 500 || response.status === 429,
-      };
-    }
-
-    const body = new Uint8Array(await response.arrayBuffer());
-    const hash = contentHash(body);
-
-    // The real change gate. A large share of servers ignore If-None-Match and
-    // return 200 with a byte-identical body forever; CDNs rewrite ETags so the
-    // conditional request stops matching at all.
-    if (ctx.state.contentHash && ctx.state.contentHash === hash) {
-      return { status: "unchanged", reason: "same-content-hash" };
-    }
-
-    const contentType = response.headers.get("content-type");
-    const { text: decoded } = decodeBody(body, contentType);
+    const document = await fetchDocument(ctx);
+    if (document.status !== "fetched") return document;
+    const { contentType } = document;
+    const { text: decoded } = decodeBody(document.body, contentType);
 
     let entries: unknown[];
     try {
@@ -233,28 +196,17 @@ export const feedSource = defineSource({
     }
 
     const fetchedAt = new Date();
-    let items: FetchedItem[];
-    try {
-      items = toRawItems(entries, fields, fetchedAt);
-    } catch (error) {
-      if (!(error instanceof RuleError)) throw error;
-      return { status: "failed", error: error.message, retryable: true };
-    }
+    const items = toRawItems(entries, fields, fetchedAt);
     const misfit = fields?.misfit(items, fetchedAt);
     // Kept trying like a feed that does not parse: either side may be put right.
     if (misfit) return { status: "failed", error: misfit, retryable: true };
 
-    const result: FetchResult = {
+    return {
       status: "fetched",
       // No URL means no identity and nothing to open. Skipping one entry beats
       // failing the whole feed.
       items: items.filter((item) => item.url),
-      contentHash: hash,
+      ...document.validators,
     };
-    const etag = response.headers.get("etag");
-    const lastModified = response.headers.get("last-modified");
-    if (etag) result.etag = etag;
-    if (lastModified) result.lastModified = lastModified;
-    return result;
   },
 });

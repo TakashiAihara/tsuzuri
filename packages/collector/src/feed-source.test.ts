@@ -333,17 +333,17 @@ describe("feedSource: change detection", () => {
       etag: 'W/"abc"',
       lastModified: "Sat, 09 Aug 2026 00:00:00 GMT",
     });
-    const captured: Record<string, string>[] = [];
+    const captured: Headers[] = [];
     const spy: SourceContext = {
       ...ctx,
       fetch: async (_url, init) => {
-        captured.push((init?.headers ?? {}) as Record<string, string>);
+        captured.push(new Headers(init?.headers));
         return xml(RSS);
       },
     };
     await feedSource.fetchItems(spy);
-    expect(captured[0]?.["If-None-Match"]).toBe('W/"abc"');
-    expect(captured[0]?.["If-Modified-Since"]).toBe("Sat, 09 Aug 2026 00:00:00 GMT");
+    expect(captured[0]?.get("If-None-Match")).toBe('W/"abc"');
+    expect(captured[0]?.get("If-Modified-Since")).toBe("Sat, 09 Aug 2026 00:00:00 GMT");
   });
 
   test("treats 304 as unchanged", async () => {

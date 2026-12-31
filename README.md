@@ -2,7 +2,7 @@
 
 A self-hosted feed reader built for a CLI and for AI agents, with first-class support for sites that do not publish a feed at all.
 
-> Status: early. Ingest, the CLI, hybrid search, the MCP server, interest scoring, article duplicate clustering and LLM enrichment work end to end. Digests, the web UI and the plugin layer are not built yet — see [Roadmap](#roadmap).
+> Status: early. Ingest from feeds and from pages without one, the CLI, hybrid search, the MCP server, interest scoring, article duplicate clustering and LLM enrichment work end to end. Digests, the web UI and TypeScript plugins are not built yet — see [Roadmap](#roadmap).
 
 ## Why another reader
 
@@ -404,7 +404,7 @@ tsuzuri fetches on behalf of one person, but it is software other people run, so
 
 This narrows the exposure rather than eliminating it. The address is checked by resolving the host, but the request itself resolves again independently, so a name that answers differently between the two can still be reached. Closing that needs the connection pinned to the address that was checked, which the runtime's `fetch` does not offer.
 
-`robots.txt` handling arrives with the scraping layer in P5, where it becomes relevant.
+`robots.txt` is kept to for pages, `Crawl-delay` included (up to 30 seconds). Feeds are fetched without asking, because they are published to be polled. A rule can say to ignore it for one subscription; see [docs/rules.md](docs/rules.md).
 
 ## Roadmap
 
@@ -414,7 +414,7 @@ This narrows the exposure rather than eliminating it. The address is checked by 
 | P2 | Embeddings, hybrid search (pgvector + PGroonga), MCP server | done |
 | P3 | Interest scoring, summarisation, translation, tagging, article duplicate clustering, digests | in progress |
 | P4 | Web UI (React + TanStack + shadcn/ui), packaging | |
-| P5 | Source plugins: declarative YAML rules (CSS/XPath), TypeScript plugins, external generators | |
+| P5 | Source plugins: declarative YAML rules, TypeScript plugins, external generators | rules with XPath done |
 | P6 | Headless rendering, LLM-based extraction and rule repair | |
 
 [docs/target-features.md](docs/target-features.md) lists the eight features that decide whether tsuzuri is good enough, and where each one stands.
