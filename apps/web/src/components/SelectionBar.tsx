@@ -27,7 +27,7 @@ export function SelectionBar(props: { selection: Selection; allOf: "list" | "sea
   return (
     <section
       ref={bar}
-      aria-label={t.commands.select}
+      aria-label={t.picked}
       className="sticky top-(--bar) z-10 flex flex-wrap items-center gap-1 border-border border-b bg-accent px-3 py-1.5 text-sm md:px-4"
     >
       <output className="mr-2">{isFinding ? t.counting : t.selected(ids.size)}</output>

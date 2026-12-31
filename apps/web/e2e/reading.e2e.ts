@@ -211,7 +211,7 @@ test("articles are tagged by key, by picking them and by the whole search", asyn
   await picture(page, "tag-picked");
   // The bar for what is picked does not lie over an article that is opened.
   await page.keyboard.press("j");
-  const bar = page.getByRole("region", { name: "選ぶ" });
+  const bar = page.getByRole("region", { name: "選んだ記事" });
   await expect
     .poll(async () => {
       const { y = 0, height = 0 } = (await bar.boundingBox()) ?? {};
