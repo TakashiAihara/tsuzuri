@@ -84,7 +84,14 @@ describe("tryParseFeedDate: what scraped pages and APIs write", () => {
   });
 
   test("a date without a year is not a date in 2001", () => {
-    for (const input of ["12/31", "12/31 10:00", "Aug 9", "Aug 9 10:00:00 +0900", "01/01"]) {
+    for (const input of [
+      "12/31",
+      "12/31 10:00",
+      "Aug 9",
+      "Aug 9 10:00:00 +0900",
+      "Aug 9 10am",
+      "01/01",
+    ]) {
       expect(read(input)).toBeUndefined();
     }
     expect(read("Sun, 09 Aug 26 03:00:00 GMT")).toBe("2026-08-09T03:00:00.000Z");
@@ -95,6 +102,21 @@ describe("tryParseFeedDate: what scraped pages and APIs write", () => {
     // time than the next.
     expect(read("Aug 9, 2026 1:05 AM")).toBe("2026-08-09T01:05:00.000Z");
     expect(read("9 August 2026", "Asia/Tokyo")).toBe("2026-08-08T15:00:00.000Z");
+  });
+
+  test.each(["UTC", "America/New_York", "Asia/Tokyo"])("on a machine in %s", (zone) => {
+    const before = process.env.TZ;
+    process.env.TZ = zone;
+    try {
+      // No clock in New York shows this time: it goes from 2:00 to 3:00.
+      expect(read("March 8, 2026 2:30 AM")).toBe("2026-03-08T02:30:00.000Z");
+      expect(read("Aug 9, 2026 1:05 PM", "Asia/Tokyo")).toBe("2026-08-09T04:05:00.000Z");
+      expect(read("2026-08-09T12:57:01.123")).toBe("2026-08-09T12:57:01.123Z");
+      expect(read("2026-08")).toBe("2026-08-01T00:00:00.000Z");
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
   });
 });
 
