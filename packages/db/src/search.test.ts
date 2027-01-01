@@ -468,6 +468,49 @@ describeIfDb("matching", () => {
     expect(await found("rus", ["Rust 1.90", "Rus"])).toEqual(["Rus"]);
   });
 
+  test("case does not depend on the locale of the database", async () => {
+    const [row] = await handle.sql`
+      SELECT search_key(${"МОСКВА İstanbul ÉTÉ"}::text COLLATE "C") AS key
+    `;
+    expect(row?.key).toBe("\x1fмосква\x1f\x1fistanbul\x1f\x1fété\x1f");
+  });
+
+  test("piles of marks from before are cut down before the index is made", async () => {
+    const { sql } = handle;
+    await sql`DELETE FROM items`;
+    // Back to the day before the migration.
+    await sql.unsafe(`
+      DROP INDEX items_search_grams;
+      DROP FUNCTION search_key, search_vector, search_query, search_lexeme;
+      DELETE FROM schema_migrations WHERE name = '0011_search_bigrams.sql';
+    `);
+    const written = "ガ é ภาษาไทย ｶﾞ हिन्दी".normalize("NFD");
+    const pile = (marks: string, times: number) => `a${marks.repeat(times)}b`;
+    const piles = [
+      "\u0301\u0316",
+      "\u093c\u0951",
+      "\u0653\u0655",
+      "\uff9e\uff9f",
+      "\u{1d165}\u{1d16e}",
+    ];
+    await sql`
+      INSERT INTO items (id, url, canonical_url, published_at, search_text) VALUES
+        ('written', 'written', 'written', now(), ${written})
+    `;
+    for (const [i, marks] of piles.entries()) {
+      const id = `pile-${i}`;
+      await sql`
+        INSERT INTO items (id, url, canonical_url, published_at, search_text)
+        VALUES (${id}, ${id}, ${id}, now(), ${pile(marks, 50_000)})
+      `;
+    }
+    await migrate(sql);
+    expect(await sql`SELECT search_text AS text FROM items ORDER BY id`).toMatchObject([
+      ...piles.map((marks) => ({ text: pile(marks, 15) })),
+      { text: written },
+    ]);
+  });
+
   test("a text too long for the index is still stored, and found by its beginning", async () => {
     // Every pair is a different one of 8 bytes, the worst case for a tsvector's 1 MB.
     let text = "はじめに";
