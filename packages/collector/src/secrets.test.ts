@@ -312,6 +312,29 @@ describe("a request with secrets", () => {
     expect(shown).not.toHaveProperty("errors");
   });
 
+  test("what is thrown and no error does not say one, nor does an error's name", () => {
+    const { error } = createRedactor([VALUE]);
+    expect((error(`no ${VALUE}`) as Error).message).toBe("no ***");
+    expect(Bun.inspect(error({ key: VALUE }))).not.toContain(VALUE);
+    expect(error("nothing")).toBe("nothing");
+    const named = new Error("failed");
+    named.name = VALUE;
+    expect((error(named) as Error).name).toBe("***");
+  });
+
+  test("what only looks like the start of one comes back as it was", async () => {
+    const odd = `%${"25".repeat(40)} &${"amp;".repeat(40)} &#${"0".repeat(40)}65; `;
+    answer = () => new Response(odd.repeat(2000) + VALUE);
+    const response = await fetcher(base, { additions: inHeader });
+    expect(await response.text()).toBe(`${odd.repeat(2000)}***`);
+  });
+
+  test("one that is being repeated without an end is given up on", async () => {
+    answer = () => new Response(`s3cr3t&#${"0".repeat(3_000_000)}`);
+    const response = await fetcher(base, { additions: inHeader });
+    await expect(response.text()).rejects.toThrow("escapes without an end");
+  });
+
   test("an error that says none is passed on as it is, even one that holds itself", () => {
     const error = new Error("failed");
     error.cause = { error };

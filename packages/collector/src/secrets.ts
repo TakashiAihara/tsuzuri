@@ -173,13 +173,29 @@ const NAMED: Record<string, string> = {
 const REFERENCE = "(?:&|\\\\u0026)(?:amp;)*";
 /**
  * What can be repeated in one character without an end: the escaping of "%" and
- * "&", and the zeros before a number. More than 8 say no more than 8 do.
+ * "&", and the zeros before a number.
  */
-const EXCESS =
-  /(%(?:25){8})(?:25)+|((?:&|\\u0026)(?:amp;){8})(?:amp;)+|((?:&|\\u0026|amp;)#[xX]?0{8})0+/g;
-const withoutExcess = (text: string) => text.replace(EXCESS, "$1$2$3");
-/** No way of writing one character below is longer, without that. */
+const REPEATED = /%(?:25){9,}|(?:&|\\u0026)(?:amp;){9,}|(?:&|\\u0026|amp;)#[xX]?0{9,}/g;
+/** No way of writing one character below is longer, such a repetition aside. */
 const LONGEST_CHARACTER = 64;
+/** More than this is not kept waiting for a repetition to end. */
+const MOST_HELD = 100_000;
+
+/**
+ * Where a text can be cut so that a secret that goes on after its end is not:
+ * `length` from the end, not counting what is only repetition.
+ */
+function beforeTheLast(length: number, text: string): number {
+  let left = length;
+  let end = text.length;
+  for (const { 0: run, index } of [...text.matchAll(REPEATED)].toReversed()) {
+    const after = end - (index + run.length);
+    if (after >= left) break;
+    left -= after;
+    end = index;
+  }
+  return Math.max(0, end - left);
+}
 
 /**
  * One character of a secret in every way a site may write it back: as it is,
@@ -216,9 +232,9 @@ export function createRedactor(secrets: readonly string[]): Redactor {
   const found = (value: string) => value.search(pattern) >= 0;
 
   /** Whether no text in it, or in what it holds, says a secret. */
-  const isClean = (error: Error): boolean => {
+  const isClean = (thrown: unknown): boolean => {
     // Grows while it is gone through, and holds nothing twice.
-    const held = new Set<unknown>([error]);
+    const held = new Set<unknown>([thrown]);
     try {
       for (const value of held) {
         if (typeof value === "string" && found(value)) return false;
@@ -236,11 +252,14 @@ export function createRedactor(secrets: readonly string[]): Redactor {
   };
 
   const error = (value: unknown): unknown => {
-    if (!active || !(value instanceof Error) || isClean(value)) return value;
+    if (!active || isClean(value)) return value;
+    // Anything can be thrown.
+    if (typeof value === "string") return new Error(text(value));
+    if (!(value instanceof Error)) return new Error("failed, with a secret in what was thrown");
     // Another one, because Bun's own cannot be changed, and because it puts the
     // URL in more places than the message.
     const clean = new Error(text(value.message));
-    clean.name = value.name;
+    clean.name = text(value.name);
     return clean;
   };
 
@@ -282,11 +301,13 @@ export function createRedactor(secrets: readonly string[]): Redactor {
               throw new Error("an answer in UTF-16 is not read when a secret was sent for it");
             }
             rest += Buffer.from(value).toString("latin1");
-            // So that no secret is longer than what is held of it.
-            rest = withoutExcess(rest);
-            if (rest.length > held) {
-              controller.enqueue(take(rest.length - held));
+            const length = beforeTheLast(held, rest);
+            if (length > 0) {
+              controller.enqueue(take(length));
               return;
+            }
+            if (rest.length > MOST_HELD) {
+              throw new Error("an answer that escapes without an end is not read");
             }
           }
         } catch (cause) {
