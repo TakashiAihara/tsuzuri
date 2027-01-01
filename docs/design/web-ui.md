@@ -39,6 +39,7 @@ Scope and show are in the address, with the open article, so a list can be bookm
 
 - Kept per scope. A label or feed without settings of its own follows the list of everything, setting by setting: a label that was given an order still follows when the display mode changes.
 - Kept in the browser and not by the daemon. The right display mode on a phone is not the right one on a desk, and the two should not overwrite each other. The cost is that a second desk starts from the defaults. If that turns out to matter, a setting becomes an event keyed by the scope, as labels were designed to allow (`parquet-store-migration.md`, step 3).
+- A card is its picture: large, in one shape for all, with the title and the feed under it and no excerpt. An article without a picture has its first lines in that place. Magazine is the mode for reading titles and excerpts, so card does not have to be.
 - An article opens in place, below its row's neighbours, in every mode but column, which shows it beside the list. A screen too narrow for two columns shows magazine instead.
 
 ## Keys (target feature 5)
