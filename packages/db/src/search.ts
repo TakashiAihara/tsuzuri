@@ -175,8 +175,14 @@ export async function hybridSearch(
   for (const prefix of [false, true]) {
     const query = await buildQuery(sql, options.terms, prefix);
     if (!query) break;
-    const hits = await runSearch(sql, options, query, useVector ? queryVector : null, prefix);
-    if (prefix || hits.some((hit) => hit.textRank !== null)) {
+    const { hits, textMatched } = await runSearch(
+      sql,
+      options,
+      query,
+      useVector ? queryVector : null,
+      prefix,
+    );
+    if (prefix || textMatched) {
       return { mode: useVector ? "hybrid" : "text-only", hits };
     }
   }
@@ -189,7 +195,7 @@ async function runSearch(
   query: TextQuery,
   queryVector: string | null,
   prefix: boolean,
-): Promise<SearchHit[]> {
+): Promise<{ hits: SearchHit[]; textMatched: boolean }> {
   const depth = candidateDepthFor(options);
   const maxDistance = options.maxDistance ?? DEFAULT_MAX_DISTANCE;
   const since = options.since ? options.since.toISOString() : null;
@@ -229,7 +235,9 @@ async function runSearch(
           WHERE distance < ${maxDistance}
         `;
 
-  const rows = await sql<(Omit<SearchHit, "snippet"> & { searchText: string })[]>`
+  const rows = await sql<
+    (Omit<SearchHit, "snippet"> & { searchText: string; textMatched: boolean })[]
+  >`
     WITH text_arm AS (
       SELECT id, row_number() OVER (ORDER BY score DESC, published_at DESC) AS rank
       FROM (
@@ -260,17 +268,22 @@ async function runSearch(
       i.search_text AS "searchText",
       f.rrf::float8 AS rrf,
       f.text_rank::int AS "textRank",
-      f.vector_rank::int AS "vectorRank"
+      f.vector_rank::int AS "vectorRank",
+      -- Not from the hits: the limit may leave only ones found by vector.
+      EXISTS (SELECT 1 FROM text_arm) AS "textMatched"
     FROM fused f
     JOIN items i ON i.id = f.id
     ORDER BY f.rrf DESC, i.published_at DESC
     LIMIT ${options.limit}
   `;
 
-  return rows.map(({ searchText, ...hit }) => ({
-    ...hit,
-    snippet: searchSnippet(searchText, options.terms, { prefix }),
-  }));
+  return {
+    hits: rows.map(({ searchText, textMatched: _, ...hit }) => ({
+      ...hit,
+      snippet: searchSnippet(searchText, options.terms, { prefix }),
+    })),
+    textMatched: rows[0]?.textMatched ?? false,
+  };
 }
 
 /** How often each item contains the terms, for tests and for diagnosis. */
