@@ -17,7 +17,7 @@ Most readers treat AI as an add-on and the browser as the only way in. tsuzuri i
 
 ## Requirements
 
-- [Bun](https://bun.sh) 1.2+
+- [Bun](https://bun.sh) 1.3+
 - Docker (for PostgreSQL)
 
 PostgreSQL needs two extensions, so the bundled image is not interchangeable with a stock one:
@@ -50,6 +50,8 @@ alias tsuzuri="bun run apps/cli/src/index.ts"
 tsuzuri feed add https://news.ycombinator.com/rss
 tsuzuri feed import subscriptions.opml   # from Inoreader, Feedly, …; folders become labels
 tsuzuri feed label <id> news tech         # file a feed under labels; --remove takes them off
+tsuzuri feed add --rule page.yaml         # subscribe with a rule; see docs/rules.md
+tsuzuri feed preview --rule page.yaml     # what that would deliver, without subscribing
 tsuzuri feed disable <id>                 # stop fetching it, keep its articles; enable to resume
 tsuzuri feed export > subscriptions.opml  # labels become folders
 tsuzuri fetch --all

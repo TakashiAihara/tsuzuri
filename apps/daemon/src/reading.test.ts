@@ -78,6 +78,7 @@ describeIfDb("reading", () => {
         log: () => {},
       }),
       collector: createCollector({ storage, fetcher: fetch, degradeAfterFailures: 3 }),
+      preview: async () => ({ items: [] }),
       loads: createLoadRunner(createLoader({ sql, storage, log: () => {} })),
     });
   });

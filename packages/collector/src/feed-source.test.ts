@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { contentHash, type FetchState, type SourceContext } from "@tsuzuri/core";
+import { contentHash, type FetchedItem, type FetchState, type SourceContext } from "@tsuzuri/core";
 
 import { feedSource } from "./feed-source.ts";
 
@@ -121,6 +121,13 @@ describe("feedSource: parsing", () => {
     expect(result.items[0]?.url).toBe("https://example.com/posts/hello");
   });
 
+  test("resolves relative links, which some feeds have", async () => {
+    const relative = RSS.replace("https://example.com/posts/hello<", "/posts/hello<");
+    const result = await feedSource.fetchItems(context(xml(relative)));
+    if (result.status !== "fetched") throw new Error("expected fetched");
+    expect(result.items.map((item) => item.url)).toEqual(["https://example.com/posts/hello"]);
+  });
+
   test("skips entries with no link rather than failing the whole feed", async () => {
     const broken = RSS.replace("<link>https://example.com/posts/hello</link>", "");
     const result = await feedSource.fetchItems(context(xml(broken)));
@@ -221,6 +228,160 @@ describe("feedSource: the picture of an entry", () => {
         new Response(JSON.stringify(feed), { headers: { "content-type": "application/json" } }),
       ),
     ).toBe("https://e.com/a.png");
+  });
+});
+
+describe("feedSource: values as the feed writes them", () => {
+  test("relative addresses are relative to where the feed really is", async () => {
+    const response = xml(
+      RSS.replace(/<link>https:\/\/example\.com\/[^<]+<\/link>/g, "<link>../p/1</link>"),
+    );
+    Object.defineProperty(response, "url", { value: "https://moved.example/blog/feed.xml" });
+    const result = await feedSource.fetchItems(context(response));
+    if (result.status !== "fetched") throw new Error("expected fetched");
+    expect(result.items[0]?.url).toBe("https://moved.example/p/1");
+  });
+
+  test("what looks like a number stays the text it is", async () => {
+    const feed = RSS.replace("<title>Hello</title>", "<title>1.10</title>").replace(
+      "tag:example.com,2026:hello",
+      "007",
+    );
+    const result = await feedSource.fetchItems(context(xml(feed)));
+    if (result.status !== "fetched") throw new Error("expected fetched");
+    expect(result.items[0]).toMatchObject({ title: "1.10", guid: "007" });
+  });
+});
+
+describe("feedSource: a rule for the fields", () => {
+  const ENTRY = `
+    <item>
+      <title>PR: Hello &amp;amp; List&lt;T&gt;</title>
+      <link>https://ads.example/r?to=1</link>
+      <guid isPermaLink="false">0042</guid>
+      <pubDate>2026-08-09 12:04</pubDate>
+      <description>&lt;p&gt;Tea &amp;amp; &lt;b&gt;more&lt;/b&gt;&lt;/p&gt;</description>
+      <feedburner:origLink>https://example.com/a?x=1&amp;amp;y=2</feedburner:origLink>
+      <category>first</category><category domain="d">second</category>
+      <dc:creator>O&#39;Neil</dc:creator>
+      <x:empty></x:empty>
+    </item>`;
+  const feedOf = (...entries: string[]) =>
+    xml(`<rss version="2.0"><channel><title>t</title>${entries.join("")}</channel></rss>`);
+  const run = (response: Response, fields: Record<string, unknown>) => {
+    const config = feedSource.checkConfig?.({ fields }) ?? {};
+    return feedSource.fetchItems({ ...context(response), config });
+  };
+  async function first(fields: Record<string, unknown>): Promise<FetchedItem | undefined> {
+    const result = await run(feedOf(ENTRY), fields);
+    if (result.status !== "fetched") throw new Error(JSON.stringify(result));
+    return result.items[0];
+  }
+
+  test("only what it names is different", async () => {
+    const plain = await feedSource.fetchItems(context(feedOf(ENTRY)));
+    if (plain.status !== "fetched") throw new Error("expected fetched");
+    const { delivered: said, ...before } = plain.items[0] as FetchedItem;
+    const { delivered, ...after } = (await first({
+      title: { replace: [{ pattern: "^PR: ", with: "" }] },
+    })) as FetchedItem;
+    expect(after).toEqual({ ...before, title: "Hello & List<T>" });
+    // What the feed said is kept beside what the rule made of it.
+    expect(delivered).toEqual(said);
+    expect(delivered).toMatchObject({ title: "PR: Hello & List<T>", guid: "0042" });
+  });
+
+  test("any element of the entry can be taken, by the name it has there", async () => {
+    expect(
+      await first({
+        url: "feedburner:origLink",
+        author: "category[@domain = 'd']",
+        image: { template: "https://img.example/{guid}.png" },
+        publishedAt: { timezone: "Asia/Tokyo" },
+      }),
+    ).toMatchObject({
+      url: "https://example.com/a?x=1&y=2",
+      author: "second",
+      imageUrl: "https://img.example/0042.png",
+      publishedAtRaw: "2026-08-09T03:04:00.000Z",
+    });
+  });
+
+  test("text is unescaped, a summary loses its markup, a body keeps it", async () => {
+    expect(
+      await first({ author: "dc:creator", summary: "description", content: "description" }),
+    ).toMatchObject({
+      author: "O'Neil",
+      summary: "Tea & more",
+      contentHtml: "<p>Tea &amp; <b>more</b></p>",
+    });
+  });
+
+  test("an empty element is passed over for the next selector", async () => {
+    expect((await first({ title: ["x:empty", "category"] }))?.title).toBe("first");
+  });
+
+  test("a rule that finds nothing to open is a failure, not a feed without entries", async () => {
+    const entry = "<item><title>a</title><guid>urn:uuid:7</guid></item>";
+    expect(await run(feedOf(entry), { url: "guid" })).toEqual({
+      status: "failed",
+      error: 'fields.url found nothing that can be opened, for example "urn:uuid:7"',
+      retryable: true,
+    });
+  });
+
+  test("a body written as elements is no body, since their order is lost", async () => {
+    const entry = `<entry><title>a</title><link href="https://e.com/1"/>
+      <content type="xhtml"><div>hello <b>big</b> world</div></content></entry>`;
+    const feed = xml(`<feed xmlns="http://www.w3.org/2005/Atom"><title>t</title>${entry}</feed>`);
+    const result = await run(feed, { content: "content" });
+    expect(result).toMatchObject({ items: [{ contentHtml: null }] });
+  });
+
+  test("an entry without a link is used when the rule makes one", async () => {
+    const entry = "<item><title>a</title><id>7</id></item><item><title>b</title></item>";
+    const result = await run(feedOf(entry), { url: { template: "https://e.com/{id}" } });
+    if (result.status !== "fetched") throw new Error("expected fetched");
+    // The second has no id, and without a URL it is no item.
+    expect(result.items.map((item) => item.url)).toEqual(["https://e.com/7"]);
+  });
+
+  test("JSON Feed entries are asked the same way", async () => {
+    const feed = JSON.parse(JSON_FEED);
+    feed.items[0]._extra = { names: ["one", "two"], n: 3 };
+    const response = new Response(JSON.stringify(feed), {
+      headers: { "content-type": "application/feed+json" },
+    });
+    const result = await run(response, {
+      title: "_extra/names[2]",
+      author: { template: "{author/name} #{_extra/n}" },
+    });
+    if (result.status !== "fetched") throw new Error("expected fetched");
+    expect(result.items[0]).toMatchObject({ title: "two", author: "Ada #3" });
+  });
+
+  test("a rule that finds no title anywhere fails the fetch instead of storing the items", async () => {
+    expect(await run(feedOf(ENTRY, ENTRY), { title: "headline" })).toEqual({
+      status: "failed",
+      error: "fields.title (headline) found nothing in any of 2 rows",
+      retryable: true,
+    });
+  });
+
+  test("an empty feed is still no failure", async () => {
+    expect(await run(feedOf(), { title: "headline" })).toMatchObject({
+      status: "fetched",
+      items: [],
+    });
+  });
+
+  test("what is wrong with a rule is said when it is written, and fails a fetch without a request", async () => {
+    expect(() => feedSource.checkConfig?.({ fields: { title: "a[" } })).toThrow(/fields\.title/);
+    expect(() => feedSource.checkConfig?.({ rows: {} })).toThrow(/rows/);
+    const ctx = context(feedOf(ENTRY));
+    const result = await feedSource.fetchItems({ ...ctx, config: { fields: { title: "a[" } } });
+    expect(result).toMatchObject({ status: "failed", retryable: false });
+    expect((ctx as unknown as { requests: unknown[] }).requests).toEqual([]);
   });
 });
 

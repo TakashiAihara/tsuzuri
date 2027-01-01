@@ -1,9 +1,9 @@
 import {
   type FetchResult,
-  normalizeItem,
   type Source,
   type SourceKind,
   type SourceStatus,
+  sha256,
 } from "@tsuzuri/core";
 import {
   ITEM_SCHEMA,
@@ -15,6 +15,7 @@ import {
 
 import { createDeadline } from "./deadline.ts";
 import type { Fetcher } from "./fetcher.ts";
+import { normalizeFetched } from "./normalize-fetched.ts";
 import { registry } from "./registry.ts";
 
 /** A subscription as the caller passes it in: what fetching it takes. */
@@ -39,6 +40,11 @@ export type SubscriptionFetchState = {
   lastError: string | null;
   status: SourceStatus;
   recentIds: string[];
+  /**
+   * Which configuration all of this was found with. Absent for a subscription
+   * that has none, and so for everything saved before there were any.
+   */
+  configHash?: string;
 };
 
 export type CollectorState = {
@@ -141,6 +147,37 @@ function newRunId(at: Date, random: () => number, nonce = 0): string {
     .replace(/\.\d{3}Z$/, "Z");
   const suffix = (Math.floor(random() * 0x1_0000_0000) + nonce) % 0x1_0000_0000;
   return `${stamp}-${suffix.toString(16).padStart(8, "0")}`;
+}
+
+/** Undefined for no configuration, which is what most subscriptions have. */
+function hashConfig(config: Record<string, unknown>): string | undefined {
+  const text = JSON.stringify(config);
+  return text === "{}" ? undefined : sha256(text).slice(0, 16);
+}
+
+/**
+ * The saved state as it counts under another configuration.
+ *
+ * What the site last sent says nothing any more: with the ETag or the hash of
+ * a body that was read by the old rule, the new one would not be tried until
+ * the site changes. Nor do the failures, which are often why the rule was
+ * changed. The recent ids still do, because those items are stored.
+ */
+function reconfigured(
+  saved: SubscriptionFetchState,
+  configHash: string | undefined,
+): SubscriptionFetchState {
+  const { configHash: _old, ...rest } = saved;
+  return {
+    ...rest,
+    etag: null,
+    lastModified: null,
+    contentHash: null,
+    consecutiveFailures: 0,
+    lastError: null,
+    status: "active",
+    ...(configHash === undefined ? {} : { configHash }),
+  };
 }
 
 function invalidState(): Error {
@@ -295,7 +332,10 @@ export function createCollector(deps: CollectorDeps) {
     tickStart: Date,
     force: boolean,
   ): Promise<FetchOutcome> => {
-    const saved = state.subscriptions[sub.id];
+    const stored = state.subscriptions[sub.id];
+    const configHash = hashConfig(sub.config);
+    const changed = stored !== undefined && stored.configHash !== configHash;
+    const saved = changed ? reconfigured(stored, configHash) : stored;
     const effective = saved?.status ?? sub.status;
 
     // `disabled` is the user's choice and lives on the subscription; the
@@ -310,7 +350,13 @@ export function createCollector(deps: CollectorDeps) {
       effective === "degraded" ||
       (effective === "unsupported" && implementation !== undefined);
     if (!eligible) return { kind: "skip" };
-    if (!force && saved && new Date(saved.nextFetchAt).getTime() > tickStart.getTime()) {
+    // A changed configuration is due at once: somebody is waiting to see it work.
+    if (
+      !force &&
+      !changed &&
+      saved &&
+      new Date(saved.nextFetchAt).getTime() > tickStart.getTime()
+    ) {
       return { kind: "skip" };
     }
 
@@ -325,6 +371,7 @@ export function createCollector(deps: CollectorDeps) {
       lastError: null,
       status: effective,
       recentIds: [],
+      ...(configHash === undefined ? {} : { configHash }),
     };
     // A revived "unsupported" is processed exactly like an active one.
     const base: SubscriptionFetchState =
@@ -453,15 +500,7 @@ export function createCollector(deps: CollectorDeps) {
 
     // One item that cannot be normalised or serialised is skipped on its own;
     // it stays out of recentIds, so the next fetch tries it again.
-    const normalized = result.items.flatMap((rawItem) => {
-      try {
-        const item = normalizeItem(rawItem, { baseUrl: sub.url, fetchedAt: at });
-        return item === null ? [] : [{ raw: JSON.stringify(rawItem), item }];
-      } catch (error) {
-        console.error(`collect skipped an item from ${sub.url}:`, error);
-        return [];
-      }
-    });
+    const normalized = normalizeFetched(result.items, { baseUrl: sub.url, fetchedAt: at });
 
     // recentIds is rebuilt from the latest fetch alone, so an item still in
     // the feed stays skipped and an item that left it is written again if it

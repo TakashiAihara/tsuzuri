@@ -49,6 +49,16 @@ export const rawItemSchema = z.object({
 });
 export type RawItem = z.infer<typeof rawItemSchema>;
 
+/** An item on its way from a source into the pipeline. */
+export type FetchedItem = RawItem & {
+  /**
+   * What the item was made from, when a rule had a say in it. Recorded in place
+   * of the item itself, so that what the source delivered can be told from what
+   * was made of it.
+   */
+  delivered?: unknown;
+};
+
 /** An item after normalisation, ready to be stored. */
 export type NormalizedItem = {
   /** SHA-256 of the canonical URL. */
@@ -71,7 +81,7 @@ export type FetchResult =
   | { status: "unchanged"; reason: "not-modified" | "same-content-hash" }
   | {
       status: "fetched";
-      items: RawItem[];
+      items: FetchedItem[];
       contentHash: string;
       etag?: string;
       lastModified?: string;

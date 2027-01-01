@@ -33,7 +33,7 @@ console.error(`storage: ${process.env.TSUZURI_STORAGE ?? "file://./data"} (cwd $
 // Aborted on shutdown, so in-flight fetches end at once; an aborted fetch
 // leaves its subscription's state untouched and it is fetched next start.
 const shutdown = new AbortController();
-const { subscriptions, itemStates, collector, loads } = createIngestion({
+const { subscriptions, itemStates, collector, loads, preview } = createIngestion({
   sql,
   storage,
   fetcher,
@@ -201,6 +201,7 @@ const app = createApi({
   itemStates,
   collector,
   loads,
+  preview,
 });
 app.route("/ui", createUi());
 app.get("/", (c) => c.redirect("/ui/"));
