@@ -307,6 +307,27 @@ describeIfDb("hybridSearch", () => {
       expect(wide.hits.map((h) => h.id)).toContain("unrelated");
     });
 
+    test("an article found by vector does not make a whole word count as unfinished", async () => {
+      // One hit, first by vector, beside another that has the word.
+      await handle.sql`
+        INSERT INTO items (id, url, canonical_url, title, published_at, search_text) VALUES
+          ('word', 'https://e.com/word', 'https://e.com/word', 'w', '2026-01-01', 'zig'),
+          ('longer-word', 'https://e.com/longer', 'https://e.com/longer', 'l', '2026-01-04', 'zigzag zigzag zigzag'),
+          ('by-vector', 'https://e.com/v', 'https://e.com/v', 'v', '2026-01-03', 'nothing')
+      `;
+      await insertEmbeddings(handle.sql, [{ itemId: "by-vector", vector: "[0.5,0.5,0.5,0.5]" }]);
+      try {
+        const { hits } = await search({
+          terms: ["zig"],
+          queryVector: "[0.5,0.5,0.5,0.5]",
+          limit: 1,
+        });
+        expect(hits.map((h) => h.id)).toEqual(["by-vector"]);
+      } finally {
+        await handle.sql`DELETE FROM items WHERE id IN ('word', 'longer-word', 'by-vector')`;
+      }
+    });
+
     test("both arms contributing outranks either alone", async () => {
       const { hits } = await search({ terms: ["機械学習"], queryVector: "[0,0,1,0]" });
       // ja-ml is first in both arms; ja-dl only in one.
@@ -419,6 +440,16 @@ describeIfDb("matching", () => {
     },
     { name: "symbols", term: "C++", yes: ["C++ and C", "c++20"], no: ["C#", "C"] },
     { name: "a version", term: "1.90", yes: ["Rust 1.90"], no: ["1.9", "190"] },
+    {
+      name: "a word with a letter from Latin Extended Additional",
+      term: "ng",
+      yes: [],
+      no: ["tiếng"],
+    },
+    { name: "Vietnamese", term: "VIỆT", yes: ["tiếng Việt"], no: ["Vi"] },
+    { name: "an accent without a composed letter", term: "nà", yes: [], no: ["ọ̀nà"] },
+    { name: "a sign among the letters", term: "a", yes: ["a÷b"], no: ["ab"] },
+    { name: "a part of ㍿", term: "株式", yes: ["㍿の話"], no: ["株"] },
     { name: "accents", term: "café", yes: ["Café au lait"], no: ["cafe", "caf"] },
     { name: "Cyrillic", term: "москва", yes: ["Москва"], no: ["Московский"] },
     { name: "quotes and backslashes", term: "a\\'b", yes: ["a\\'b"], no: ["ab", "a'b"] },
@@ -438,11 +469,16 @@ describeIfDb("matching", () => {
   });
 
   test("a text too long for the index is still stored, and found by its beginning", async () => {
-    // Every pair is different, which is the worst case for a tsvector's 1 MB.
+    // Every pair is a different one of 8 bytes, the worst case for a tsvector's 1 MB.
     let text = "はじめに";
-    for (let i = 0; i < 150_000; i++) {
-      text += String.fromCodePoint(0x20000 + ((i * 7919) % 40_000));
+    const pairs = new Set<string>();
+    for (let i = 0, last = ""; i < 150_000; i++) {
+      const next = String.fromCodePoint(0x20000 + ((i >> 1) % (i % 2 ? 39_989 : 40_009)));
+      text += next;
+      pairs.add(last + next);
+      last = next;
     }
+    expect(pairs.size).toBe(150_000);
     await handle.sql`DELETE FROM items`;
     await handle.sql`
       INSERT INTO items (id, url, canonical_url, published_at, search_text)
