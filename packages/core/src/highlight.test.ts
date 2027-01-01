@@ -29,6 +29,25 @@ describe("searchSnippet", () => {
     expect(searchSnippet("㍿と株式会社", ["株式会社"])).toBe(`${mark("㍿")}と${mark("株式会社")}`);
   });
 
+  test("a match inside a character that stands for several marks it whole", () => {
+    expect(searchSnippet("㍿", ["株式"])).toBe(mark("㍿"));
+    expect(searchSnippet("㍿の株式", ["株式"])).toBe(`${mark("㍿")}の${mark("株式")}`);
+    expect(searchSnippet("㍿", ["株式", "会社"])).toBe(mark("㍿"));
+  });
+
+  test("looks as far as the search does, which counts an emoji once", () => {
+    const text = `${"😀".repeat(99_990)}本題`;
+    expect(searchSnippet(text, ["本題"])).toContain(mark("本題"));
+    expect(searchSnippet(`${"😀".repeat(99_999)}本題`, ["本題"])).toBeNull();
+  });
+
+  test("letters with any accent belong to the word, and a sign between two does not", () => {
+    expect(searchSnippet("tiếng Việt", ["ti"])).toBeNull();
+    expect(searchSnippet("tiếng Việt", ["việt"])).toBe(`tiếng ${mark("Việt")}`);
+    expect(searchSnippet("ọ̀nà", ["ọ"])).toBeNull();
+    expect(searchSnippet("a÷b", ["a"])).toBe(`${mark("a")}÷b`);
+  });
+
   test("a space beside a word does not count, as in the search", () => {
     expect(searchSnippet("the iPhone 15 case", ["iphone15"])).toBe(`the ${mark("iPhone 15")} case`);
   });

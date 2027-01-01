@@ -87,6 +87,8 @@ export function createItemStates(deps: ItemStatesDeps) {
   let loaded = false;
   /** False while an event in the spool may be missing from item_state. */
   let shown = false;
+  /** Without a spool: what is in storage although its commit failed. */
+  let unshown: ItemStateEvent[] = [];
   let opened = false;
   /** How many of the oldest events in the spool are in storage already. */
   let written = 0;
@@ -103,7 +105,8 @@ export function createItemStates(deps: ItemStatesDeps) {
     // The process may have ended, or the commit failed, between recording an
     // event and showing it.
     if (await mayLackEverything()) return;
-    await sql.begin((tx) => show(tx, [...spool.pending()]));
+    await sql.begin((tx) => show(tx, [...spool.pending(), ...unshown]));
+    unshown = [];
     shown = true;
   };
 
@@ -293,7 +296,9 @@ export function createItemStates(deps: ItemStatesDeps) {
           // Last, so that an event is recorded only for a change PostgreSQL
           // takes, and shown only once it is recorded.
           await spool.append(events);
+          if (!spooled) unshown = events;
         });
+        unshown = [];
       } catch (error) {
         // It may be recorded all the same, when the commit is what failed.
         // The next one then shows it.

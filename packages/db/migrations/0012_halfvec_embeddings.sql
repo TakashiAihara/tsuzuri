@@ -9,6 +9,20 @@
 -- STORAGE PLAIN keeps them in the row. As a separate value each would be looked
 -- up through an index of its own while scanning.
 --
+-- halfvec came with pgvector 0.7. A newer pgvector on the server does not reach a
+-- database that has the extension already, until it is told to.
+DO $$
+BEGIN
+  IF to_regtype('halfvec') IS NULL THEN
+    ALTER EXTENSION vector UPDATE;
+  END IF;
+  IF to_regtype('halfvec') IS NULL THEN
+    RAISE EXCEPTION 'tsuzuri needs pgvector 0.7 or later, and the server has %',
+      (SELECT extversion FROM pg_extension WHERE extname = 'vector');
+  END IF;
+END
+$$;
+
 -- Nothing to do before a model has been configured; see 0004_embeddings.sql.
 DO $$
 DECLARE
