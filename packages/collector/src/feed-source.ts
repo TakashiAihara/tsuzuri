@@ -5,6 +5,7 @@ import {
   type FetchResult,
   MIN_PICTURE_SIZE,
   type RawItem,
+  resolveImageUrl,
 } from "@tsuzuri/core";
 
 import { decodeBody } from "./decode.ts";
@@ -108,7 +109,8 @@ function bestOf(pictures: Record<string, unknown>[]): string | null {
   let best: { url: string; width: number } | null = null;
   for (const picture of pictures) {
     const url = text(picture["@_url"]) ?? text(picture["@_href"]);
-    if (!url || AVATAR.test(url)) continue;
+    // Relative to somewhere, as the address of the feed is not known here.
+    if (!url || !resolveImageUrl(url, "https://feed.invalid/") || AVATAR.test(url)) continue;
     const [width, height] = [size(picture["@_width"]), size(picture["@_height"])];
     if (Math.min(width ?? Infinity, height ?? Infinity) < MIN_PICTURE_SIZE) continue;
     if (best === null || (width ?? 0) > best.width) best = { url, width: width ?? 0 };
