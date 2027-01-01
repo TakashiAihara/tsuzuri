@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { createDatabase, DEFAULT_USER_ID, migrate } from "@tsuzuri/db";
 import { fileStorage, readItemStateEvents, readSubscriptionEvents } from "@tsuzuri/store";
 
+import { whenFree } from "./lock.ts";
+
 /**
  * The daemon as a process, for what only its entry point decides: whether it
  * fetches at all. Everything it is made of is tested on its own.
@@ -216,6 +218,22 @@ describeIfDb("the daemon process", () => {
       slow = false;
       expect(cut.said).toContain("stopped after 2 s");
       expect(cut.code).toBe(0);
+      expect(await count()).toBe(0);
+      await round();
+      expect(await count()).toBe(1);
+    }, 60_000);
+
+    test("a round out of time does not wait for what another process holds", async () => {
+      let release = () => {};
+      const held = whenFree(handle.sql, "loader", () => new Promise<void>((r) => (release = r)));
+      const started = Date.now();
+      const { code, said } = await round({ ROUND_MAX_SECONDS: "1" });
+      const took = Date.now() - started;
+      release();
+      await held;
+      expect(said).toContain("stopped after 1 s");
+      expect(code).toBe(0);
+      expect(took).toBeLessThan(10_000);
       expect(await count()).toBe(0);
       await round();
       expect(await count()).toBe(1);

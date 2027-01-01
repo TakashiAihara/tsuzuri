@@ -79,7 +79,9 @@ export function createIngestion(deps: IngestionDeps) {
       await itemStates.rebuild();
       return whenFree(deps.sql, "loader", () => loader.reload());
     },
-    syncSourceState: () => loader.syncSourceState(),
+    // Also alone: what was read before another process wrote must not be written
+    // after it.
+    syncSourceState: () => whenFree(deps.sql, "loader", () => loader.syncSourceState()),
   });
 
   const fresh = () =>

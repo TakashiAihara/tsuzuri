@@ -656,8 +656,9 @@ export function createEnrichmentService(deps: {
    * only evidence -- a call that wrote nothing is a call that was made.
    *
    * The store is asked every time, because a round spends from the same hour in
-   * a process of its own. It knows that one's calls and this one's, so the
-   * larger of the two counts holds rather than their sum.
+   * a process of its own. It knows of that one's calls and of this one's, as far
+   * as they wrote something, so the larger of the two counts holds rather than
+   * their sum. A retry made elsewhere that wrote nothing is not known here.
    */
   async function callsLeft(now: Date): Promise<number> {
     const hourAgo = now.getTime() - MS_PER_HOUR;
