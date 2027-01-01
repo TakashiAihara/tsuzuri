@@ -6,6 +6,7 @@ import {
   type FetchResult,
   feedRuleSchema,
   MIN_PICTURE_SIZE,
+  resolveImageUrl,
 } from "@tsuzuri/core";
 
 import { decodeBody } from "./decode.ts";
