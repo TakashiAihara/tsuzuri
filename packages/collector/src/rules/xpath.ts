@@ -262,7 +262,7 @@ function firstLine(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).split("\n", 1)[0] ?? "";
 }
 
-const OPERATORS: ReadonlySet<string> = new Set(["and", "or", "div", "mod"]);
+const OPERATORS: ReadonlySet<string> = new Set(["and", "or", "div", "mod", "*"]);
 
 /**
  * A path in the expression that starts from the top of the document, or null.
@@ -274,15 +274,19 @@ export function pathFromTop(expression: string): string | null {
   /** For each open bracket, whether it is around a path on purpose. */
   const open: boolean[] = [];
   let before: string | undefined;
+  /** Whether what comes next starts something, rather than goes on from `before`. */
+  let starts = true;
   for (const { 0: token, index } of tokens) {
-    const isCall = before !== undefined && /^[\p{L}_]/u.test(before) && !OPERATORS.has(before);
+    const isCall = !starts && /^[\p{L}_]/u.test(before ?? "");
     if (token === "(") open.push((open.at(-1) ?? false) || !isCall);
     else if (token === ")") open.pop();
-    const starts =
-      before === undefined || /^[(,|=<>+[-]$/.test(before) || OPERATORS.has(before as string);
     if (token.startsWith("/") && starts && !open.at(-1)) {
       return pathAt(expression, index);
     }
+    // `div` is also the name of an element. It is an operator only after
+    // something that is complete, which is how XPath itself tells them apart.
+    const isComplete: boolean = !starts && !/^[/@]/.test(before ?? "");
+    starts = /^[(,|=<>+[-]$/.test(token) || (isComplete && OPERATORS.has(token));
     before = token;
   }
   return null;
