@@ -138,6 +138,16 @@ describeIfDb("createInterestService", () => {
     expect(status.builtAt).not.toBeNull();
   });
 
+  test("two processes that rebuild at once do not get in each other's way", async () => {
+    const { interest } = await ready();
+    const { interest: other } = await ready();
+    for (const id of ["rust-a", "rust-b", "rust-c", "cooking-a"]) await signal(id, "read");
+    for (let i = 0; i < 20; i += 1) {
+      const [one, two] = await Promise.all([interest.rebuild(), other.rebuild()]);
+      expect(one).toEqual(two);
+    }
+  });
+
   test("ranks what matches the history above what does not", async () => {
     const { interest } = await ready();
     for (const id of ["rust-a", "rust-b", "rust-c"]) await signal(id, "starred");

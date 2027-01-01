@@ -23,6 +23,7 @@ import {
 import type postgres from "postgres";
 
 import type { Config } from "../config.ts";
+import { whenFree } from "../lock.ts";
 import type { EmbeddingService } from "./embeddings.ts";
 
 /**
@@ -262,7 +263,7 @@ export function createInterestService(deps: {
   /** Start a rebuild, or join the one already running. */
   function rebuildOnce(): Promise<{ clusters: number; signals: number }> {
     if (running) return running;
-    const started = buildProfile().finally(() => {
+    const started = whenFree(sql, "interest", buildProfile).finally(() => {
       if (running === started) running = null;
     });
     running = started;

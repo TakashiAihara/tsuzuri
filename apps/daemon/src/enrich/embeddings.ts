@@ -15,7 +15,7 @@ import {
 import type postgres from "postgres";
 
 import type { Config } from "../config.ts";
-import { ifFree } from "../lock.ts";
+import { ifFree, whenFree } from "../lock.ts";
 import {
   type EmbedPassResult,
   type EmbedWorker,
@@ -113,22 +113,30 @@ export function createEmbeddingService(deps: {
     maxInputChars: config.EMBEDDING_MAX_INPUT_CHARS,
   });
 
-  async function resolve(): Promise<void> {
-    state = decideEmbeddingState(configured, await readEmbeddingModel(sql));
-
-    if (state.status === "uninitialised" && provider) {
-      // First enablement: ask the provider how wide its vectors are, then build
-      // the column to fit. This is the only moment the dimension is decided.
-      const probed = await probeDimensions(provider);
+  /**
+   * First enablement: ask the provider how wide its vectors are, then build the
+   * column to fit. This is the only moment the dimension is decided.
+   */
+  async function initialise(active: EmbeddingProvider): Promise<void> {
+    await whenFree(sql, "embeddings", async () => {
+      // Another process may have done it in the meantime.
+      state = decideEmbeddingState(configured, await readEmbeddingModel(sql));
+      if (state.status !== "uninitialised") return;
+      const probed = await probeDimensions(active);
       await ensureItemEmbeddings(sql, probed);
       await writeEmbeddingModel(sql, {
-        provider: provider.id,
-        model: provider.model,
+        provider: active.id,
+        model: active.model,
         dimensions: probed,
       });
-      console.error(`embeddings enabled: ${provider.id}/${provider.model}, ${probed} dimensions`);
+      console.error(`embeddings enabled: ${active.id}/${active.model}, ${probed} dimensions`);
       state = { status: "ready", configured: state.configured, dimensions: probed };
-    }
+    });
+  }
+
+  async function resolve(): Promise<void> {
+    state = decideEmbeddingState(configured, await readEmbeddingModel(sql));
+    if (state.status === "uninitialised" && provider) await initialise(provider);
 
     if (state.status === "ready") {
       dimensions = state.dimensions;
@@ -174,7 +182,10 @@ export function createEmbeddingService(deps: {
 
     async runPass(signal) {
       if (state.status !== "ready" || !provider) return null;
-      return runEmbedPass({ ...workerOptions(provider), ...(signal ? { signal } : {}) });
+      const options = { ...workerOptions(provider), ...(signal ? { signal } : {}) };
+      // Somebody's reindex is at it, and gets to these articles as well.
+      const run = await ifFree(sql, "embeddings", () => runEmbedPass(options));
+      return run.done ? run.result : { embedded: 0, failed: 0, idle: true };
     },
 
     activeProvider() {
@@ -280,7 +291,9 @@ export function createEmbeddingService(deps: {
           // full re-embed. What is left stays pending and the next start
           // picks it up; the rebuild is resumable by design.
           if (stopped) throw new Error("reindex stopped before it finished");
-          const pass = await runEmbedPass(workerOptions(provider));
+          const pass = await whenFree(sql, "embeddings", () =>
+            runEmbedPass(workerOptions(provider)),
+          );
           if (pass.idle) break;
         }
       } catch (error) {

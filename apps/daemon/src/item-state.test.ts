@@ -556,10 +556,16 @@ describeIfDb("item states", () => {
       expect(await recorded()).toEqual(await shown());
     });
 
-    for (const commits of [true, false]) {
-      test(`one that was recorded but whose commit ${commits ? "was not confirmed" : "failed"} is shown by the next`, async () => {
+    test.each([
+      { commits: true, spooled: true },
+      { commits: false, spooled: true },
+      { commits: true, spooled: false },
+      { commits: false, spooled: false },
+    ])(
+      "one that was recorded but not seen to be committed is shown by the next: %o",
+      async ({ commits, spooled }) => {
         await seed(C, "read_at", minutes(-60));
-        states = start({ sql: failingCommit(commits) });
+        states = start({ sql: failingCommit(commits), spooled });
         await states.open();
         armed = true;
         await expect(states.mark(A, { read: true })).rejects.toThrow("connection lost");
@@ -568,8 +574,8 @@ describeIfDb("item states", () => {
         expect((await shown()).map((state) => state.itemId)).toEqual([A, B, C]);
         await states.flush();
         expect(await recorded()).toEqual(await shown());
-      });
-    }
+      },
+    );
   });
 
   describe("the first start", () => {

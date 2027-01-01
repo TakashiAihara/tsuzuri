@@ -18,11 +18,14 @@ const describeIfDb = DATABASE_URL ? describe : describe.skip;
 describeIfDb("createEmbeddingService", () => {
   /** Milliseconds each embedding request takes, so a rebuild is observably in flight. */
   let latencyMs = 0;
+  /** Every text that was sent for embedding. */
+  const sent: string[] = [];
 
   const provider = Bun.serve({
     port: 0,
     async fetch(request) {
       const body = (await request.json()) as { input: string[] };
+      sent.push(...body.input);
       if (latencyMs > 0) await Bun.sleep(latencyMs);
       return Response.json({
         data: body.input.map((_, index) => ({ index, embedding: [1, 0, 0, 0] })),
@@ -49,6 +52,7 @@ describeIfDb("createEmbeddingService", () => {
 
   beforeEach(async () => {
     latencyMs = 0;
+    sent.length = 0;
     await handle.sql.unsafe("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
     await migrate(handle.sql);
     for (let i = 0; i < 12; i += 1) {
@@ -70,6 +74,24 @@ describeIfDb("createEmbeddingService", () => {
     } finally {
       await service.stop();
     }
+  });
+
+  test("two processes make the table once and embed nothing twice", async () => {
+    const onDemand = { ...config(), LOOPS_ENABLED: false };
+    const daemon = createEmbeddingService({ sql: handle.sql, config: onDemand });
+    const round = createEmbeddingService({ sql: handle.sql, config: onDemand });
+    await Promise.all([daemon.start(), round.start()]);
+    expect((await round.status()).state).toBe("ready");
+    expect(sent).toHaveLength(1);
+
+    sent.length = 0;
+    latencyMs = 20;
+    const rebuild = daemon.reindex({ model: "stub" });
+    while (sent.length < 3) await Bun.sleep(5);
+    expect(await round.runPass()).toEqual({ embedded: 0, failed: 0, idle: true });
+    await rebuild;
+    // The width, and each of the twelve.
+    expect(sent).toHaveLength(13);
   });
 
   test("stop() interrupts a running rebuild instead of waiting it out", async () => {

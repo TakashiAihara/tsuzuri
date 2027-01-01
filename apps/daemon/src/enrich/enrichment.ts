@@ -49,6 +49,7 @@ import PQueue from "p-queue";
 import type postgres from "postgres";
 
 import type { Config } from "../config.ts";
+import { ifFree, whenFree } from "../lock.ts";
 import type { InterestService } from "./interest.ts";
 
 /**
@@ -863,6 +864,9 @@ export function createEnrichmentService(deps: {
    * Chained rather than guarded by a flag: three callers have to queue in the
    * order they arrived, and a flag with a release step gets that wrong as soon
    * as two are waiting at once.
+   *
+   * Across processes the lock does the same: a round spends from the same hour
+   * as somebody's `tsuzuri enrich`.
    */
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -872,8 +876,12 @@ export function createEnrichmentService(deps: {
     return started;
   }
 
+  /** Left out while another process is at it. What waits is waiting for the next pass too. */
   function runOnce(): Promise<PassResult> {
-    return exclusive(pass);
+    return exclusive(async () => {
+      const run = await ifFree(sql, "enrichment", pass);
+      return run.done ? run.result : { ...emptyRun(), idle: true };
+    });
   }
 
   const sleep = (ms: number) =>
@@ -1038,7 +1046,7 @@ export function createEnrichmentService(deps: {
         );
       }
 
-      return exclusive(async () => {
+      const rerun = async () => {
         const now = new Date();
         // The request's own instant unless the caller named one, so that the
         // cutoff in the answer is a value a later call can pass back unchanged.
@@ -1067,7 +1075,8 @@ export function createEnrichmentService(deps: {
           bounded: hourRanOut(total, allowance, selection.matched),
           forceBefore: cutoff ? cutoff.toISOString() : null,
         };
-      });
+      };
+      return exclusive(() => whenFree(sql, "enrichment", rerun));
     },
 
     /**

@@ -15,6 +15,12 @@ const LOCKS = {
   subscriptions: 0x747a_0003,
   /** Two loaders apply the same object, and the slower one stops at it. */
   loader: 0x747a_0004,
+  /** Two passes would embed the same articles, and two first starts make the same table. */
+  embeddings: 0x747a_0005,
+  /** Two rebuilds write the same rows. */
+  interest: 0x747a_0006,
+  /** Two runs would each spend what is left of the hour. */
+  enrichment: 0x747a_0007,
 };
 
 export type LockName = keyof typeof LOCKS;

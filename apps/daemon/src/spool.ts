@@ -122,7 +122,8 @@ export function createSpool(path: string): Spool {
  * For a daemon whose disk goes when it does. Every change then costs a round
  * trip and an object of its own. A write that is reported as failed may still
  * have arrived; the article then changes at the next rebuild, unless it has
- * been marked again since.
+ * been marked again since. So does one that arrived while its commit failed, if
+ * the process ends before the next change shows it.
  */
 export function createWriteThrough(storage: Storage, now: () => Date): Spool {
   return {
