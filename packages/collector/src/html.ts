@@ -135,6 +135,11 @@ function absolute(address: string, base: string): string | null {
   }
 }
 
+/** A picture written out in the page, which is what placeholders are. */
+function isInline(address: string | null): boolean {
+  return address !== null && /^data:/i.test(address);
+}
+
 /** Where scripts that load pictures late keep the address until then. */
 const LAZY_ATTRIBUTES = ["data-src", "data-original", "data-lazy-src", "data-lazy"];
 
@@ -149,7 +154,7 @@ function imageAddress(img: HtmlElement): string | null {
   return (
     lateAddress(img) ??
     firstOfSet(attribute(img, "data-srcset")) ??
-    (src?.startsWith("data:") ? null : src) ??
+    (isInline(src) ? null : src) ??
     firstOfSet(attribute(img, "srcset"))
   );
 }
@@ -158,7 +163,7 @@ function lateAddress(element: HtmlElement): string | null {
   for (const name of LAZY_ATTRIBUTES) {
     const value = attribute(element, name);
     // `data-lazy="true"` only says that there is something to load late.
-    if (value && /[/.]/.test(value) && !value.startsWith("data:")) return value;
+    if (value && /[/.]/.test(value) && !isInline(value)) return value;
   }
   return null;
 }
@@ -176,7 +181,7 @@ function parseSet(set: string): { address: string; size: string }[] {
 
 function firstOfSet(set: string | null): string | null {
   if (set === null) return null;
-  return parseSet(set).find(({ address }) => !address.startsWith("data:"))?.address ?? null;
+  return parseSet(set).find(({ address }) => !isInline(address))?.address ?? null;
 }
 
 function findImage(node: HtmlNode): string | null {

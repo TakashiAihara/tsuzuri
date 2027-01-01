@@ -50,6 +50,12 @@ describe("compileReplacement", () => {
     expect(compileReplacement("^a", "", 2)("aaaab")).toBeNull();
   });
 
+  test("a pattern is not run before there is a value", () => {
+    const startedAt = performance.now();
+    compileReplacement("(?:()|()){30}b", "$1", 1000);
+    expect(performance.now() - startedAt).toBeLessThan(100);
+  });
+
   test("gigabytes are not written to find out that they are too many", () => {
     const text = "x".repeat(4_000_000);
     const before = process.memoryUsage.rss();
