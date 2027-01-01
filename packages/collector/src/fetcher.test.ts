@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { BlockedTargetError, createFetcher, RobotsDisallowedError } from "./fetcher.ts";
@@ -260,6 +260,40 @@ describe("robots.txt", () => {
     await expect(left).rejects.toThrow();
     expect(await (await waiting).text()).toBe("page /b");
     answer();
+  });
+
+  test("one that does not answer in time is not waited for again by each in line", async () => {
+    const { url, seen } = site(() => new Promise<Response>(() => {}));
+    const get = fetcher({ timeoutMs: 200 });
+    const startedAt = performance.now();
+    const pages = ["/a", "/b", "/c", "/d", "/e"];
+    for (const result of await Promise.allSettled(pages.map((page) => get(url + page, init)))) {
+      expect(result).toMatchObject({
+        status: "rejected",
+        reason: { message: `${url}/robots.txt could not be read: timed out after 200 ms` },
+      });
+    }
+    expect(performance.now() - startedAt).toBeLessThan(600);
+    expect(seen).toEqual(["/robots.txt"]);
+  });
+
+  test("the slower of a host's two sites sets its distance, whichever was read last", async () => {
+    const at: number[] = [];
+    const answers = spyOn(globalThis, "fetch").mockImplementation((async (input: string) => {
+      at.push(performance.now());
+      const delay = input.startsWith("https:") ? 0.2 : 0;
+      return new Response(`User-agent: *\nCrawl-delay: ${delay}`);
+    }) as unknown as typeof fetch);
+    try {
+      const get = fetcher();
+      await get("https://two.example/a", init);
+      await get("http://two.example/a", init);
+      await get("http://two.example/b", init);
+    } finally {
+      answers.mockRestore();
+    }
+    expect(at).toHaveLength(5);
+    expect((at[4] as number) - (at[3] as number)).toBeGreaterThanOrEqual(190);
   });
 
   test("is read as far as a robots.txt has to be, however long it goes on", async () => {

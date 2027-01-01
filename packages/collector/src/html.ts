@@ -200,16 +200,20 @@ export function meaningOf(
   purpose: "url" | "image" | "date" | "text",
 ): string {
   const element = node.origin;
-  if (element === null || !isElement(element)) return node.text;
-  if (purpose === "url") return attribute(element, "href") ?? writtenAddress(element);
-  if (purpose === "image") return findImage(element) ?? writtenAddress(element);
+  // An attribute, which is what it says.
+  if (element === null) return node.text;
+  if (!isElement(element)) {
+    return purpose === "url" || purpose === "image" ? writtenAddress(node.text) : node.text;
+  }
+  if (purpose === "url") return attribute(element, "href") ?? writtenAddress(textOf(element));
+  if (purpose === "image") return findImage(element) ?? writtenAddress(textOf(element));
   if (purpose === "date") return attribute(element, "datetime") ?? textOf(element);
   return textOf(element);
 }
 
 /** An address that is there to be read. Any other text is no address, but a slip. */
-function writtenAddress(element: HtmlElement): string {
-  const text = textOf(element).trim();
+function writtenAddress(written: string): string {
+  const text = written.trim();
   return /^(?:https?:\/)?\/\S+$/i.test(text) ? text : "";
 }
 

@@ -43,6 +43,9 @@ export async function fetchDocument(
     };
   }
 
+  // Not going to be read, and a stream nobody reads keeps its connection.
+  if (!response.ok) await response.body?.cancel().catch(() => {});
+
   if (response.status === 304) {
     return { status: "unchanged", reason: "not-modified" };
   }

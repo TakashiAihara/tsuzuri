@@ -432,6 +432,17 @@ describe("feedSource: failures", () => {
     expect(result).toEqual({ status: "failed", error: "HTTP 404", retryable: false });
   });
 
+  test("lets go of an answer it does not read", async () => {
+    let cancelled = 0;
+    const body = new ReadableStream({
+      cancel() {
+        cancelled += 1;
+      },
+    });
+    await feedSource.fetchItems(context(new Response(body, { status: 503 })));
+    expect(cancelled).toBe(1);
+  });
+
   test("marks 503 and 429 as retryable", async () => {
     for (const status of [503, 429]) {
       const result = await feedSource.fetchItems(context(new Response("", { status })));
