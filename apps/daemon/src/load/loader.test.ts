@@ -114,11 +114,21 @@ describeIfDb("loader", () => {
     test("an image_url nothing should open is left out, and the item stays", async () => {
       await put(KEY_1, [
         itemRow(ID_A, { image_url: "javascript:alert(1)" }),
-        itemRow(ID_B, { image_url: "/relative.png" }),
+        itemRow(ID_B, { image_url: "https://e\u0000.com/a.png" }),
       ]);
       expect(await loader().loadPending()).toMatchObject({ inserted: 2, rejected: 0 });
       const rows = await handle.sql`SELECT image_url FROM items`;
       expect(rows.map((row) => row.image_url)).toEqual([null, null]);
+    });
+
+    test("a U+0000 in an image_url does not cost the item either", async () => {
+      await put(KEY_1, [
+        itemRow(ID_A, { image_url: "https://e.com/a\u0000.png" }),
+        itemRow(ID_B, { image_url: "/relative.png" }),
+      ]);
+      expect(await loader().loadPending()).toMatchObject({ inserted: 2, rejected: 0 });
+      const rows = await handle.sql`SELECT image_url FROM items ORDER BY image_url`;
+      expect(rows.map((row) => row.image_url)).toEqual(["https://e.com/a%00.png", null]);
     });
 
     test("reads an object written before image_url was a column beside one that has it", async () => {
