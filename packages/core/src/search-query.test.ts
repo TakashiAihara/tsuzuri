@@ -71,4 +71,19 @@ describe("capMarks", () => {
     expect(capMarks(written)).toBe(written);
     expect(capMarks(`a${"\u0301".repeat(100_000)}b`)).toBe(`a${"\u0301".repeat(30)}b`);
   });
+
+  test("counts what becomes a mark only when the text is folded", () => {
+    expect(capMarks("ﾊﾞｯｸｱｯﾌﾟ")).toBe("ﾊﾞｯｸｱｯﾌﾟ");
+    const capped = capMarks(`a${"\u0301\uFF9E\u0E33".repeat(30_000)}b`);
+    expect(capped).toHaveLength(32);
+    // Every other character that NFKC turns into one with a mark in front.
+    for (let code = 0; code < 0x110000; code += 1) {
+      if (code >= 0xd800 && code < 0xe000) continue;
+      const character = String.fromCodePoint(code);
+      if (!/^\p{M}/u.test(character.normalize("NFKC"))) continue;
+      if (capMarks(character.repeat(31)) !== character.repeat(30)) {
+        throw new Error(`U+${code.toString(16)} is not counted`);
+      }
+    }
+  });
 });
