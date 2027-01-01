@@ -18,7 +18,7 @@ Most readers treat AI as an add-on and the browser as the only way in. tsuzuri i
 ## Requirements
 
 - [Bun](https://bun.sh) 1.2+
-- PostgreSQL 17 or later with [pgvector](https://github.com/pgvector/pgvector), or Docker to run the bundled one
+- PostgreSQL 17 or later with [pgvector](https://github.com/pgvector/pgvector) 0.7 or later, or Docker to run the bundled one
 
 Nothing else is needed from PostgreSQL, so a managed one that offers pgvector will do. The tests run on 17 and 18.
 

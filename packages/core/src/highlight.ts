@@ -7,7 +7,7 @@
  */
 
 /** Runs that match as whole words. The same ranges as search_key(). */
-const LETTER = "a-z\u00df-\u024f\u0370-\u052f";
+const LETTER = "a-z\u00df-\u00f6\u00f8-\u02af\u0300-\u052f\u1e00-\u1fff";
 const RUN = new RegExp(`[${LETTER}]+|[0-9]+|\\s+|[^${LETTER}0-9\\s]+`, "gu");
 
 /**
@@ -38,7 +38,7 @@ export function searchSnippet(
   terms: readonly string[],
   options: SnippetOptions = {},
 ): string | null {
-  const text = whole.slice(0, boundary(whole, SEARCHED));
+  const text = firstCharacters(whole, SEARCHED);
   const pattern = termsPattern(terms, options.prefix ?? false);
   if (!pattern) return null;
 
@@ -48,14 +48,18 @@ export function searchSnippet(
   let to = 0;
   for (const match of folded.matchAll(pattern)) {
     const start = origin[match.index] as number;
-    const end = origin[match.index + match[0].length] as number;
+    // One character can fold into several (㍿). It is marked whole when only some
+    // of them match, so the end goes on to where the next one begins.
+    let after = match.index + match[0].length;
+    while (after < folded.length && origin[after] === origin[after - 1]) after += 1;
+    const end = origin[after] as number;
     if (matches.length === 0) {
       from = boundary(text, Math.max(0, start - LEAD));
       to = boundary(text, Math.max(end, from + LENGTH));
     }
     if (end > to) break;
-    // One character can fold into several, and two matches can share it.
-    if (end > start && start >= (matches.at(-1)?.end ?? 0)) matches.push({ start, end });
+    // Two matches can share such a character.
+    if (start >= (matches.at(-1)?.end ?? 0)) matches.push({ start, end });
   }
   if (matches.length === 0) return null;
 
@@ -112,6 +116,16 @@ function termPattern(term: string, prefix: boolean): string {
       return `${i > 0 ? "\\s*" : ""}(?<![${kind}])${literal}${open ? "" : `(?![${kind}])`}${i < runs.length - 1 ? "\\s*" : ""}`;
     })
     .join("");
+}
+
+/** Characters as PostgreSQL counts them, which for an emoji is one and not two. */
+function firstCharacters(text: string, count: number): string {
+  if (text.length <= count) return text;
+  let end = 0;
+  for (let i = 0; i < count && end < text.length; i++) {
+    end += (text.codePointAt(end) as number) > 0xffff ? 2 : 1;
+  }
+  return text.slice(0, end);
 }
 
 /** Not between the halves of a surrogate pair. */
