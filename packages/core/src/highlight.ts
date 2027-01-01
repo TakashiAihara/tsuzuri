@@ -11,10 +11,16 @@ const LETTER = "a-z\u00df-\u00f6\u00f8-\u02af\u0300-\u052f\u1e00-\u1fff";
 const RUN = new RegExp(`[${LETTER}]+|[0-9]+|\\s+|[^${LETTER}0-9\\s]+`, "gu");
 
 /**
- * A character with what NFKC may merge into it: accents, the voicing marks of
- * ｶﾞ, the later parts of a Korean syllable.
+ * What NFKC may merge into the character before it: marks, the later parts of a
+ * Korean syllable, and what it first turns into one of these, which is the
+ * voicing marks of ｶﾞ and Korean letters written one by one.
  */
-const CLUSTER = /[\s\S][\p{M}\u1160-\u11ff\ud7b0-\ud7ff\uff9e\uff9f]*/gu;
+const MERGED =
+  "\\p{M}\u1160-\u11ff\ud7b0-\ud7ff\u0e33\u0eb3\uff9e\uff9f" +
+  "\u3133\u3135\u3136\u313a-\u313f\u314f-\u3164\u3167-\u316d\u316f\u3170\u3182\u3183\u3187-\u318e" +
+  "\uffa0\uffa3\uffa5\uffa6\uffaa-\uffaf\uffc2-\uffc7\uffca-\uffcf\uffd2-\uffd7\uffda-\uffdc";
+/** A character with everything that may be merged into it. */
+const CLUSTER = new RegExp(`[\\s\\S][${MERGED}]*`, "gu");
 
 /** As far as search_key() reads. */
 const SEARCHED = 100_000;

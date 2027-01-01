@@ -65,8 +65,9 @@ BEGIN
       UNION ALL
       SELECT CASE WHEN following IS NULL OR following IN (E'\x1f', ' ') THEN c ELSE c || following END
       FROM (
-        SELECT c, lead(c) OVER () AS following
-        FROM string_to_table(regexp_replace(body, E'\x1f[^\x1f]*\x1f', E'\x1f', 'g'), NULL) AS chars (c)
+        SELECT c, lead(c) OVER (ORDER BY n) AS following
+        FROM string_to_table(regexp_replace(body, E'\x1f[^\x1f]*\x1f', E'\x1f', 'g'), NULL)
+          WITH ORDINALITY AS chars (c, n)
       ) neighbours
       WHERE c NOT IN (E'\x1f', ' ')
     ) grams

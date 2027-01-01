@@ -91,6 +91,20 @@ describe("searchSnippet", () => {
     }
   });
 
+  test("every character that may be merged into the one before stays with it", () => {
+    const merges = /^[\p{M}\u1160-\u11ff\ud7b0-\ud7ff]/u;
+    for (let code = 0x21; code < 0x110000; code++) {
+      if (code >= 0xd800 && code < 0xe000) continue;
+      const character = String.fromCodePoint(code);
+      if (!merges.test(character.normalize("NFKC"))) continue;
+      // Marked whole, so the two were taken together.
+      const snippet = searchSnippet(`中${character}`, ["中"]);
+      if (snippet !== mark(`中${character}`)) throw new Error(`U+${code.toString(16)}: ${snippet}`);
+    }
+    expect(searchSnippet("ㄱㅏ", ["가"])).toBe(mark("ㄱㅏ"));
+    expect(searchSnippet("ﾡￂ", ["가"])).toBe(mark("ﾡￂ"));
+  });
+
   test("no match, no snippet", () => {
     expect(searchSnippet("Rust", ["Go"])).toBeNull();
     expect(searchSnippet("Rust", [])).toBeNull();
