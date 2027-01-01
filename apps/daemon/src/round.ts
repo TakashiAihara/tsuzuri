@@ -33,6 +33,16 @@ const over = AbortSignal.any([
   AbortSignal.timeout(config.ROUND_MAX_SECONDS * 1000),
 ]);
 
+/**
+ * Loading gets as long again. It is what makes the articles readable, so it
+ * also runs when fetching took all the time, and a backlog has to end somewhere.
+ */
+const loadSignal = AbortSignal.any([
+  interrupted.signal,
+  lost.signal,
+  AbortSignal.timeout(config.ROUND_MAX_SECONDS * 2000),
+]);
+
 const aheadMs = (config.ROUND_INTERVAL_SECONDS * 1000) / 2;
 
 let failed = false;
@@ -57,7 +67,7 @@ const locks = createDatabase({ url: config.DATABASE_URL, max: 1 });
 const ending = [() => locks.close()];
 
 const run = await ifFree(locks.sql, "round", async () => {
-  const parts = await startParts(config, over, { marks: false });
+  const parts = await startParts(config, over, { marks: false, loadSignal });
   ending.unshift(() => parts.stop());
   await step("fetch", async () => {
     // tsuzuri collect does it, and two collectors must not share a storage.
@@ -68,7 +78,6 @@ const run = await ifFree(locks.sql, "round", async () => {
     const failures = subscriptions.filter((result) => result.status === "failed").length;
     return `${subscriptions.length} of ${list.length} subscriptions, ${failures} failed`;
   });
-  // Also when the time is up: it is what makes the articles readable.
   try {
     await parts.loads.load();
     console.error(`load: ${parts.loads.totals().inserted} new articles`);
