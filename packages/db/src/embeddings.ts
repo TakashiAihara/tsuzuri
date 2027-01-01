@@ -125,12 +125,16 @@ export async function createEmbeddingTable(sql: SqlLike, dimensions: number): Pr
 }
 
 export async function ensureItemEmbeddings(sql: postgres.Sql, dimensions: number): Promise<void> {
-  await createEmbeddingTable(sql, dimensions);
-  // The interest profile lives in the same vector space and is built at the
-  // same dimension, so the two tables are created together. Keeping the pair in
-  // one place is what stops a restart finding vectors with no profile table to
-  // rank against.
-  await createInterestClusters(sql, dimensions);
+  await sql.begin(async (tx) => {
+    // IF NOT EXISTS alone fails when two processes start at the same moment.
+    await tx`SELECT pg_advisory_xact_lock(hashtext('tsuzuri.item_embeddings'))`;
+    await createEmbeddingTable(tx, dimensions);
+    // The interest profile lives in the same vector space and is built at the
+    // same dimension, so the two tables are created together. Keeping the pair
+    // in one place is what stops a restart finding vectors with no profile table
+    // to rank against.
+    await createInterestClusters(tx, dimensions);
+  });
 }
 
 /** Whether the vector table exists yet. */
