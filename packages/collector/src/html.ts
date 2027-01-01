@@ -265,23 +265,26 @@ const EMBEDDED: ReadonlySet<string> = new Set(["img", "iframe", "video", "audio"
 
 function tidyCopy(node: HtmlElement, baseUrl: string): HtmlElement | null {
   if (UNREADABLE.has(node.tagName)) return null;
-  const lazySet = attribute(node, "data-srcset");
+  const lateSet = parseSet(attribute(node, "data-srcset") ?? "").filter(
+    ({ address }) => !isInline(address),
+  );
   const attrs = node.attrs
     .filter(
       ({ name }) =>
         !name.startsWith("on") &&
         !LAZY_ATTRIBUTES.includes(name) &&
         name !== "data-srcset" &&
-        !(name === "srcset" && lazySet),
+        !(name === "srcset" && lateSet.length > 0),
     )
     .map((attr) => {
       if (ADDRESS_ATTRIBUTES.has(attr.name) && !attr.value.startsWith("#")) {
         return { ...attr, value: absolute(attr.value.trim(), baseUrl) ?? attr.value };
       }
-      if (attr.name === "srcset") return { ...attr, value: absoluteSet(attr.value, baseUrl) };
+      if (attr.name === "srcset")
+        return { ...attr, value: writeSet(parseSet(attr.value), baseUrl) };
       return attr;
     });
-  if (lazySet) attrs.push({ name: "srcset", value: absoluteSet(lazySet, baseUrl) });
+  if (lateSet.length > 0) attrs.push({ name: "srcset", value: writeSet(lateSet, baseUrl) });
   if (EMBEDDED.has(node.tagName)) {
     const address = node.tagName === "img" ? imageAddress(node) : lateAddress(node);
     const src = address === null ? null : absolute(address, baseUrl);
@@ -302,9 +305,9 @@ function tidyCopy(node: HtmlElement, baseUrl: string): HtmlElement | null {
   return copy;
 }
 
-/** `a.png 1x, b.png 2x` with each address made absolute. */
-function absoluteSet(set: string, baseUrl: string): string {
-  return parseSet(set)
+/** `a.png 1x, b.png 2x` again, with each address made absolute. */
+function writeSet(set: ReturnType<typeof parseSet>, baseUrl: string): string {
+  return set
     .map(({ address, size }) => `${absolute(address, baseUrl) ?? address} ${size}`.trim())
     .join(", ");
 }

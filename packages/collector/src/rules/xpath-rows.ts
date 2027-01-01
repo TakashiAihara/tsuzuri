@@ -24,8 +24,10 @@ const selectors: SelectorLanguage<PageRow> = (selector, field) => {
   const expression = compileXPath(selector, { html: true });
   const path = pathFromTop(selector);
   if (path !== null) {
+    // `./html/body/h2` would be the html in the row, which nobody means.
+    const inRow = path.startsWith("//") ? `".${path}"` : "one without the first slash";
     throw new RuleError(
-      `"${path}" starts from the top of the page, not from the row; write ".${path}" ` +
+      `"${path}" starts from the top of the page, not from the row; write ${inRow} ` +
         `for this row, or "(${path})" if it is the whole page you mean`,
     );
   }

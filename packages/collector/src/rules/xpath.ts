@@ -285,7 +285,8 @@ export function pathFromTop(expression: string): string | null {
     }
     // `div` is also the name of an element. It is an operator only after
     // something that is complete, which is how XPath itself tells them apart.
-    const isComplete: boolean = !starts && !/^[/@]/.test(before ?? "");
+    // `parent::` and `svg:` wait for a name as well, or for the `*` that is any.
+    const isComplete: boolean = !starts && !/^[/@]|:$/.test(before ?? "");
     starts = /^[(,|=<>+[-]$/.test(token) || (isComplete && OPERATORS.has(token));
     before = token;
   }
