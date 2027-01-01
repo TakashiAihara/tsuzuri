@@ -82,6 +82,15 @@ describe("searchSnippet", () => {
     expect(searchSnippet(korean, ["뉴스"])).toContain(mark("뉴스".normalize("NFD")));
   });
 
+  test("marks of any script are merged as the search does", () => {
+    // آ and ऩ, each written as a letter and a mark.
+    for (const written of ["\u0627\u0653", "\u0928\u093c"]) {
+      const merged = written.normalize("NFC");
+      expect(merged).toHaveLength(1);
+      expect(searchSnippet(`${written} 1`, [merged])).toBe(`${mark(written)} 1`);
+    }
+  });
+
   test("no match, no snippet", () => {
     expect(searchSnippet("Rust", ["Go"])).toBeNull();
     expect(searchSnippet("Rust", [])).toBeNull();

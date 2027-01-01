@@ -14,7 +14,7 @@ const RUN = new RegExp(`[${LETTER}]+|[0-9]+|\\s+|[^${LETTER}0-9\\s]+`, "gu");
  * A character with what NFKC may merge into it: accents, the voicing marks of
  * ｶﾞ, the later parts of a Korean syllable.
  */
-const CLUSTER = /[\s\S][\u0300-\u036f\u1160-\u11ff\u3099\u309a\ud7b0-\ud7ff\uff9e\uff9f]*/gu;
+const CLUSTER = /[\s\S][\p{M}\u1160-\u11ff\ud7b0-\ud7ff\uff9e\uff9f]*/gu;
 
 /** As far as search_key() reads. */
 const SEARCHED = 100_000;

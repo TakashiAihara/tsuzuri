@@ -448,15 +448,29 @@ describeIfDb("matching", () => {
       DROP FUNCTION search_key, search_vector, search_query, search_lexeme;
       DELETE FROM schema_migrations WHERE name = '0011_search_bigrams.sql';
     `);
-    const written = "ガ é ภาษาไทย ｶﾞ".normalize("NFD");
+    const written = "ガ é ภาษาไทย ｶﾞ हिन्दी".normalize("NFD");
+    const pile = (marks: string, times: number) => `a${marks.repeat(times)}b`;
+    const piles = [
+      "\u0301\u0316",
+      "\u093c\u0951",
+      "\u0653\u0655",
+      "\uff9e\uff9f",
+      "\u{1d165}\u{1d16e}",
+    ];
     await sql`
       INSERT INTO items (id, url, canonical_url, published_at, search_text) VALUES
-        ('pile', 'pile', 'pile', now(), ${`a${"\u0301\u0316".repeat(50_000)}b`}),
         ('written', 'written', 'written', now(), ${written})
     `;
+    for (const [i, marks] of piles.entries()) {
+      const id = `pile-${i}`;
+      await sql`
+        INSERT INTO items (id, url, canonical_url, published_at, search_text)
+        VALUES (${id}, ${id}, ${id}, now(), ${pile(marks, 50_000)})
+      `;
+    }
     await migrate(sql);
     expect(await sql`SELECT search_text AS text FROM items ORDER BY id`).toMatchObject([
-      { text: `a${"\u0301\u0316".repeat(15)}b` },
+      ...piles.map((marks) => ({ text: pile(marks, 15) })),
       { text: written },
     ]);
   });
