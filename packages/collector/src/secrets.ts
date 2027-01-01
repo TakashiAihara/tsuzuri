@@ -150,8 +150,13 @@ const NAMED: Record<string, string> = {
   "|": "verbar|vert|VerticalLine",
   "}": "rcub|rbrace",
 };
-/** No way of writing one character below is longer. */
-const LONGEST_CHARACTER = 18;
+/** How a reference starts. Its own "&" may be escaped once more, by JSON or by HTML. */
+const REFERENCE = "(?:&|\\\\u0026)(?:amp;){0,2}";
+/** A number in a reference may start with any number of zeros, of which this many are kept. */
+const ZEROS = 8;
+const EXCESS_ZEROS = new RegExp(`((?:&|\\\\u0026|amp;)#[xX]?0{${ZEROS}})0+`, "g");
+/** No way of writing one character below is longer, once there are not more zeros than that. */
+const LONGEST_CHARACTER = 32;
 
 /**
  * One character of a secret in every way a site may write it back: as it is,
@@ -168,11 +173,11 @@ function writtenCharacter(character: string): string {
     `\\\\?${RegExp.escape(character)}`,
     `%(?:25){0,2}${hex}`,
     `\\\\u00${hex}`,
-    `&#[xX]0{0,8}${hex};?`,
-    `&#0{0,8}${code};?`,
+    `${REFERENCE}#[xX]0*${hex};?`,
+    `${REFERENCE}#0*${code};?`,
   ];
   const name = NAMED[character];
-  if (name) ways.push(`&(?:${name});?`);
+  if (name) ways.push(`${REFERENCE}(?:${name});?`);
   return `(?:${ways.join("|")})`;
 }
 
@@ -254,6 +259,8 @@ export function createRedactor(secrets: readonly string[]): Redactor {
               throw new Error("an answer in UTF-16 is not read when a secret was sent for it");
             }
             rest += Buffer.from(value).toString("latin1");
+            // So that no secret is longer than what is held of it.
+            rest = rest.replace(EXCESS_ZEROS, "$1");
             if (rest.length > held) {
               controller.enqueue(take(rest.length - held));
               return;

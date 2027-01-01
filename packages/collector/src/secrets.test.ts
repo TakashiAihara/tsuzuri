@@ -117,11 +117,42 @@ describe("a request with secrets", () => {
     ["HTML with names", "s3cr3t&sol;with&plus;signs"],
     ["HTML without the semicolon", "s3cr3t&#x2fwith&#43signs"],
     ["HTML with zeros", "s3cr3t&#000047;with&#x00002B;signs"],
+    [
+      "HTML with very many zeros",
+      `s3cr3t&#${"0".repeat(5000)}47;with&#x${"0".repeat(5000)}2B;signs`,
+    ],
+    ["HTML in JSON", "s3cr3t\\u0026#47;with\\u0026plus;signs"],
+    ["HTML in HTML", "s3cr3t&amp;#47;with&amp;amp;plus;signs"],
     ["a URL", "s3cr3t%2fwith%2bsigns"],
     ["a URL in a URL", "s3cr3t%252Fwith%252Bsigns"],
   ])("one written as %s is found", async (_name, written) => {
     answer = () => new Response(`<${written}>`);
     expect(await (await fetcher(base, { additions: inHeader })).text()).toBe("<***>");
+  });
+
+  test("one is found however many pieces its zeros come in", async () => {
+    const zeros = Array.from({ length: 40 }, () => "0".repeat(50));
+    answer = () =>
+      new Response(
+        new ReadableStream({
+          async start(controller) {
+            for (const piece of [
+              "-".repeat(900),
+              "#0000000000|",
+              "s3cr3t&#",
+              ...zeros,
+              "47;with+signs|",
+              "x",
+            ]) {
+              controller.enqueue(new TextEncoder().encode(piece));
+              await Bun.sleep(1);
+            }
+            controller.close();
+          },
+        }),
+      );
+    const response = await fetcher(base, { additions: inHeader });
+    expect(await response.text()).toBe(`${"-".repeat(900)}#0000000000|***|x`);
   });
 
   test("of two secrets where one begins like the other, nothing is left", async () => {
