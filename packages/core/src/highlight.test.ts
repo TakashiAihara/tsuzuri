@@ -80,6 +80,11 @@ describe("searchSnippet", () => {
     expect(searchSnippet("İstanbul 1", ["istanbul"])).toBe(`${mark("İstanbul")} 1`);
   });
 
+  test("the character the search marks words with is a space", () => {
+    expect(searchSnippet("a b", ["a\x1fb"])).toBe(mark("a b"));
+    expect(searchSnippet("a\x1fb", ["a b"])).toBe(mark("a\x1fb"));
+  });
+
   test("Greek capitals and decomposed Korean", () => {
     expect(searchSnippet("ο σοφος", ["ΣΟΦΟΣ"])).toBe(`ο ${mark("σοφος")}`);
     const korean = "한국어 뉴스".normalize("NFD");
