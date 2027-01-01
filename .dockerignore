@@ -5,5 +5,5 @@
 data
 spool
 docs
-.env*
+**/.env*
 apps/web/e2e

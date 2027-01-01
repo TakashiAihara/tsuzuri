@@ -15,12 +15,14 @@ const TIMEOUT_MS = 30_000;
 /** Far more than a token, for a command that goes on printing. */
 const MAX_LENGTH = 64 * 1024;
 
+export type Authorization = Record<string, string>;
+
 /**
  * The headers for the next request. Rejects when the command does not work.
- * `fresh` is for after a refusal: the command may have printed a token with
- * little time left.
+ * After a refusal, `refused` is what was sent: the command may have printed a
+ * token with little time left. Requests refused together share the next one.
  */
-export type Authorize = (options?: { fresh?: boolean }) => Promise<Record<string, string>>;
+export type Authorize = (options?: { refused?: Authorization }) => Promise<Authorization>;
 
 /** From TSUZURI_TOKEN_COMMAND, a shell command that prints a bearer token. Nothing without one. */
 export function authorizeWith(
@@ -29,21 +31,27 @@ export function authorizeWith(
   timeoutMs = TIMEOUT_MS,
 ): Authorize | undefined {
   if (!command) return undefined;
-  let kept: { headers: Promise<Record<string, string>>; until: number } | null = null;
-  return ({ fresh = false } = {}) => {
-    if (fresh || !kept || now() >= kept.until) {
-      const made = { headers: run(command, timeoutMs), until: now() + KEEP_MS };
+  type Kept = { headers: Promise<Authorization>; printed?: Authorization; until: number };
+  let kept: Kept | null = null;
+  return ({ refused } = {}) => {
+    if (!kept || now() >= kept.until || (refused && kept.printed === refused)) {
+      const made: Kept = { headers: run(command, timeoutMs), until: now() + KEEP_MS };
       kept = made;
-      // A failure is for whoever asked now, not for everybody for ten minutes.
-      made.headers.catch(() => {
-        if (kept === made) kept = null;
-      });
+      made.headers.then(
+        (headers) => {
+          made.printed = headers;
+        },
+        // A failure is for whoever asked now, not for everybody for ten minutes.
+        () => {
+          if (kept === made) kept = null;
+        },
+      );
     }
     return kept.headers;
   };
 }
 
-async function run(command: string, timeoutMs: number): Promise<Record<string, string>> {
+async function run(command: string, timeoutMs: number): Promise<Authorization> {
   // stdin is the protocol of the MCP server, and stderr is for a person. A
   // group of its own, so that what the shell starts can be ended with it.
   const child = Bun.spawn(["sh", "-c", command], {

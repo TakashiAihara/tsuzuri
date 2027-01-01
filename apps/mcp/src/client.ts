@@ -1,5 +1,5 @@
 import type { Item, ItemStatePatch, ItemSummary, SearchResponse, Source } from "@tsuzuri/api";
-import type { Authorize } from "@tsuzuri/api/authorization";
+import type { Authorization, Authorize } from "@tsuzuri/api/authorization";
 
 /**
  * HTTP client for the daemon.
@@ -40,16 +40,16 @@ export function createClient(options: ClientOptions) {
   async function send(
     path: string,
     init: (RequestInit & { signal?: AbortSignal }) | undefined,
-    fresh: boolean,
-  ): Promise<Response> {
-    let authorization: Record<string, string>;
+    refused?: Authorization,
+  ): Promise<{ response: Response; authorization: Authorization }> {
+    let authorization: Authorization;
     try {
-      authorization = (await options.authorize?.({ fresh })) ?? {};
+      authorization = (await options.authorize?.({ refused })) ?? {};
     } catch (error) {
       throw new DaemonError(error instanceof Error ? error.message : String(error));
     }
     try {
-      return await fetch(`${endpoint}${path}`, {
+      const response = await fetch(`${endpoint}${path}`, {
         ...init,
         headers: {
           ...(init?.body ? { "content-type": "application/json" } : {}),
@@ -62,6 +62,7 @@ export function createClient(options: ClientOptions) {
           ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
           : AbortSignal.timeout(timeoutMs),
       });
+      return { response, authorization };
     } catch (error) {
       throw new DaemonError(
         `cannot reach the tsuzuri daemon at ${endpoint}: ${
@@ -72,10 +73,12 @@ export function createClient(options: ClientOptions) {
   }
 
   async function call<T>(path: string, init?: RequestInit & { signal?: AbortSignal }): Promise<T> {
-    let response = await send(path, init, false);
+    let { response, authorization } = await send(path, init);
     // The token may have run out. A refusal reached nobody, so asking again is
     // safe for a change as well.
-    if (response.status === 401 && options.authorize) response = await send(path, init, true);
+    if (response.status === 401 && options.authorize) {
+      ({ response } = await send(path, init, authorization));
+    }
 
     const text = await response.text();
 

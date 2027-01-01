@@ -475,8 +475,8 @@ describe("daemon unavailable", () => {
     let made = 1;
     const client = createClient({
       endpoint: `http://127.0.0.1:${daemon.port}`,
-      authorize: async ({ fresh } = {}) => {
-        if (fresh) made += 1;
+      authorize: async ({ refused } = {}) => {
+        if (refused) made += 1;
         return { authorization: `Bearer ${made}` };
       },
     });

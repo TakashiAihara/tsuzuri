@@ -18,7 +18,7 @@ import type {
   TagStatusResponse,
   TranslateResponse,
 } from "@tsuzuri/api";
-import { authorizeWith } from "@tsuzuri/api/authorization";
+import { type Authorization, authorizeWith } from "@tsuzuri/api/authorization";
 import { snippetToText } from "@tsuzuri/core";
 import { Command } from "commander";
 
@@ -66,11 +66,11 @@ async function callText(
   path: string,
   init?: RequestInit & { raw?: string },
 ): Promise<string> {
-  let response = await send(options, path, init, false);
+  let { response, authorization } = await send(options, path, init);
   // The token may have run out. A refusal reached nobody, so asking again is
   // safe for a change as well.
   if (response.status === 401 && authorize) {
-    response = await send(options, path, init, true);
+    ({ response } = await send(options, path, init, authorization));
   }
   const text = await response.text();
   if (!response.ok) {
@@ -84,17 +84,17 @@ async function send(
   options: GlobalOptions,
   path: string,
   init: (RequestInit & { raw?: string }) | undefined,
-  fresh: boolean,
-): Promise<Response> {
-  let authorization: Record<string, string>;
+  refused?: Authorization,
+): Promise<{ response: Response; authorization: Authorization }> {
+  let authorization: Authorization;
   try {
-    authorization = (await authorize?.({ fresh })) ?? {};
+    authorization = (await authorize?.({ refused })) ?? {};
   } catch (error) {
     log(error instanceof Error ? error.message : String(error));
     process.exit(2);
   }
   try {
-    return await fetch(`${options.endpoint}${path}`, {
+    const response = await fetch(`${options.endpoint}${path}`, {
       ...init,
       headers: {
         ...(init?.body || init?.raw ? { "content-type": "application/json" } : {}),
@@ -103,6 +103,7 @@ async function send(
       },
       body: init?.raw ?? init?.body,
     });
+    return { response, authorization };
   } catch (error) {
     log(`cannot reach the daemon at ${options.endpoint}`);
     log(`  ${error instanceof Error ? error.message : String(error)}`);

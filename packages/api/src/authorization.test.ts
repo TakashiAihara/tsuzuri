@@ -35,8 +35,10 @@ describe("authorizeWith", () => {
       clock = 10 * 60_000;
       await authorize();
       expect(await readFile(log, "utf8")).toBe("x\nx\n");
-      // Refused before that: whoever asks for a fresh one gets it.
-      await authorize({ fresh: true });
+      // Refused before that, for two requests at once and a late third one.
+      const refused = await authorize();
+      await Promise.all([authorize({ refused }), authorize({ refused })]);
+      await authorize({ refused });
       expect(await readFile(log, "utf8")).toBe("x\nx\nx\n");
     } finally {
       await rm(dir, { recursive: true, force: true });
