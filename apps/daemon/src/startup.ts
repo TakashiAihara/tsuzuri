@@ -9,6 +9,7 @@ import { createEmbeddingService } from "./enrich/embeddings.ts";
 import { createEnrichmentService } from "./enrich/enrichment.ts";
 import { createInterestService } from "./enrich/interest.ts";
 import { createIngestion } from "./ingestion.ts";
+import { ifFree } from "./lock.ts";
 import { toSeedEntries } from "./seed.ts";
 
 /**
@@ -78,7 +79,12 @@ export async function startParts(
   // validators. The state has one writer, so not when that is another collector.
   if (config.COLLECTOR_ENABLED) {
     try {
-      const seeded = await seedState(storage, toSeedEntries(await db.select().from(sources)));
+      const entries = toSeedEntries(await db.select().from(sources));
+      // Whoever is fetching has done this when it started.
+      const seeded = await seedState(storage, entries, async (write) => {
+        const run = await ifFree(sql, "collector", write);
+        return run.done && run.result;
+      });
       if (seeded) console.error("seeded _state/collector.json from the sources table");
     } catch (error) {
       console.error("collector state could not be seeded:", error);

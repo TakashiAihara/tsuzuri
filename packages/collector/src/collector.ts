@@ -182,14 +182,20 @@ function parseEntry(value: unknown): SubscriptionFetchState | null {
  * Writes _state/collector.json from per-subscription fetch state, only when it
  * is absent. Returns whether it wrote. recentIds starts empty, so each feed's
  * first fetch writes the items it already has once more.
+ *
+ * Where several processes may fetch, `exclusive` runs the writing while none of
+ * them does, or returns false: what another one has fetched must not be lost.
  */
 export async function seedState(
   storage: Storage,
   entries: Record<string, Omit<SubscriptionFetchState, "recentIds">>,
+  exclusive?: (write: () => Promise<boolean>) => Promise<boolean>,
 ): Promise<boolean> {
   // With nothing to seed, the first flush writes the state anyway.
   if (Object.keys(entries).length === 0) return false;
   if ((await storage.get(STATE_KEY)) !== null) return false;
+  // Looks again, now that nobody else writes.
+  if (exclusive) return exclusive(() => seedState(storage, entries));
   const subscriptions: Record<string, SubscriptionFetchState> = {};
   for (const [id, entry] of Object.entries(entries)) {
     subscriptions[id] = { ...entry, recentIds: [] };

@@ -2296,6 +2296,15 @@ describe("seedState (step 2c)", () => {
     expect((await storedState()).subscriptions.a?.etag).toBe("first");
   });
 
+  test("what another process fetched while this one waited its turn is kept", async () => {
+    const wrote = await seedState(storage, { a: seedEntry() }, async (write) => {
+      await seed({ a: entry({ recentIds: [P_A], etag: "fetched" }) });
+      return write();
+    });
+    expect(wrote).toBe(false);
+    expect((await storedState()).subscriptions.a?.etag).toBe("fetched");
+  });
+
   test("a collector treats a seeded subscription as not due until its nextFetchAt, then sends its validators", async () => {
     await seedState(storage, { a: seedEntry() });
     const harness = fakeSources({ "https://a.example/feed.xml": fetched([post("a")]) });
