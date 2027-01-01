@@ -76,6 +76,11 @@ describe("filling fields", () => {
     expect(() => fill({ title: { template: "{t}".repeat(9) } }, { t })).toThrow(
       "fields.title: template made it longer than",
     );
+    // What counts is the address as it is written, in which a space is three.
+    const url = { template: "https://e.com/{t}" };
+    expect(() => fill({ url }, { t: "a b ".repeat(700_000) })).toThrow(
+      "fields.url: template made it longer than",
+    );
   });
 
   test("without an origin the value of the feed is what is changed", () => {

@@ -48,6 +48,8 @@ describe("compileReplacement", () => {
     // One that was longer is fine once it is cut.
     expect(compileReplacement("^a+", "", 2)("aaaab")).toBe("b");
     expect(compileReplacement("^a", "", 2)("aaaab")).toBeNull();
+    // So is one that is longer on the way.
+    expect(compileReplacement("a|bbbb", "xx", 5)("abbbb")).toBe("xxxx");
   });
 
   test("gigabytes are not written to find out that they are too many", () => {
