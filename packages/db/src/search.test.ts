@@ -439,6 +439,28 @@ describeIfDb("matching", () => {
     expect(await found("rus", ["Rust 1.90", "Rus"])).toEqual(["Rus"]);
   });
 
+  test("piles of marks from before are cut down before the index is made", async () => {
+    const { sql } = handle;
+    await sql`DELETE FROM items`;
+    // Back to the day before the migration.
+    await sql.unsafe(`
+      DROP INDEX items_search_grams;
+      DROP FUNCTION search_key, search_vector, search_query, search_lexeme;
+      DELETE FROM schema_migrations WHERE name = '0011_search_bigrams.sql';
+    `);
+    const written = "ガ é ภาษาไทย ｶﾞ".normalize("NFD");
+    await sql`
+      INSERT INTO items (id, url, canonical_url, published_at, search_text) VALUES
+        ('pile', 'pile', 'pile', now(), ${`a${"\u0301\u0316".repeat(50_000)}b`}),
+        ('written', 'written', 'written', now(), ${written})
+    `;
+    await migrate(sql);
+    expect(await sql`SELECT search_text AS text FROM items ORDER BY id`).toMatchObject([
+      { text: `a${"\u0301\u0316".repeat(15)}b` },
+      { text: written },
+    ]);
+  });
+
   test("a text too long for the index is still stored, and found by its beginning", async () => {
     // Every pair is a different one of 8 bytes, the worst case for a tsvector's 1 MB.
     let text = "はじめに";

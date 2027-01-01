@@ -123,6 +123,22 @@ AS $$
   SELECT '''' || replace(replace(gram, '\', '\\'), '''', '''''') || ''''
 $$;
 
+-- Articles from before the loader did this (capMarks() in search-query.ts): at
+-- most 30 combining marks on a character. Putting a pile of them in order, which
+-- NFKC begins with, takes time by the square of how many there are, and one such
+-- article would hold up the index below for minutes. PostgreSQL has no name for
+-- marks in a pattern, so these are the blocks that hold little else.
+DO $$
+DECLARE
+  marks text := '[\u0300-\u036f\u0483-\u0489\u0591-\u05c7\u064b-\u065f\u0e31-\u0e3a\u0e47-\u0e4e'
+    '\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20f0\u3099\u309a\ufe00-\ufe0f\ufe20-\ufe2f\uff9e\uff9f]';
+BEGIN
+  UPDATE items
+  SET search_text = regexp_replace(search_text, '(' || marks || '{30})' || marks || '+', '\1', 'g')
+  WHERE search_text ~ (marks || '{31}');
+END
+$$;
+
 CREATE INDEX items_search_grams ON items USING gin (search_vector(search_key(search_text)));
 
 -- Only the index. The extension is left to whoever runs the database: PGroonga
