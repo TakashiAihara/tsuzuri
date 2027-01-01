@@ -10,14 +10,15 @@ export function leadImage(tags: readonly string[]): string | null {
     const src = attribute(tag, "src");
     if (!src || !/^https?:\/\//i.test(src)) continue;
     const sizes = [attribute(tag, "width"), attribute(tag, "height")];
-    if (sizes.some((size) => size !== null && Number.parseInt(size, 10) < MIN_SIZE)) continue;
+    if (sizes.some((size) => size !== null && Number.parseInt(size, 10) < MIN_PICTURE_SIZE))
+      continue;
     return src;
   }
   return null;
 }
 
 /** Smaller than this is a pixel, an emoji or an icon. */
-const MIN_SIZE = 40;
+export const MIN_PICTURE_SIZE = 40;
 
 function attribute(tag: string, name: string): string | null {
   const match = tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i"));

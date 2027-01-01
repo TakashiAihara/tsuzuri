@@ -78,7 +78,7 @@ const listedFields = {
   starredAt: z.string().nullable(),
   /** The subscriptions that carry it, the one it came from first. */
   sourceIds: z.array(z.string()),
-  /** The first picture in the body, for a list that shows one. */
+  /** The picture its subscription names, or else the first one in the body. */
   imageUrl: z.string().nullable(),
 };
 
@@ -123,6 +123,8 @@ export const itemSchema = z.strictObject({
   publishedAtEstimated: z.boolean(),
   contentHtml: z.string().nullable(),
   summary: z.string().nullable(),
+  /** The picture its subscription names. What a list shows is in `listedFields`. */
+  imageUrl: z.string().nullable(),
   searchText: z.string(),
   rawHtmlKey: z.string().nullable(),
   fetchedAt: z.string(),

@@ -130,6 +130,100 @@ describe("feedSource: parsing", () => {
   });
 });
 
+describe("feedSource: the picture of an entry", () => {
+  async function imageOf(response: Response): Promise<string | null | undefined> {
+    const result = await feedSource.fetchItems(context(response));
+    if (result.status !== "fetched") throw new Error("expected fetched");
+    return result.items[0]?.imageUrl;
+  }
+  const rssWith = (elements: string) => xml(RSS.replace("</item>", `${elements}</item>`));
+
+  test.each([
+    ["a thumbnail", '<media:thumbnail url="https://e.com/a.png?x=1&amp;y=2"/>'],
+    [
+      "the first of several thumbnails",
+      '<media:thumbnail url="https://e.com/a.png?x=1&amp;y=2"/><media:thumbnail url="https://e.com/b.png"/>',
+    ],
+    [
+      "a thumbnail in a group",
+      '<media:group><media:thumbnail url="https://e.com/a.png?x=1&amp;y=2"/></media:group>',
+    ],
+    [
+      "media content that is a picture, not the video beside it",
+      '<media:content url="https://e.com/v.mp4" medium="video"/><media:content url="https://e.com/a.png?x=1&amp;y=2" medium="image"/>',
+    ],
+    [
+      "an enclosure that is a picture, not the audio beside it",
+      '<enclosure url="https://e.com/a.mp3" type="audio/mpeg"/><enclosure url="https://e.com/a.png?x=1&amp;y=2" type="image/png"/>',
+    ],
+    [
+      "the next one when the first names no address",
+      '<media:thumbnail url=""/><media:content url="https://e.com/a.png?x=1&amp;y=2" type="image/png"/>',
+    ],
+    [
+      "the picture inside a video",
+      '<media:content url="https://e.com/v.mp4" medium="video"><media:thumbnail url="https://e.com/a.png?x=1&amp;y=2"/></media:content>',
+    ],
+    [
+      "episode art after an empty one",
+      '<itunes:image/><itunes:image href="https://e.com/a.png?x=1&amp;y=2"/>',
+    ],
+    ["a podcast's episode art", '<itunes:image href="https://e.com/a.png?x=1&amp;y=2"/>'],
+    [
+      "the picture itself, not the thumbnail of it",
+      '<media:thumbnail url="https://e.com/s.png" width="75"/><media:content url="https://e.com/a.png?x=1&amp;y=2" medium="image"/>',
+    ],
+    [
+      "the widest of several sizes",
+      '<media:content url="https://e.com/s.png" width="140" type="image/png"/><media:content url="https://e.com/a.png?x=1&amp;y=2" width="700" type="image/png"/><media:content url="https://e.com/m.png" width="460" type="image/png"/>',
+    ],
+    [
+      "one that can be opened, not a wider one that cannot",
+      '<media:content url="data:image/png;base64,AA" width="900" medium="image"/><media:content url="https://e.com/a.png?x=1&amp;y=2" width="300" medium="image"/>',
+    ],
+    [
+      "the picture after the author's face",
+      '<media:content url="https://1.gravatar.com/avatar/0a1b?s=96&amp;d=identicon" medium="image"/><media:content url="https://e.com/a.png?x=1&amp;y=2" medium="image"/>',
+    ],
+    [
+      "the picture after the author's face, written without a scheme",
+      '<media:content url="//1.gravatar.com/avatar/0a1b?s=96" medium="image"/><media:content url="https://e.com/a.png?x=1&amp;y=2" medium="image"/>',
+    ],
+  ])("takes %s", async (_name, elements) => {
+    expect(await imageOf(rssWith(elements))).toBe("https://e.com/a.png?x=1&y=2");
+  });
+
+  test("reads it from Atom, where an enclosure is a link", async () => {
+    const link = '<link rel="enclosure" type="image/png" href="https://e.com/a.png"/>';
+    const result = await feedSource.fetchItems(context(xml(ATOM.replace("<id>", `${link}<id>`))));
+    if (result.status !== "fetched") throw new Error("expected fetched");
+    expect(result.items[0]).toMatchObject({
+      url: "https://example.com/posts/hello",
+      imageUrl: "https://e.com/a.png",
+    });
+  });
+
+  test("has none when the entry only shows one in its body", async () => {
+    expect(await imageOf(xml(RSS.replace("Full body", '<img src="/pixel.gif">')))).toBeNull();
+    expect(
+      await imageOf(rssWith('<enclosure url="https://e.com/a.mp3" type="audio/mpeg"/>')),
+    ).toBeNull();
+    expect(
+      await imageOf(rssWith('<media:thumbnail url="https://e.com/p.gif" width="1" height="1"/>')),
+    ).toBeNull();
+  });
+
+  test("reads it from JSON Feed", async () => {
+    const feed = JSON.parse(JSON_FEED);
+    feed.items[0].image = "https://e.com/a.png";
+    expect(
+      await imageOf(
+        new Response(JSON.stringify(feed), { headers: { "content-type": "application/json" } }),
+      ),
+    ).toBe("https://e.com/a.png");
+  });
+});
+
 describe("feedSource: change detection", () => {
   test("sends conditional headers when it has them", async () => {
     const ctx = context(xml(RSS), {

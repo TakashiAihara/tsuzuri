@@ -40,6 +40,7 @@ describeIfDb("loader SQL", () => {
     publishedAtEstimated: false,
     contentHtml: null,
     summary: null,
+    imageUrl: null,
     searchText: "Title",
     fetchedAt: FETCHED,
     sourceId: "00000000-0000-0000-0000-00000000dead",
@@ -97,6 +98,7 @@ describeIfDb("loader SQL", () => {
           guid: "g-1",
           contentHtml: "<p>body</p>",
           summary: "short",
+          imageUrl: "https://e.com/a.png",
           searchText: "Hello body",
           publishedAtEstimated: true,
           sourceId,
@@ -114,6 +116,7 @@ describeIfDb("loader SQL", () => {
     expect(stored?.guid).toBe("g-1");
     expect(stored?.content_html).toBe("<p>body</p>");
     expect(stored?.summary).toBe("short");
+    expect(stored?.image_url).toBe("https://e.com/a.png");
     expect(stored?.search_text).toBe("Hello body");
     expect(stored?.published_at_estimated).toBe(true);
     expect(iso(stored?.published_at)).toBe("2026-11-07T00:00:00.000Z");

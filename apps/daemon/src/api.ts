@@ -198,7 +198,7 @@ function listedFields(details: ItemDetails | undefined) {
     readAt: details?.readAt ? isoInstant(details.readAt) : null,
     starredAt: details?.starredAt ? isoInstant(details.starredAt) : null,
     sourceIds: details?.sourceIds ?? [],
-    imageUrl: leadImage(details?.imageTags ?? []),
+    imageUrl: details?.imageUrl ?? leadImage(details?.imageTags ?? []),
   };
 }
 

@@ -30,10 +30,15 @@ const describeIfDb = DATABASE_URL ? describe : describe.skip;
 const FEED = "http://127.0.0.1/feeds/animals.xml";
 const BROKEN_FEED = "http://127.0.0.1/feeds/broken.xml";
 
-type Entry = { slug: string; title: string; pubDate: string };
+type Entry = { slug: string; title: string; pubDate: string; image?: string };
 
 const ENTRIES: Entry[] = [
-  { slug: "alpha", title: "Ferrets of the Andes", pubDate: "Sat, 07 Nov 2026 09:00:00 GMT" },
+  {
+    slug: "alpha",
+    title: "Ferrets of the Andes",
+    pubDate: "Sat, 07 Nov 2026 09:00:00 GMT",
+    image: "/ferret.jpg",
+  },
   { slug: "beta", title: "Numbat migration", pubDate: "Fri, 06 Nov 2026 09:00:00 GMT" },
   { slug: "gamma", title: "Okapi sighting", pubDate: "Thu, 05 Nov 2026 09:00:00 GMT" },
 ];
@@ -44,7 +49,9 @@ function rss(entries: Entry[]): string {
   const items = entries
     .map(
       (e) =>
-        `<item><title>${e.title}</title><link>${postUrl(e.slug)}</link><pubDate>${e.pubDate}</pubDate></item>`,
+        `<item><title>${e.title}</title><link>${postUrl(e.slug)}</link><pubDate>${e.pubDate}</pubDate>${
+          e.image ? `<media:thumbnail url="${e.image}"/>` : ""
+        }</item>`,
     )
     .join("");
   return `<?xml version="1.0"?><rss version="2.0"><channel><title>Animals</title>${items}</channel></rss>`;
@@ -257,6 +264,29 @@ describeIfDb("ingest through the collector and the loader", () => {
         "Numbat migration",
         "Okapi sighting",
       ]);
+    });
+
+    test("the picture an entry names is on the listing, the article and after a rebuild", async () => {
+      await subscribe(FEED);
+      await ingest();
+      const images = async () => {
+        const { items } = await json<{ items: { id: string; imageUrl: string | null }[] }>(
+          await get("/items?unread=false"),
+        );
+        return items.map((item) => item.imageUrl);
+      };
+      const expected = ["http://127.0.0.1/ferret.jpg", null, null];
+      expect(await images()).toEqual(expected);
+
+      const [first] = await listed();
+      const { item } = await json<{ item: { imageUrl: string | null } }>(
+        await get(`/items/${first?.id}`),
+      );
+      expect(item.imageUrl).toBe("http://127.0.0.1/ferret.jpg");
+
+      await handle.sql`TRUNCATE items, sources, loaded_objects CASCADE`;
+      await post("/rebuild");
+      expect(await images()).toEqual(expected);
     });
 
     test("inserted includes the items a flush inside the tick loaded, not only the request's own flush", async () => {

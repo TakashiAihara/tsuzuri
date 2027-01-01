@@ -58,7 +58,7 @@ export {
   sphericalKMeans,
 } from "./kmeans.ts";
 export { changeLabels, type LabelChange, normalizeLabel, normalizeLabels } from "./label.ts";
-export { leadImage } from "./lead-image.ts";
+export { leadImage, MIN_PICTURE_SIZE } from "./lead-image.ts";
 export { type NormalizeOptions, normalizeItem } from "./normalize.ts";
 export {
   BODY_TRANSLATION_PROMPT_VERSION,
@@ -104,4 +104,4 @@ export {
   sourceKindSchema,
   sourceStatusSchema,
 } from "./types.ts";
-export { absolutizeHtml, canonicalUrl, resolveUrl } from "./url.ts";
+export { absolutizeHtml, canonicalUrl, resolveImageUrl, resolveUrl } from "./url.ts";

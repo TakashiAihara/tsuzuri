@@ -1,5 +1,12 @@
 import { extractFromJson, extractFromXml } from "@extractus/feed-extractor";
-import { contentHash, defineSource, type FetchResult, type RawItem } from "@tsuzuri/core";
+import {
+  contentHash,
+  defineSource,
+  type FetchResult,
+  MIN_PICTURE_SIZE,
+  type RawItem,
+  resolveImageUrl,
+} from "@tsuzuri/core";
 
 import { decodeBody } from "./decode.ts";
 
@@ -59,8 +66,66 @@ function getExtraEntryFields(entry: Record<string, unknown>) {
     _content: firstText(entry, ["content:encoded", "content", "description", "summary"]),
     _guid: firstText(entry, ["guid", "id"]),
     _rawDate: firstText(entry, ["pubDate", "published", "updated", "dc:date", "date"]),
+    _image: imageOf(entry),
   };
 }
+
+/** Every element of that name, whether the parser found none, one or several. */
+function all(value: unknown): Record<string, unknown>[] {
+  const list = Array.isArray(value) ? value : [value];
+  return list.filter((entry) => entry !== null && typeof entry === "object");
+}
+
+/**
+ * The picture an entry names for itself. What it merely shows in its body is
+ * not looked at: the first picture there is as often a tracking pixel or a
+ * share button.
+ */
+function imageOf(entry: Record<string, unknown>): string | null {
+  // JSON Feed.
+  const own = text(entry.image) ?? text(entry.banner_image);
+  if (own) return own;
+  // Media RSS, whose elements may sit in a group.
+  const groups = [entry, ...all(entry["media:group"])];
+  // A video or a sound has its picture inside it.
+  const contents = groups.flatMap((group) => all(group["media:content"]));
+  const media = [...groups, ...contents];
+  const pictures = [
+    ...media.flatMap((one) => [...all(one["media:content"]), ...all(one.enclosure)]),
+    // Atom, which writes an enclosure as one of the entry's links.
+    ...all(entry.link).filter((link) => link["@_rel"] === "enclosure"),
+  ].filter(
+    (item) => item["@_medium"] === "image" || String(item["@_type"] ?? "").startsWith("image/"),
+  );
+  return (
+    bestOf(pictures) ??
+    bestOf(media.flatMap((one) => all(one["media:thumbnail"]))) ??
+    bestOf(all(entry["itunes:image"]))
+  );
+}
+
+/** The widest of the pictures that say how wide they are, or else the first. */
+function bestOf(pictures: Record<string, unknown>[]): string | null {
+  let best: { url: string; width: number } | null = null;
+  for (const picture of pictures) {
+    const url = text(picture["@_url"]) ?? text(picture["@_href"]);
+    // Relative to somewhere, as the address of the feed is not known here.
+    const resolved = url && resolveImageUrl(url, "https://feed.invalid/");
+    if (!resolved || AVATAR.test(resolved)) continue;
+    const [width, height] = [size(picture["@_width"]), size(picture["@_height"])];
+    if (Math.min(width ?? Infinity, height ?? Infinity) < MIN_PICTURE_SIZE) continue;
+    if (best === null || (width ?? 0) > best.width) best = { url, width: width ?? 0 };
+  }
+  return best?.url ?? null;
+}
+
+function size(value: unknown): number | null {
+  const parsed = Number.parseInt(String(value), 10);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+/** WordPress.com lists the author's face before the pictures of the article. */
+const AVATAR = /^https?:\/\/(?:[\w-]+\.)?gravatar\.com\/avatar\//i;
 
 function toRawItems(entries: unknown[]): RawItem[] {
   const items: RawItem[] = [];
@@ -82,6 +147,7 @@ function toRawItems(entries: unknown[]): RawItem[] {
       publishedAtRaw: (entry._rawDate as string | null) ?? text(entry.published),
       contentHtml: (entry._content as string | null) ?? null,
       summary: text(entry.description),
+      imageUrl: (entry._image as string | null) ?? null,
     });
   }
 

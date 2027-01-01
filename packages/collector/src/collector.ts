@@ -495,6 +495,7 @@ export function createCollector(deps: CollectorDeps) {
         source_id: sub.id,
         schema_version: ITEM_SCHEMA_VERSION,
         raw: rawItem,
+        image_url: item.imageUrl,
       });
       written += 1;
     }

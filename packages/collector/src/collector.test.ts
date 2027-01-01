@@ -46,6 +46,7 @@ const COLUMNS = [
   "source_id",
   "schema_version",
   "raw",
+  "image_url",
 ];
 
 let dir: string;
@@ -75,6 +76,7 @@ function raw(url: string, extra: Partial<RawItem> = {}): RawItem {
     publishedAtRaw: null,
     contentHtml: null,
     summary: null,
+    imageUrl: null,
     ...extra,
   };
 }
@@ -516,6 +518,7 @@ describe("items (behaviours 4 and 5)", () => {
       publishedAtRaw: "Sat, 09 Aug 2026 03:04:05 GMT",
       contentHtml: '<p>Hi <a href="/next">n</a></p>',
       summary: "Teaser",
+      imageUrl: "/a.png?ref=signed",
     });
     const minimal = raw("/posts/b");
     const harness = fakeSources({
@@ -544,6 +547,7 @@ describe("items (behaviours 4 and 5)", () => {
         fetched_at: new Date("2026-11-08T12:34:56.000Z"),
         source_id: "feed-a",
         schema_version: 1,
+        image_url: "https://example.com/a.png?ref=signed",
       },
       {
         id: ID_B,
@@ -559,6 +563,7 @@ describe("items (behaviours 4 and 5)", () => {
         fetched_at: new Date("2026-11-08T12:34:56.000Z"),
         source_id: "feed-a",
         schema_version: 1,
+        image_url: null,
       },
     ]);
     expect(rows.map((row) => JSON.parse(row.raw as string))).toEqual([full, minimal]);

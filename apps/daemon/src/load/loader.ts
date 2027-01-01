@@ -1,5 +1,5 @@
 import { parseState } from "@tsuzuri/collector";
-import { sha256 } from "@tsuzuri/core";
+import { resolveImageUrl, sha256 } from "@tsuzuri/core";
 import {
   applyItemObject,
   forgetLoadedObjects,
@@ -206,13 +206,14 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-const OPTIONAL_TEXT = ["title", "author", "guid", "content_html", "summary"] as const;
+const OPTIONAL_TEXT = ["title", "author", "guid", "content_html", "summary", "image_url"] as const;
+/** `image_url` is not among them: it is stored as the URL it parses to, which escapes the rest. */
 const STORED_TEXT: ReadonlySet<string> = new Set([
   "id",
   "url",
   "canonical_url",
   "source_id",
-  ...OPTIONAL_TEXT,
+  ...OPTIONAL_TEXT.filter((field) => field !== "image_url"),
 ]);
 
 // The contract's required columns must be present and well-typed; an invalid
@@ -280,6 +281,9 @@ function checkRow(raw: Record<string, unknown>): CheckedRow {
       publishedAtEstimated: raw.published_at_estimated,
       contentHtml,
       summary,
+      // Anything else would end up in an img of whoever lists the item. An
+      // article is not worth losing over its picture.
+      imageUrl: optional.image_url ? resolveImageUrl(optional.image_url) : null,
       searchText: toSearchText(title, contentHtml, summary),
       fetchedAt: raw.fetched_at,
       sourceId: raw.source_id,
