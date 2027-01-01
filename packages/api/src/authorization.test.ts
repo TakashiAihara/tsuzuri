@@ -36,6 +36,14 @@ describe("authorizeWith", () => {
     }
   });
 
+  test("gives up on a command that does not end, also when something it started goes on", async () => {
+    for (const command of ["sleep 3", "sleep 3 | cat", "echo token; sleep 3"]) {
+      const started = performance.now();
+      await expect(authorizeWith(command, Date.now, 200)()).rejects.toThrow("took too long");
+      expect(performance.now() - started).toBeLessThan(1500);
+    }
+  });
+
   test("says what went wrong, without what was printed", async () => {
     await expect(authorizeWith("echo secret; exit 3")()).rejects.toThrow(/exit code 3/);
     const error = await authorizeWith("echo two words")().catch((e: Error) => e);

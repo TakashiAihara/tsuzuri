@@ -23,12 +23,13 @@ export type Authorize = (options?: { fresh?: boolean }) => Promise<Record<string
 export function authorizeWith(
   command: string | undefined,
   now: () => number = Date.now,
+  timeoutMs = TIMEOUT_MS,
 ): Authorize {
   if (!command) return async () => ({});
   let kept: { headers: Promise<Record<string, string>>; until: number } | null = null;
   return ({ fresh = false } = {}) => {
     if (fresh || !kept || now() >= kept.until) {
-      const made = { headers: run(command), until: now() + KEEP_MS };
+      const made = { headers: run(command, timeoutMs), until: now() + KEEP_MS };
       kept = made;
       // A failure is for whoever asked now, not for everybody for ten minutes.
       made.headers.catch(() => {
@@ -39,16 +40,39 @@ export function authorizeWith(
   };
 }
 
-async function run(command: string): Promise<Record<string, string>> {
+async function run(command: string, timeoutMs: number): Promise<Record<string, string>> {
   // stdin is the protocol of the MCP server, and stderr is for a person.
   const process = Bun.spawn(["sh", "-c", command], {
     stdin: "ignore",
     stderr: "inherit",
-    timeout: TIMEOUT_MS,
   });
-  const token = (await new Response(process.stdout).text()).trim();
-  const code = await process.exited;
-  if (process.signalCode) throw new Error("TSUZURI_TOKEN_COMMAND took too long");
+  // Ending the shell does not end what it started, and that still holds the
+  // output open. So the time limit is on the wait and not on the process.
+  const output = process.stdout.getReader();
+  let timer: Timer | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("TSUZURI_TOKEN_COMMAND took too long")), timeoutMs);
+  });
+  let token = "";
+  let code: number;
+  try {
+    const decoder = new TextDecoder();
+    for (;;) {
+      const { done, value } = await Promise.race([output.read(), late]);
+      if (done) break;
+      token += decoder.decode(value, { stream: true });
+    }
+    code = await Promise.race([process.exited, late]);
+  } catch (error) {
+    process.kill();
+    // Nor does it keep this process from ending.
+    process.unref();
+    output.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+  token = token.trim();
   if (code !== 0) throw new Error(`TSUZURI_TOKEN_COMMAND ended with exit code ${code}`);
   // Never the output itself: it may be most of a token.
   if (!/^[\x21-\x7e]+$/.test(token)) {
