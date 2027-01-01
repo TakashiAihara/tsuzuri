@@ -89,7 +89,7 @@ All settings are environment variables. Only `DATABASE_URL` is required.
 | `HOST_MIN_INTERVAL_MS` | `1000` | Minimum gap between requests to the same host |
 | `FETCH_CONCURRENCY` | `20` | Feeds fetched at once |
 | `DEFAULT_FETCH_INTERVAL_SECONDS` | `3600` | Polling interval for new subscriptions |
-| `COLLECTOR_ENABLED` | `true` | Whether the daemon fetches. Set to `false` when `tsuzuri collect` does it instead |
+| `COLLECTOR_ENABLED` | `true` | Whether the daemon fetches. Set to `false`, for rounds too, when `tsuzuri collect` does it instead |
 | `DEGRADE_AFTER_FAILURES` | `5` | Consecutive failures before a source is marked degraded |
 | `FETCH_ALLOW_PRIVATE_TARGETS` | `false` | Allow subscriptions on your own network (loopback and private ranges). Link-local stays blocked |
 | `SEARCH_MAX_DISTANCE` | `0.6` | Cosine distance beyond which a vector match is not a result |
