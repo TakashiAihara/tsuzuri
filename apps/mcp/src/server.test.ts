@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
+import { authorizeWith } from "@tsuzuri/api/authorization";
 import { createClient } from "./client.ts";
 import { createMcpServer } from "./server.ts";
 
@@ -484,6 +485,20 @@ describe("daemon unavailable", () => {
     // Refused twice is refused.
     made = 5;
     await expect(client.getItem("x")).rejects.toThrow("who are you");
+  });
+
+  test("does not ask again when there is no other token to be had", async () => {
+    let asked = 0;
+    routes["/items/x"] = () => {
+      asked += 1;
+      return Response.json({ error: "who are you" }, { status: 401 });
+    };
+    const client = createClient({
+      endpoint: `http://127.0.0.1:${daemon.port}`,
+      authorize: authorizeWith(undefined),
+    });
+    await expect(client.getItem("x")).rejects.toThrow("who are you");
+    expect(asked).toBe(1);
   });
 
   test("says the daemon is unreachable rather than failing opaquely", async () => {

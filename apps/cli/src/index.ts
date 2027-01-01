@@ -69,7 +69,7 @@ async function callText(
   let response = await send(options, path, init, false);
   // The token may have run out. A refusal reached nobody, so asking again is
   // safe for a change as well.
-  if (response.status === 401 && process.env.TSUZURI_TOKEN_COMMAND) {
+  if (response.status === 401 && authorize) {
     response = await send(options, path, init, true);
   }
   const text = await response.text();
@@ -88,7 +88,7 @@ async function send(
 ): Promise<Response> {
   let authorization: Record<string, string>;
   try {
-    authorization = await authorize({ fresh });
+    authorization = (await authorize?.({ fresh })) ?? {};
   } catch (error) {
     log(error instanceof Error ? error.message : String(error));
     process.exit(2);

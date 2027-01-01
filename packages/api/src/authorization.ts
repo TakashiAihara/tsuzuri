@@ -12,6 +12,9 @@ const KEEP_MS = 10 * 60_000;
 /** A command that asks a person something would otherwise hold up everything. */
 const TIMEOUT_MS = 30_000;
 
+/** Far more than a token, for a command that goes on printing. */
+const MAX_LENGTH = 64 * 1024;
+
 /**
  * The headers for the next request. Rejects when the command does not work.
  * `fresh` is for after a refusal: the command may have printed a token with
@@ -19,13 +22,13 @@ const TIMEOUT_MS = 30_000;
  */
 export type Authorize = (options?: { fresh?: boolean }) => Promise<Record<string, string>>;
 
-/** From TSUZURI_TOKEN_COMMAND, a shell command that prints a bearer token. */
+/** From TSUZURI_TOKEN_COMMAND, a shell command that prints a bearer token. Nothing without one. */
 export function authorizeWith(
   command: string | undefined,
   now: () => number = Date.now,
   timeoutMs = TIMEOUT_MS,
-): Authorize {
-  if (!command) return async () => ({});
+): Authorize | undefined {
+  if (!command) return undefined;
   let kept: { headers: Promise<Record<string, string>>; until: number } | null = null;
   return ({ fresh = false } = {}) => {
     if (fresh || !kept || now() >= kept.until) {
@@ -63,6 +66,7 @@ async function run(command: string, timeoutMs: number): Promise<Record<string, s
       const { done, value } = await Promise.race([output.read(), late]);
       if (done) break;
       token += decoder.decode(value, { stream: true });
+      if (token.length > MAX_LENGTH) throw new Error("TSUZURI_TOKEN_COMMAND printed too much");
     }
     code = await Promise.race([child.exited, late]);
   } catch (error) {

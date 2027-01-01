@@ -76,21 +76,32 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: docker build -t tsuzuri .
-      # Without a disk of its own, as it will run.
-      - name: One round, and then the daemon
+      # With no disk but the storage, which stands for a bucket.
+      - name: Subscribe, do one round, read what it brought
         run: |
           docker run -d --name postgres --network host -e POSTGRES_PASSWORD=ci pgvector/pgvector:pg18
           for i in $(seq 1 60); do
             docker exec postgres pg_isready -h localhost -U postgres >/dev/null 2>&1 && break
             sleep 1
           done
-          options=(--network host --read-only --tmpfs /tmp --memory 512m
+          mkdir -m 777 storage
+          mkdir feed
+          cat > feed/feed.xml <<'XML'
+          <rss version="2.0"><channel><title>A feed</title>
+            <item><title>Fetched by a round</title><link>https://example.com/1</link></item>
+          </channel></rss>
+          XML
+          python3 -m http.server --directory feed 9000 >/dev/null 2>&1 &
+          options=(--network host --read-only --tmpfs /tmp --memory 512m -v "$PWD/storage:/storage"
             -e DATABASE_URL=postgres://postgres:ci@localhost:5432/postgres
-            -e TSUZURI_STORAGE=file:///tmp/data
+            -e TSUZURI_STORAGE=file:///storage
+            -e FETCH_ALLOW_PRIVATE_TARGETS=true
             -e LOOPS_ENABLED=false)
-          docker run --rm "${options[@]}" tsuzuri bun run apps/daemon/src/round.ts
           docker run -d --name tsuzuri "${options[@]}" tsuzuri
           curl -sf --retry 20 --retry-delay 1 --retry-connrefused http://localhost:8787/health
           curl -sf http://localhost:8787/ui/ | grep -q '<div id="root">'
+          curl -sf http://localhost:8787/sources --json '{"url":"http://localhost:9000/feed.xml"}'
+          docker run --rm "${options[@]}" tsuzuri bun run apps/daemon/src/round.ts
+          curl -sf http://localhost:8787/items | grep -q 'Fetched by a round'
           docker stop tsuzuri
           test "$(docker inspect -f '{{.State.ExitCode}}' tsuzuri)" = 0

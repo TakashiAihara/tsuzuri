@@ -12,7 +12,7 @@ import type { Authorize } from "@tsuzuri/api/authorization";
 export type ClientOptions = {
   endpoint: string;
   /** Headers for whatever stands in front of the daemon. */
-  authorize?: Authorize;
+  authorize?: Authorize | undefined;
   /** Applied to every request. Agents retry; a hung tool call helps nobody. */
   timeoutMs?: number;
 };
