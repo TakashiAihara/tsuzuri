@@ -468,6 +468,21 @@ describeIfDb("matching", () => {
     expect(await found("rus", ["Rust 1.90", "Rus"])).toEqual(["Rus"]);
   });
 
+  test("a pasted page is one term, looked for to its last character", async () => {
+    const { sql } = handle;
+    await sql`DELETE FROM items`;
+    // No spaces and no words, so every character would begin a gram.
+    const page = Array.from({ length: 60_000 }, (_, i) =>
+      String.fromCodePoint(0x4e00 + ((i * 7) % 20_000)),
+    ).join("");
+    await sql`
+      INSERT INTO items (id, url, canonical_url, published_at, search_text)
+      VALUES ('whole', 'whole', 'whole', now(), ${`${page}。`}),
+             ('cut', 'cut', 'cut', now(), ${`${page.slice(0, -1)}。`})
+    `;
+    expect(await textScores(sql, [page])).toEqual([{ id: "whole", score: 1 }]);
+  });
+
   test("case does not depend on the locale of the database", async () => {
     const [row] = await handle.sql`
       SELECT search_key(${"МОСКВА İstanbul ÉTÉ"}::text COLLATE "C") AS key
