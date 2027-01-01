@@ -201,6 +201,7 @@ describe("a page with an XPath rule", () => {
   test.each([
     ['<img src="/a.png" data-lazy="true">', "https://example.com/a.png"],
     ['<img src="/a.png" data-src="data:image/gif;base64,AA">', "https://example.com/a.png"],
+    ['<img src="/a.png" data-src="DATA:image/gif;base64,AA">', "https://example.com/a.png"],
     ['<img src="/blank.gif" data-srcset="/a.png 1x, /b.png 2x">', "https://example.com/a.png"],
     ['<img srcset="/w_1,h_2/a.png 1x,/b.png 2x">', "https://example.com/w_1,h_2/a.png"],
     ['<img src="/a.png" data-srcset="data:image/gif;base64,AA 1x">', "https://example.com/a.png"],
