@@ -214,6 +214,15 @@ describe("a page with an XPath rule", () => {
     expect((await items(page, rule))[0]?.imageUrl).toBe(image as string);
   });
 
+  test("a text that is selected itself is an address only if it reads like one", async () => {
+    const page = `<ul id="news"><li><a href="/1">x</a><p>https://img.example/a.png</p><li><a href="/2">x</a><p>a picture</p></ul>`;
+    const rule = { rows: RULE.rows, fields: { url: ".//a", image: "p/text()" } };
+    expect((await items(page, rule)).map(({ imageUrl }) => imageUrl)).toEqual([
+      "https://img.example/a.png",
+      null,
+    ]);
+  });
+
   test("a body has what the page shows late in its place", async () => {
     const page = `<ul id="news"><li><a href="/1">x</a><p><img src="/blank.gif"
       srcset="/blank.gif 1x" data-srcset="/a.png 1x,/b.png 2x"><iframe data-src="/v"></iframe></p></ul>`;

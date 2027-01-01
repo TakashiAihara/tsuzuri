@@ -83,8 +83,11 @@ export function createFetcher(options: FetcherOptions): Fetcher {
     lastAt: number;
     /** The end of the line behind it. */
     line: Promise<void>;
-    /** The distance between two requests. */
-    intervalMs: number;
+    /**
+     * What the robots.txt of each of its origins asks for. `http:` and `https:`
+     * are two files and one machine, so the longest counts.
+     */
+    delays: Map<string, number>;
   };
   const hosts = new Map<string, Host>();
   const hostOf = (host: string): Host => {
@@ -93,7 +96,7 @@ export function createFetcher(options: FetcherOptions): Fetcher {
       state = {
         lastAt: Number.NEGATIVE_INFINITY,
         line: Promise.resolve(),
-        intervalMs: options.hostMinIntervalMs,
+        delays: new Map(),
       };
       hosts.set(host, state);
     }
@@ -109,14 +112,16 @@ export function createFetcher(options: FetcherOptions): Fetcher {
    */
   async function waitForTurn(host: string, signal: AbortSignal): Promise<void> {
     const state = hostOf(host);
-    if (state.intervalMs <= 0) {
+    /** The distance between two requests. */
+    const interval = () => Math.max(options.hostMinIntervalMs, ...state.delays.values());
+    if (interval() <= 0) {
       // Noted all the same: the site's robots.txt may set a distance later.
       state.lastAt = performance.now();
       return;
     }
     const turn = state.line.then(async () => {
       // Not Date.now(): a clock set back would hold the host for that long.
-      const wait = state.lastAt + state.intervalMs - performance.now();
+      const wait = state.lastAt + interval() - performance.now();
       if (wait > 0) await sleep(wait, undefined, { signal }).catch(() => {});
       if (!signal.aborted) state.lastAt = performance.now();
     });
@@ -280,14 +285,16 @@ export function createFetcher(options: FetcherOptions): Fetcher {
         : "";
       if (!response.ok) await response.body?.cancel().catch(() => {});
       const rules = parseRobots(text, token);
-      hostOf(new URL(origin).host).intervalMs = Math.max(
-        options.hostMinIntervalMs,
+      hostOf(new URL(origin).host).delays.set(
+        origin,
         Math.min((rules.crawlDelay ?? 0) * 1000, MAX_CRAWL_DELAY_MS),
       );
       return { rules, until: until(ROBOTS_TTL_MS) };
     } catch (error) {
-      // Given up on by whoever asked, which says nothing about the site.
-      if (signal.aborted) throw error;
+      // Given up on by whoever asked, which says nothing about the site. Out of
+      // time does: kept to itself, everyone in line would wait as long again,
+      // one after the other.
+      if (signal.aborted && signal.reason?.name !== "TimeoutError") throw error;
       // RFC 9309, 2.3.1.2: after five redirects it counts as one that is not
       // there. It is sites without one that send every address in circles.
       if (error instanceof TooManyRedirectsError) {
