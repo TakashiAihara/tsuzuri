@@ -31,13 +31,16 @@ export async function previewSubscription(
   const deadline = createDeadline(timeoutMs);
   const ending = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
   try {
-    const result = await source.fetchItems({
+    const fetching = source.fetchItems({
       url,
       config,
       state: { etag: null, lastModified: null, contentHash: null },
       fetch: (target, init) => fetcher(target, { ...init, deadline }),
       signal: ending,
     });
+    // It ends the wait itself, even when the source ignores its signal; what
+    // such a source says later is ignored.
+    const result = await Promise.race([fetching, rejectsOnceAborted(ending)]);
     if (result.status === "failed") return { error: result.error };
     if (result.status === "unchanged") return { items: [] };
     const normalized = normalizeFetched(result.items, { baseUrl: url, fetchedAt: new Date() });
@@ -50,4 +53,11 @@ export async function previewSubscription(
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+function rejectsOnceAborted(signal: AbortSignal): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
 }

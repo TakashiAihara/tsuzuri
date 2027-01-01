@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
+import type { Source } from "@tsuzuri/core";
+
 import type { Fetcher } from "./fetcher.ts";
 import { previewSubscription } from "./preview.ts";
 
@@ -56,5 +58,19 @@ describe("previewSubscription", () => {
     );
     stop.abort(new Error("stopping"));
     expect(await stopped).toEqual({ error: "stopping" });
+  });
+
+  test("gives up on a source that ignores its signal", async () => {
+    const deaf: Source = { id: "deaf", kind: "feed", fetchItems: () => new Promise(() => {}) };
+    const given = { url: URL_A, kind: "feed" as const, config: {} };
+    const sources = new Map([["feed" as const, deaf]]);
+    const fetcher = async () => feed();
+    expect(await previewSubscription(given, { fetcher, timeoutMs: 20, sources })).toEqual({
+      error: "timed out after 20 ms",
+    });
+    const signal = AbortSignal.abort(new Error("stopping"));
+    expect(await previewSubscription(given, { fetcher, timeoutMs: 5000, signal, sources })).toEqual(
+      { error: "stopping" },
+    );
   });
 });

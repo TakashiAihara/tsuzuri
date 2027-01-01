@@ -8,6 +8,8 @@ import {
   tryParseFeedDate,
 } from "@tsuzuri/core";
 
+import { compileReplacement } from "./replace.ts";
+
 /** Something in a rule that cannot work, in words for the person who wrote it. */
 export class RuleError extends Error {
   constructor(message: string) {
@@ -134,20 +136,20 @@ function compileValue<Row>(
   language: SelectorLanguage<Row>,
 ): (row: Row, item: RawItem) => string | null {
   const read = compileOrigin(field, rule, language);
-  const replacements = (rule.replace ?? []).map(({ pattern, with: replacement }) => ({
-    pattern: new RegExp(pattern, "g"),
-    replacement,
-  }));
+  const replacements = (rule.replace ?? []).map(({ pattern, with: replacement }) =>
+    compileReplacement(pattern, replacement, MAX_LENGTH),
+  );
   return (row, item) => {
     let value = tidy(field, read(row, item));
-    for (const { pattern, replacement } of replacements) {
+    for (const replace of replacements) {
       if (value === null) break;
-      value = tidy(field, value.replace(pattern, replacement));
-      if (value !== null && value.length > MAX_LENGTH) {
+      const replaced = replace(value);
+      if (replaced === null) {
         throw new RuleError(
           `fields.${field}: replace made it longer than ${MAX_LENGTH} characters`,
         );
       }
+      value = tidy(field, replaced);
     }
     return value;
   };
@@ -175,6 +177,12 @@ function compileOrigin<Row>(
         const value = tidy(field, part(row, inside));
         // Half a URL is worse than none.
         if (value === null) return null;
+        // A template can name the same long text many times.
+        if (written.length + value.length > MAX_LENGTH) {
+          throw new RuleError(
+            `fields.${field}: template made it longer than ${MAX_LENGTH} characters`,
+          );
+        }
         written += isAddress ? forAddress(value, written) : value;
       }
       return written;
