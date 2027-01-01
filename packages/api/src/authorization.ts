@@ -41,14 +41,16 @@ export function authorizeWith(
 }
 
 async function run(command: string, timeoutMs: number): Promise<Record<string, string>> {
-  // stdin is the protocol of the MCP server, and stderr is for a person.
-  const process = Bun.spawn(["sh", "-c", command], {
+  // stdin is the protocol of the MCP server, and stderr is for a person. A
+  // group of its own, so that what the shell starts can be ended with it.
+  const child = Bun.spawn(["sh", "-c", command], {
     stdin: "ignore",
     stderr: "inherit",
+    detached: true,
   });
-  // Ending the shell does not end what it started, and that still holds the
-  // output open. So the time limit is on the wait and not on the process.
-  const output = process.stdout.getReader();
+  // On the wait and not on the process: whatever left the group still holds
+  // the output open.
+  const output = child.stdout.getReader();
   let timer: Timer | undefined;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("TSUZURI_TOKEN_COMMAND took too long")), timeoutMs);
@@ -62,11 +64,15 @@ async function run(command: string, timeoutMs: number): Promise<Record<string, s
       if (done) break;
       token += decoder.decode(value, { stream: true });
     }
-    code = await Promise.race([process.exited, late]);
+    code = await Promise.race([child.exited, late]);
   } catch (error) {
-    process.kill();
-    // Nor does it keep this process from ending.
-    process.unref();
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // All of them ended meanwhile.
+    }
+    // Nor does one that left the group keep this process from ending.
+    child.unref();
     output.cancel().catch(() => undefined);
     throw error;
   } finally {

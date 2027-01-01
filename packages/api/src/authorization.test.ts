@@ -44,6 +44,19 @@ describe("authorizeWith", () => {
     }
   });
 
+  test("leaves nothing running that it gave up on", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tsuzuri-token-"));
+    try {
+      const log = join(dir, "still-here");
+      const command = `(sleep 0.6; echo x > ${log}) | cat`;
+      await expect(authorizeWith(command, Date.now, 200)()).rejects.toThrow("took too long");
+      await Bun.sleep(800);
+      expect(await Bun.file(log).exists()).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("says what went wrong, without what was printed", async () => {
     await expect(authorizeWith("echo secret; exit 3")()).rejects.toThrow(/exit code 3/);
     const error = await authorizeWith("echo two words")().catch((e: Error) => e);

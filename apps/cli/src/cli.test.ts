@@ -120,6 +120,45 @@ async function run(
   return { stdout, stderr, code: await proc.exited };
 }
 
+test("asks for another token once when the first is refused", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tsuzuri-cli-token-"));
+  const seen: (string | null)[] = [];
+  let accepted = "Bearer xx";
+  const guard = Bun.serve({
+    port: 0,
+    fetch(request) {
+      const token = request.headers.get("authorization");
+      seen.push(token);
+      return token === accepted
+        ? Response.json({ sources: [source] })
+        : Response.json({ error: "who are you" }, { status: 401 });
+    },
+  });
+  // Prints x, then xx, then xxx.
+  const env = {
+    TSUZURI_ENDPOINT: `http://127.0.0.1:${guard.port}`,
+    TSUZURI_TOKEN_COMMAND: `printf x >> ${join(dir, "token")}; cat ${join(dir, "token")}`,
+  };
+  try {
+    const { stdout, code } = await run(["--json", "feed", "list"], env);
+    expect(seen).toEqual(["Bearer x", "Bearer xx"]);
+    expect(stdout).toContain(source.url);
+    expect(code).toBe(0);
+
+    accepted = "nobody";
+    const refused = await run(["feed", "list"], env);
+    expect(seen).toHaveLength(4);
+    expect(refused.stderr).toContain("request failed (401)");
+    expect(refused.code).toBe(1);
+
+    await run(["feed", "list"], { ...env, TSUZURI_TOKEN_COMMAND: "" });
+    expect(seen).toHaveLength(5);
+  } finally {
+    guard.stop(true);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 const hit = (overrides: Record<string, unknown> = {}) => ({
   id: `aa11bb22${"0".repeat(56)}`,
   url: "https://example.com/a",

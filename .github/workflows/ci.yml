@@ -87,7 +87,7 @@ jobs:
           options=(--network host --read-only --tmpfs /tmp --memory 512m
             -e DATABASE_URL=postgres://postgres:ci@localhost:5432/postgres
             -e TSUZURI_STORAGE=file:///tmp/data
-            -e LOOPS_ENABLED=false -e SPOOL_ENABLED=false)
+            -e LOOPS_ENABLED=false)
           docker run --rm "${options[@]}" tsuzuri bun run apps/daemon/src/round.ts
           docker run -d --name tsuzuri "${options[@]}" tsuzuri
           curl -sf --retry 20 --retry-delay 1 --retry-connrefused http://localhost:8787/health

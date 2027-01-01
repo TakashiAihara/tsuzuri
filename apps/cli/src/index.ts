@@ -66,16 +66,35 @@ async function callText(
   path: string,
   init?: RequestInit & { raw?: string },
 ): Promise<string> {
+  let response = await send(options, path, init, false);
+  // The token may have run out. A refusal reached nobody, so asking again is
+  // safe for a change as well.
+  if (response.status === 401 && process.env.TSUZURI_TOKEN_COMMAND) {
+    response = await send(options, path, init, true);
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    log(`request failed (${response.status}): ${text}`);
+    process.exit(1);
+  }
+  return text;
+}
+
+async function send(
+  options: GlobalOptions,
+  path: string,
+  init: (RequestInit & { raw?: string }) | undefined,
+  fresh: boolean,
+): Promise<Response> {
   let authorization: Record<string, string>;
   try {
-    authorization = await authorize();
+    authorization = await authorize({ fresh });
   } catch (error) {
     log(error instanceof Error ? error.message : String(error));
     process.exit(2);
   }
-  let response: Response;
   try {
-    response = await fetch(`${options.endpoint}${path}`, {
+    return await fetch(`${options.endpoint}${path}`, {
       ...init,
       headers: {
         ...(init?.body || init?.raw ? { "content-type": "application/json" } : {}),
@@ -90,13 +109,6 @@ async function callText(
     log("  start it with: bun run apps/daemon/src/index.ts");
     process.exit(2);
   }
-
-  const text = await response.text();
-  if (!response.ok) {
-    log(`request failed (${response.status}): ${text}`);
-    process.exit(1);
-  }
-  return text;
 }
 
 function printJson(value: unknown): void {

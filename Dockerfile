@@ -22,5 +22,7 @@ USER bun
 # There is no password. Inside a container it has to listen to the outside, so
 # whatever publishes the port decides who gets in.
 ENV HOST=0.0.0.0
+# No disk to leave marks on, and nothing under /app that this user may write.
+ENV SPOOL_ENABLED=false
 EXPOSE 8787
 CMD ["bun", "run", "apps/daemon/src/index.ts"]
