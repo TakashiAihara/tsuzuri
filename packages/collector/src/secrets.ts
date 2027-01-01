@@ -175,10 +175,11 @@ const REFERENCE = "(?:&|\\\\u0026)(?:amp;)*";
  * What can be repeated in one character without an end: the escaping of "%" and
  * "&", and the zeros before a number.
  */
-const REPEATED = /%(?:25){9,}|(?:&|\\u0026)(?:amp;){9,}|(?:&|\\u0026|amp;)#[xX]?0{9,}/g;
+const REPEATED =
+  /%(?:25){9,}|(?:(?:&|\\u0026)(?:amp;)*|amp;)#[xX]?0{9,}|(?:&|\\u0026)(?:amp;){9,}/g;
 /** No way of writing one character below is longer, such a repetition aside. */
 const LONGEST_CHARACTER = 64;
-/** More than this is not kept waiting for a repetition to end. */
+/** More than this beyond a secret is not kept waiting for a repetition to end. */
 const MOST_HELD = 100_000;
 
 /**
@@ -209,9 +210,9 @@ function writtenCharacter(character: string): string {
     .padStart(2, "0")
     .replace(/[a-f]/g, (digit) => `[${digit}${digit.toUpperCase()}]`);
   const ways = [
-    `\\\\?${RegExp.escape(character)}`,
+    `\\\\{0,8}${RegExp.escape(character)}`,
     `%(?:25)*${hex}`,
-    `\\\\u00${hex}`,
+    `\\\\{1,8}u00${hex}`,
     `${REFERENCE}#[xX]0*${hex};?`,
     `${REFERENCE}#0*${code};?`,
   ];
@@ -239,10 +240,12 @@ export function createRedactor(secrets: readonly string[]): Redactor {
       for (const value of held) {
         if (typeof value === "string" && found(value)) return false;
         if (typeof value !== "object" || value === null || ArrayBuffer.isView(value)) continue;
-        const names = Object.getOwnPropertyNames(value);
+        const names = Reflect.ownKeys(value);
+        if (value instanceof Map || value instanceof Set) for (const one of value) held.add(one);
+        if (value instanceof URL) held.add(value.href);
         // A DOMException has these from its prototype.
         if (value instanceof Error) names.push("name", "message", "stack", "cause");
-        for (const name of names) held.add(name).add((value as Record<string, unknown>)[name]);
+        for (const name of names) held.add(name).add((value as Record<PropertyKey, unknown>)[name]);
       }
     } catch {
       // One that does not let itself be looked through may hold anything.
@@ -306,7 +309,7 @@ export function createRedactor(secrets: readonly string[]): Redactor {
               controller.enqueue(take(length));
               return;
             }
-            if (rest.length > MOST_HELD) {
+            if (rest.length > held + MOST_HELD) {
               throw new Error("an answer that escapes without an end is not read");
             }
           }

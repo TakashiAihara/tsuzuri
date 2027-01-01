@@ -133,6 +133,7 @@ describe("a request with secrets", () => {
       "HTML with very many zeros",
       `s3cr3t&#${"0".repeat(5000)}47;with&#x${"0".repeat(5000)}2B;signs`,
     ],
+    ["JSON in JSON", "s3cr3t\\\\\\/with\\\\u002bsigns"],
     ["HTML in JSON", "s3cr3t\\u0026#47;with\\u0026plus;signs"],
     ["HTML in HTML", "s3cr3t&amp;#47;with&amp;amp;plus;signs"],
     ["a URL", "s3cr3t%2fwith%2bsigns"],
@@ -304,6 +305,8 @@ describe("a request with secrets", () => {
     ["several errors in one", new AggregateError([new Error(`no ${VALUE}`)], "all failed")],
     ["a cause that is no error", new Error("failed", { cause: { tried: [VALUE] } })],
     ["an error that ran out of time", new Error("a", { cause: new DOMException(VALUE, "Abort") })],
+    ["a cause that is a map", new Error("a", { cause: new Map([["sent", VALUE]]) })],
+    ["a cause that is an address", new Error("a", { cause: new URL(`https://e.com/${VALUE}`) })],
     ["a cause of the cause", new Error("a", { cause: new Error("b", { cause: VALUE }) })],
   ])("%s does not say one", (_what, error) => {
     const shown = createRedactor([VALUE]).error(error) as Error;
@@ -327,6 +330,49 @@ describe("a request with secrets", () => {
     answer = () => new Response(odd.repeat(2000) + VALUE);
     const response = await fetcher(base, { additions: inHeader });
     expect(await response.text()).toBe(`${odd.repeat(2000)}***`);
+  });
+
+  test("a long one, such as a token, is no reason not to read a large answer", async () => {
+    const long = "eyJ0b2tlbiI6".repeat(400);
+    const page = `${JSON.stringify({ text: "plain ".repeat(20) })}\n`.repeat(6000);
+    answer = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            const bytes = new TextEncoder().encode(page + long + page);
+            for (let at = 0; at < bytes.length; at += 16_384) {
+              controller.enqueue(bytes.slice(at, at + 16_384));
+            }
+            controller.close();
+          },
+        }),
+      );
+    const get = createFetcher({
+      userAgent: "tsuzuri-test/0",
+      timeoutMs: 5_000,
+      hostMinIntervalMs: 0,
+      checkTarget: async () => ({ ok: true }),
+      secrets: new Map([["KEY", { value: long, origin: base }]]),
+    });
+    expect(await (await get(base, { additions: inHeader })).text()).toBe(`${page}***${page}`);
+  });
+
+  test("two kinds of repetition in one do not hide where it starts", async () => {
+    const pieces = [`<s3cr3t&${"amp;".repeat(9)}#${"0".repeat(3000)}`, "47;with+signs>"];
+    answer = () =>
+      new Response(
+        new ReadableStream({
+          async start(controller) {
+            for (const piece of pieces) {
+              controller.enqueue(new TextEncoder().encode(piece));
+              await Bun.sleep(20);
+            }
+            controller.close();
+          },
+        }),
+      );
+    const response = await fetcher(base, { additions: inHeader });
+    expect(await response.text()).toBe("<***>");
   });
 
   test("one that is being repeated without an end is given up on", async () => {
