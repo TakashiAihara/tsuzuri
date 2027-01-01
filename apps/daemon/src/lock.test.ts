@@ -70,7 +70,9 @@ describeIfDb("locks between processes", () => {
       );
       const [row] = await until(
         () => other.sql<{ pid: number }[]>`
-          SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND objid = ${0x747a_0001} AND granted
+          SELECT pid FROM pg_locks JOIN pg_database ON pg_database.oid = database
+          WHERE datname = current_database()
+            AND locktype = 'advisory' AND objid = ${0x747a_0001} AND granted
         `,
       );
       await other.sql`SELECT pg_terminate_backend(${row?.pid as number})`;
