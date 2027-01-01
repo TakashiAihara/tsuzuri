@@ -11,10 +11,16 @@ const LETTER = "a-z\u00df-\u00f6\u00f8-\u02af\u0300-\u052f\u1e00-\u1fff";
 const RUN = new RegExp(`[${LETTER}]+|[0-9]+|\\s+|[^${LETTER}0-9\\s]+`, "gu");
 
 /**
- * A character with what NFKC may merge into it: accents, the voicing marks of
- * ｶﾞ, the later parts of a Korean syllable.
+ * What NFKC may merge into the character before it: marks, the later parts of a
+ * Korean syllable, and what it first turns into one of these, which is the
+ * voicing marks of ｶﾞ and Korean letters written one by one.
  */
-const CLUSTER = /[\s\S][\u0300-\u036f\u1160-\u11ff\u3099\u309a\ud7b0-\ud7ff\uff9e\uff9f]*/gu;
+const MERGED =
+  "\\p{M}\u1160-\u11ff\ud7b0-\ud7ff\u0e33\u0eb3\uff9e\uff9f" +
+  "\u3133\u3135\u3136\u313a-\u313f\u314f-\u3164\u3167-\u316d\u316f\u3170\u3182\u3183\u3187-\u318e" +
+  "\uffa0\uffa3\uffa5\uffa6\uffaa-\uffaf\uffc2-\uffc7\uffca-\uffcf\uffd2-\uffd7\uffda-\uffdc";
+/** A character with everything that may be merged into it. */
+const CLUSTER = new RegExp(`[\\s\\S][${MERGED}]*`, "gu");
 
 /** As far as search_key() reads. */
 const SEARCHED = 100_000;
@@ -86,8 +92,15 @@ function fold(text: string): { folded: string; origin: number[] } {
 }
 
 function foldCase(text: string): string {
-  // Lower case knows two forms of sigma, by where in a word it stands.
-  return text.normalize("NFKC").toLowerCase().replaceAll("ς", "σ");
+  // Lower case knows two forms of sigma, by where in a word it stands, and makes
+  // two characters of İ, where the search's makes one. U+001F is the search's own
+  // mark, and a space when it is in a text.
+  return text
+    .replaceAll("\x1f", " ")
+    .normalize("NFKC")
+    .replaceAll("İ", "i")
+    .toLowerCase()
+    .replaceAll("ς", "σ");
 }
 
 function termsPattern(terms: readonly string[], prefix: boolean): RegExp | null {
