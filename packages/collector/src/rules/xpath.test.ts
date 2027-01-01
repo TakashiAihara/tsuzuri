@@ -91,6 +91,19 @@ describe("where a path starts", () => {
     ["(//h1)[1]", null],
     ["(//h1 | //h2)[1]", null],
     ["normalize-space((//h1)[1])", null],
+    // `div` and the like are names of elements, unless they follow something.
+    [".//div/a", null],
+    ["div//a[mod/@id]", null],
+    ["a[div/b and or/c]/and", null],
+    ["@div/..", null],
+    ["count(div/a) div //b", "//b"],
+    ["div div /a", "/a"],
+    ["a[1] and /b", "/b"],
+    ["* or //b", "//b"],
+    ["2 * //b", "//b"],
+    ["*//b", null],
+    ["a/*/b", null],
+    ["'x' = div/b", null],
   ])("in %s, from the top: %p", (expression, path) => {
     expect(pathFromTop(expression)).toBe(path);
   });
