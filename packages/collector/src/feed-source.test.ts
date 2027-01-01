@@ -185,6 +185,10 @@ describe("feedSource: the picture of an entry", () => {
       '<media:content url="https://e.com/s.png" width="140" type="image/png"/><media:content url="https://e.com/a.png?x=1&amp;y=2" width="700" type="image/png"/><media:content url="https://e.com/m.png" width="460" type="image/png"/>',
     ],
     [
+      "one that can be opened, not a wider one that cannot",
+      '<media:content url="data:image/png;base64,AA" width="900" medium="image"/><media:content url="https://e.com/a.png?x=1&amp;y=2" width="300" medium="image"/>',
+    ],
+    [
       "the picture after the author's face",
       '<media:content url="https://1.gravatar.com/avatar/0a1b?s=96&amp;d=identicon" medium="image"/><media:content url="https://e.com/a.png?x=1&amp;y=2" medium="image"/>',
     ],

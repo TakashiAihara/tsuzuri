@@ -207,12 +207,13 @@ function describe(error: unknown): string {
 }
 
 const OPTIONAL_TEXT = ["title", "author", "guid", "content_html", "summary", "image_url"] as const;
+/** `image_url` is not among them: it is stored as the URL it parses to, which escapes the rest. */
 const STORED_TEXT: ReadonlySet<string> = new Set([
   "id",
   "url",
   "canonical_url",
   "source_id",
-  ...OPTIONAL_TEXT,
+  ...OPTIONAL_TEXT.filter((field) => field !== "image_url"),
 ]);
 
 // The contract's required columns must be present and well-typed; an invalid
