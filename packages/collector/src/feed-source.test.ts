@@ -192,6 +192,10 @@ describe("feedSource: the picture of an entry", () => {
       "the picture after the author's face",
       '<media:content url="https://1.gravatar.com/avatar/0a1b?s=96&amp;d=identicon" medium="image"/><media:content url="https://e.com/a.png?x=1&amp;y=2" medium="image"/>',
     ],
+    [
+      "the picture after the author's face, written without a scheme",
+      '<media:content url="//1.gravatar.com/avatar/0a1b?s=96" medium="image"/><media:content url="https://e.com/a.png?x=1&amp;y=2" medium="image"/>',
+    ],
   ])("takes %s", async (_name, elements) => {
     expect(await imageOf(rssWith(elements))).toBe("https://e.com/a.png?x=1&y=2");
   });
