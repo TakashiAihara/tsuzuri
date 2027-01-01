@@ -26,9 +26,10 @@ export function compileReplacement(
   const everywhere = new RegExp(pattern, "g");
   let parts: Part[] | undefined;
   return (value) => {
-    // One that was too long to begin with may still be made shorter.
-    const limit = Math.max(maxLength, value.length);
-    let length = value.length;
+    // Of the result up to here, which only grows: what comes after may still be
+    // made shorter.
+    let length = 0;
+    let end = 0;
     try {
       const replaced = value.replace(everywhere, (text: string, ...rest: unknown[]) => {
         // After the captures come the position and the value, and then the named
@@ -42,12 +43,13 @@ export function compileReplacement(
           value,
         };
         parts ??= partsOf(replacement, at, rest.length > at + 2);
-        length -= text.length;
+        length += match.at - end;
+        end = match.at + text.length;
         let written = "";
         for (const part of parts) {
           const piece = typeof part === "string" ? part : part(match);
           length += piece.length;
-          if (length > limit) throw new TooLong();
+          if (length > maxLength) throw new TooLong();
           written += piece;
         }
         return written;
