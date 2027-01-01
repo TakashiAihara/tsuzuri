@@ -48,17 +48,47 @@ describeIfDb("locks between processes", () => {
     expect(order).toEqual(["first", "second"]);
   });
 
-  test("losing the connection ends the wait instead of hanging or crashing", async () => {
-    const held = ifFree(one.sql, "collector", () => new Promise<void>(() => {}));
-    const [row] = await until(
-      () => other.sql<{ pid: number }[]>`
-        SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND objid = ${0x747a_0001} AND granted
-      `,
-    );
-    await other.sql`SELECT pg_terminate_backend(${row?.pid as number})`;
-    await expect(held).rejects.toThrow();
-    // And the pool goes on.
-    expect(await ifFree(one.sql, "collector", async () => 1)).toEqual({ done: true, result: 1 });
+  test.each([
+    ["never ends", () => new Promise<void>(() => {})],
+    ["ends later", () => Bun.sleep(200)],
+    [
+      "fails later",
+      async () => {
+        await Bun.sleep(200);
+        throw new Error("too late to matter");
+      },
+    ],
+  ])("losing the connection while the work %s", async (_, work) => {
+    // One connection, so that the next transaction is on the one that was lost.
+    const pool = createDatabase({ url: DATABASE_URL as string, max: 1 });
+    try {
+      // Not expect(held).rejects, which waits in a way that keeps the closing of
+      // the connection from being noticed.
+      const held = ifFree(pool.sql, "collector", work).then(
+        () => null,
+        (error: Error) => error,
+      );
+      const [row] = await until(
+        () => other.sql<{ pid: number }[]>`
+          SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND objid = ${0x747a_0001} AND granted
+        `,
+      );
+      await other.sql`SELECT pg_terminate_backend(${row?.pid as number})`;
+      expect(await held).toBeInstanceOf(Error);
+
+      // The pool goes on, and what the work does when it ends reaches nobody.
+      const undone = pool.sql.begin(async (tx) => {
+        await tx`CREATE TABLE lock_test_undone ()`;
+        await Bun.sleep(400);
+        throw new Error("undo");
+      });
+      expect(await undone.catch((error: Error) => error.message)).toBe("undo");
+      const [left] = await pool.sql`SELECT to_regclass('lock_test_undone') AS name`;
+      expect(left?.name).toBeNull();
+      expect(await ifFree(pool.sql, "collector", async () => 1)).toEqual({ done: true, result: 1 });
+    } finally {
+      await pool.close();
+    }
   });
 });
 

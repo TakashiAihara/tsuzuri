@@ -52,12 +52,26 @@ async function hold<T>(
   sql: postgres.Sql,
   work: (tx: postgres.TransactionSql) => Promise<T>,
 ): Promise<T> {
-  // Wrapped, because begin() would await a result that is itself a promise-like
-  // or an array of them, and its type says so.
-  const held = await sql.begin(async (tx) => {
-    // It idles for as long as the work takes, which a server may not allow.
-    await tx`SET LOCAL idle_in_transaction_session_timeout = 0`;
-    return { result: await work(tx) };
-  });
-  return (held as { result: T }).result;
+  let lost = false;
+  // postgres.js ends a transaction when its callback does, on whatever its
+  // connection is by then: none, which ends this process, or a new one that is
+  // in the middle of somebody else's transaction. So once the connection is
+  // lost the callback must not end at all.
+  const unlessLost = () => (lost ? new Promise<never>(() => {}) : undefined);
+  try {
+    const held = await sql.begin(async (tx) => {
+      // It idles for as long as the work takes, which a server may not allow.
+      await tx`SET LOCAL idle_in_transaction_session_timeout = 0`;
+      try {
+        // Wrapped, because begin() would await a result that is itself
+        // promise-like or an array of them, and its type says so.
+        return { result: await work(tx) };
+      } finally {
+        await unlessLost();
+      }
+    });
+    return (held as { result: T }).result;
+  } finally {
+    lost = true;
+  }
 }
