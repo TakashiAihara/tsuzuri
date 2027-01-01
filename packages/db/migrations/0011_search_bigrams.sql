@@ -83,6 +83,10 @@ $$;
 --
 -- A key that does not end in a mark ends inside a word, and that word is looked
 -- up by prefix. NULL when no term has anything to look up.
+--
+-- The first 64 or so grams of a term name few enough candidates, and the whole
+-- term is looked for in those. More would only cost time, and a pasted page
+-- would make a query that tsquery refuses.
 CREATE FUNCTION search_query(keys text[]) RETURNS tsquery
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
 AS $$
@@ -97,6 +101,7 @@ BEGIN
     pieces := string_to_array(term, E'\x1f');
     lexemes := '{}';
     FOR n IN 1 .. coalesce(cardinality(pieces), 0) LOOP
+      EXIT WHEN cardinality(lexemes) >= 64;
       IF n % 2 = 0 THEN
         IF pieces[n] <> '' THEN
           lexemes := lexemes || (search_lexeme(left(pieces[n], 64))
@@ -104,10 +109,11 @@ BEGIN
         END IF;
       ELSE
         FOREACH part IN ARRAY string_to_array(pieces[n], ' ') LOOP
+          EXIT WHEN cardinality(lexemes) >= 64;
           IF length(part) = 1 THEN
             lexemes := lexemes || (search_lexeme(part) || ':*');
           END IF;
-          FOR i IN 1 .. length(part) - 1 LOOP
+          FOR i IN 1 .. least(length(part) - 1, 64) LOOP
             lexemes := lexemes || search_lexeme(substr(part, i, 2));
           END LOOP;
         END LOOP;
