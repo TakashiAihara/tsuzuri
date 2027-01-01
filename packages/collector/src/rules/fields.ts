@@ -202,7 +202,9 @@ function compileOrigin<Row>(
  * A value as it goes into an address after `before`. As it is, "C# 13" and
  * "C# 14" would both end at the "#", and be the same article.
  */
-function forAddress(value: string, before: string): string {
+function forAddress(written: string, before: string): string {
+  // Half an emoji, as in a title cut to a length, cannot be written in one.
+  const value = written.toWellFormed();
   if (before.includes("?")) return encodeURIComponent(value);
   // An address itself, or the path of one.
   if (before === "" || value.startsWith("/")) return value;

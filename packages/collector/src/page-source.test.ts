@@ -238,11 +238,13 @@ describe("a page with an XPath rule", () => {
   test("a placeholder that is to be shown late takes the place of nothing", async () => {
     const inline = "data:image/gif;base64,AA";
     const page = `<ul id="news"><li><a href="/1">x</a><p><img src="/a.png" srcset="/b.png 2x"
-      data-srcset="${inline} 1x"><img data-srcset="${inline} 1x, /c.png 2x"></p></ul>`;
+      data-srcset="${inline} 1x"><img data-srcset="${inline} 1x, /c.png 2x">
+      <img src="${inline}" srcset="${inline} 1x" data-src="/d.png"></p></ul>`;
     const rule = { rows: RULE.rows, fields: { url: ".//a", content: "p" } };
     expect((await items(page, rule))[0]?.contentHtml).toBe(
       '<p><img src="https://example.com/a.png" srcset="https://example.com/b.png 2x">' +
-        '<img srcset="https://example.com/c.png 2x" src="https://example.com/c.png"></p>',
+        '<img srcset="https://example.com/c.png 2x" src="https://example.com/c.png">\n      ' +
+        '<img src="https://example.com/d.png"></p>',
     );
   });
 

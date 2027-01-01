@@ -42,6 +42,7 @@ describe("filling fields", () => {
     ["https://e.com/{id}", "What? Now", "https://e.com/What%3F%20Now"],
     ["https://e.com/{id}", "Why?", "https://e.com/Why%3F"],
     ["https://e.com/{id}", "C#", "https://e.com/C%23"],
+    ["https://e.com/?q={id}", "cut \ud83d", "https://e.com/?q=cut%20%EF%BF%BD"],
     ["https://e.com/{id}", "view.php?id=1", "https://e.com/view.php?id=1"],
     ["https://e.com/{id}", "%E6%97%A5/a", "https://e.com/%E6%97%A5/a"],
     ["https://e.com{id}", "/a?b=1#c", "https://e.com/a?b=1#c"],
