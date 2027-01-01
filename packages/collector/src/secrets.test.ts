@@ -92,6 +92,18 @@ describe("a request with secrets", () => {
     });
   });
 
+  test("what the address says already is sent as it is written", async () => {
+    seen.length = 0;
+    answer = () => new Response("");
+    const response = await fetcher(`${base}/list?q=a%20b&flag&page=9&sig=x%2Fy+z&`, {
+      additions: inQuery,
+    });
+    expect(seen[0]?.query).toBe(
+      `?q=a%20b&flag&sig=x%2Fy+z&key=${encodeURIComponent(VALUE)}&page=1`,
+    );
+    expect(response.url).toBe(`${base}/list?q=a%20b&flag&sig=x%2Fy+z&key=***&page=1`);
+  });
+
   test("one that comes in two pieces is found, and what is around it stays whole", async () => {
     const pieces = [`é ${VALUE.slice(0, 5)}`, VALUE.slice(5), " 日本", "語"];
     answer = () =>
@@ -125,6 +137,11 @@ describe("a request with secrets", () => {
     ["HTML in HTML", "s3cr3t&amp;#47;with&amp;amp;plus;signs"],
     ["a URL", "s3cr3t%2fwith%2bsigns"],
     ["a URL in a URL", "s3cr3t%252Fwith%252Bsigns"],
+    ["a URL in very many", `s3cr3t%${"25".repeat(5000)}2Fwith%${"25".repeat(12)}2Bsigns`],
+    [
+      "HTML in very much HTML",
+      `s3cr3t&${"amp;".repeat(5000)}#47;with&${"amp;".repeat(12)}plus;signs`,
+    ],
   ])("one written as %s is found", async (_name, written) => {
     answer = () => new Response(`<${written}>`);
     expect(await (await fetcher(base, { additions: inHeader })).text()).toBe("<***>");

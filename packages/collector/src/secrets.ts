@@ -85,22 +85,41 @@ export function fillRequest(
     const target = secretReferences(value).length > 0 ? secretHeaders : plainHeaders;
     target.set(name, fillSecrets(value, lookUp));
   }
-  const filled = new URL(url);
-  const shown = new URL(url);
-  for (const [name, value] of Object.entries(query)) {
-    filled.searchParams.set(name, fillSecrets(value, lookUp));
-    shown.searchParams.set(
-      name,
-      fillSecrets(value, () => HIDDEN),
-    );
-  }
   return {
-    url: filled.toString(),
-    shownUrl: shown.toString(),
+    url: withQuery(url, query, lookUp),
+    shownUrl: withQuery(url, query, () => HIDDEN),
     secretHeaders,
     plainHeaders,
     redactor: createRedactor([...used]),
   };
+}
+
+/**
+ * The address with the rule's parameters, in the place of any of the same name.
+ * Not by `searchParams`, which writes all of them anew: `%20` becomes `+` and
+ * `?flag` becomes `?flag=`, and an address that is signed no longer fits.
+ */
+function withQuery(
+  url: string,
+  query: Record<string, string>,
+  lookUp: (name: string) => string,
+): string {
+  const result = new URL(url);
+  const added = Object.entries(query);
+  if (added.length === 0) return result.toString();
+  const names = new Set(added.map(([name]) => name));
+  const kept = result.search
+    .slice(1)
+    .split("&")
+    .filter(
+      (part) =>
+        part !== "" && ![...new URLSearchParams(part).keys()].some((name) => names.has(name)),
+    );
+  const written = added.map(([name, value]) =>
+    new URLSearchParams([[name, fillSecrets(value, lookUp)]]).toString(),
+  );
+  result.search = [...kept, ...written].join("&");
+  return result.toString();
 }
 
 const HIDDEN = "***";
@@ -150,13 +169,17 @@ const NAMED: Record<string, string> = {
   "|": "verbar|vert|VerticalLine",
   "}": "rcub|rbrace",
 };
-/** How a reference starts. Its own "&" may be escaped once more, by JSON or by HTML. */
-const REFERENCE = "(?:&|\\\\u0026)(?:amp;){0,2}";
-/** A number in a reference may start with any number of zeros, of which this many are kept. */
-const ZEROS = 8;
-const EXCESS_ZEROS = new RegExp(`((?:&|\\\\u0026|amp;)#[xX]?0{${ZEROS}})0+`, "g");
-/** No way of writing one character below is longer, once there are not more zeros than that. */
-const LONGEST_CHARACTER = 32;
+/** How a reference starts. Its own "&" may be escaped as well, by JSON or by HTML. */
+const REFERENCE = "(?:&|\\\\u0026)(?:amp;)*";
+/**
+ * What can be repeated in one character without an end: the escaping of "%" and
+ * "&", and the zeros before a number. More than 8 say no more than 8 do.
+ */
+const EXCESS =
+  /(%(?:25){8})(?:25)+|((?:&|\\u0026)(?:amp;){8})(?:amp;)+|((?:&|\\u0026|amp;)#[xX]?0{8})0+/g;
+const withoutExcess = (text: string) => text.replace(EXCESS, "$1$2$3");
+/** No way of writing one character below is longer, without that. */
+const LONGEST_CHARACTER = 64;
 
 /**
  * One character of a secret in every way a site may write it back: as it is,
@@ -171,7 +194,7 @@ function writtenCharacter(character: string): string {
     .replace(/[a-f]/g, (digit) => `[${digit}${digit.toUpperCase()}]`);
   const ways = [
     `\\\\?${RegExp.escape(character)}`,
-    `%(?:25){0,2}${hex}`,
+    `%(?:25)*${hex}`,
     `\\\\u00${hex}`,
     `${REFERENCE}#[xX]0*${hex};?`,
     `${REFERENCE}#0*${code};?`,
@@ -260,7 +283,7 @@ export function createRedactor(secrets: readonly string[]): Redactor {
             }
             rest += Buffer.from(value).toString("latin1");
             // So that no secret is longer than what is held of it.
-            rest = rest.replace(EXCESS_ZEROS, "$1");
+            rest = withoutExcess(rest);
             if (rest.length > held) {
               controller.enqueue(take(rest.length - held));
               return;
