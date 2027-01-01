@@ -43,6 +43,16 @@ const loadSignal = AbortSignal.any([
   AbortSignal.timeout(config.ROUND_MAX_SECONDS * 2000),
 ]);
 
+/**
+ * What is at work then gets a moment to end by itself. What does not, because
+ * it waits for a lock or PostgreSQL is slow, is left as if the process had
+ * died: every write is a transaction or a whole object.
+ */
+const graceMs = Math.min(10, config.ROUND_MAX_SECONDS) * 1000;
+const givenUp = new Promise<null>((resolve) => {
+  loadSignal.addEventListener("abort", () => setTimeout(resolve, graceMs, null), { once: true });
+});
+
 const aheadMs = (config.ROUND_INTERVAL_SECONDS * 1000) / 2;
 
 let failed = false;
@@ -66,7 +76,7 @@ async function step(name: string, work: () => Promise<string>): Promise<void> {
 const locks = createDatabase({ url: config.DATABASE_URL, max: 1 });
 const ending = [() => locks.close()];
 
-const run = await ifFree(locks.sql, "round", async () => {
+const round = ifFree(locks.sql, "round", async () => {
   const parts = await startParts(config, over, { marks: false, loadSignal });
   ending.unshift(() => parts.stop());
   await step("fetch", async () => {
@@ -99,6 +109,7 @@ const run = await ifFree(locks.sql, "round", async () => {
   });
   await step("cluster", async () => {
     if (!config.CLUSTERING_ENABLED) return "off";
+    over.addEventListener("abort", () => void parts.clustering.stop(), { once: true });
     let joined = 0;
     for (;;) {
       const pass = await parts.clustering.runPass();
@@ -128,10 +139,12 @@ const run = await ifFree(locks.sql, "round", async () => {
   lost.abort();
   return null;
 });
+const run = await Promise.race([round, givenUp]);
 
 if (run && !run.done) console.error("another round is running; nothing to do");
 if (interrupted.signal.aborted) console.error("interrupted");
-else if (run && over.aborted) console.error(`stopped after ${config.ROUND_MAX_SECONDS} s`);
+else if (over.aborted && !lost.signal.aborted)
+  console.error(`stopped after ${config.ROUND_MAX_SECONDS} s`);
 // Whatever still hangs on a connection that is gone does not hold this up.
-await Promise.race([Promise.allSettled(ending.map((end) => end())), Bun.sleep(10_000)]);
+await Promise.race([Promise.allSettled(ending.map((end) => end())), Bun.sleep(graceMs)]);
 process.exit(failed ? 1 : 0);
