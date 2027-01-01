@@ -22,7 +22,7 @@ Every key is `/`-separated segments. Each segment matches `^[A-Za-z0-9_=-][A-Za-
 
 ## Items
 
-`schema_version` 1. Readers match columns by name; the order below is the order tsuzuri writes. Every column is written as OPTIONAL; "Required" means a producer must not leave it null. The loader refuses such a row on its own and applies the rest of the file. It also refuses a row whose `id` is not the SHA-256 of its `canonical_url`, whose `url` or `canonical_url` is empty, whose timestamps fall outside the years 1 to 9999, or whose loaded text columns (every text column except `raw`) contain U+0000 or, for the optional ones, a value of another type. `raw` is not loaded and is not checked.
+`schema_version` 1. Readers match columns by name; the order below is the order tsuzuri writes. Every column is written as OPTIONAL; "Required" means a producer must not leave it null. The loader refuses such a row on its own and applies the rest of the file. It also refuses a row whose `id` is not the SHA-256 of its `canonical_url`, whose `url` or `canonical_url` is empty, whose timestamps fall outside the years 1 to 9999, or whose loaded text columns (every text column except `raw`) contain U+0000 (`image_url` aside) or, for the optional ones, a value of another type. `raw` is not loaded and is not checked. `image_url` is stored as the URL it parses to, in which a U+0000 is escaped, so an item is not lost for its picture.
 
 | Column | Parquet type | Required | Meaning |
 |---|---|---|---|
