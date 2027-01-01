@@ -333,7 +333,7 @@ export function createEnrichmentService(deps: {
    * refusal spends one without writing anything an article count could see.
    */
   const callTimes: number[] = [];
-  /** What the store already says this hour was spent, read once at startup. */
+  /** What the store said was spent of this hour before the first call from here. */
   let seededCalls: number | null = null;
   let seededAt = 0;
   /** The run currently spending, so a call knows which allowance to take from. */
@@ -654,11 +654,16 @@ export function createEnrichmentService(deps: {
    * over this service's own count rather than the store's alone: a restart must
    * not hand the pass a fresh hour, but neither must the store's rows be the
    * only evidence -- a call that wrote nothing is a call that was made.
+   *
+   * The store is asked every time, because a round spends from the same hour in
+   * a process of its own. It knows that one's calls and this one's, so the
+   * larger of the two counts holds rather than their sum.
    */
   async function callsLeft(now: Date): Promise<number> {
     const hourAgo = now.getTime() - MS_PER_HOUR;
+    const stored = await enrichmentCallsSince(sql, new Date(hourAgo));
     if (seededCalls === null) {
-      seededCalls = await enrichmentCallsSince(sql, new Date(hourAgo));
+      seededCalls = stored;
       seededAt = Date.now();
     }
 
@@ -666,7 +671,8 @@ export function createEnrichmentService(deps: {
     // The seed stands in for calls made before this process started, so it is
     // dropped an hour after it was taken rather than living forever.
     const seed = seededAt >= hourAgo ? seededCalls : 0;
-    return Math.max(0, config.ENRICH_MAX_ITEMS_PER_HOUR - seed - callTimes.length);
+    const spent = Math.max(stored, seed + callTimes.length);
+    return Math.max(0, config.ENRICH_MAX_ITEMS_PER_HOUR - spent);
   }
 
   /**

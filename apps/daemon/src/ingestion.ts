@@ -26,6 +26,8 @@ export type IngestionDeps = {
   /** The collector's own default (five minutes) when left out. */
   flushIntervalMs?: number;
   signal?: AbortSignal;
+  /** Ends loading between two objects. A daemon has none: it loads to the end. */
+  loadSignal?: AbortSignal | undefined;
   /**
    * Whether this process looks after item_state. A round does not: the daemon
    * beside it may be writing what somebody marks just then. On a new database
@@ -49,6 +51,7 @@ export function createIngestion(deps: IngestionDeps) {
     sql: deps.sql,
     storage: deps.storage,
     log: (message) => deps.log(`load: ${message}`),
+    signal: deps.loadSignal,
   });
   const subscriptions = createSubscriptions({
     sql: deps.sql,

@@ -726,6 +726,22 @@ describeIfDb("createEnrichmentService", () => {
     expect(asked).toHaveLength(3);
   });
 
+  test("a daemon that has enriched before counts what a round spent since", async () => {
+    for (const id of ["a", "b", "c", "d"]) await seedItem(id);
+    const { chat, asked } = stubChat(answerEachPrompt());
+    const since = new Date(Date.now() - 24 * 60 * 60_000);
+    const daemon = service(chat, { ENRICH_MAX_ITEMS_PER_HOUR: "3" });
+    // Has looked at the hour, and spent nothing of it.
+    await daemon.runOver({ since: new Date(), kind: "summary", force: false });
+
+    await service(chat, { ENRICH_MAX_ITEMS_PER_HOUR: "3" }).runPass();
+    expect(asked).toHaveLength(3);
+
+    const rerun = await daemon.runOver({ since, kind: "summary", force: false });
+    expect(rerun).toMatchObject({ items: 0, bounded: true });
+    expect(asked).toHaveLength(3);
+  });
+
   test("a pass with nothing left of the hourly bound is idle, not busy", async () => {
     // Otherwise the loop asks again every BUSY_INTERVAL_MS for the rest of the
     // hour, and each ask is two queries plus a ranking.

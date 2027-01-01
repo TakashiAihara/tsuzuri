@@ -123,7 +123,7 @@ With `LOOPS_ENABLED=false` the daemon only answers requests, so it can be starte
 bun run apps/daemon/src/round.ts
 ```
 
-It fetches what is due, loads it, embeds, clusters, rebuilds the interest profile and asks the chat model, with the same settings as the daemon. A step that fails does not keep the others from running, and makes the exit code 1. A round that is started while another one runs ends at once. After `ROUND_MAX_SECONDS` (300) it stops, and the next one goes on from there.
+It fetches what is due, loads it, embeds, clusters, rebuilds the interest profile and asks the chat model, with the same settings as the daemon. A step that fails does not keep the others from running, and makes the exit code 1. A round that is started while another one runs ends at once. After `ROUND_MAX_SECONDS` (300) it stops, or after twice that when there is much to load, and the next one goes on from there.
 
 Set `ROUND_INTERVAL_SECONDS` (3600) to how far apart the schedule starts them. A round also fetches what falls due in the first half of that time, which would otherwise come a round late.
 

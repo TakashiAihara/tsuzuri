@@ -22,7 +22,7 @@ import { toSeedEntries } from "./seed.ts";
 export async function startParts(
   config: Config,
   signal: AbortSignal,
-  { marks = true }: { marks?: boolean } = {},
+  { marks = true, loadSignal }: { marks?: boolean; loadSignal?: AbortSignal } = {},
 ) {
   const { db, sql, close } = createDatabase({ url: config.DATABASE_URL });
 
@@ -49,6 +49,7 @@ export async function startParts(
     config,
     log: (message) => console.error(message),
     signal,
+    loadSignal,
     marks,
   });
 
