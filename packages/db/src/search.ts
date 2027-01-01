@@ -168,6 +168,10 @@ export async function hybridSearch(
   // answer depend on the input: with no vector table, an empty query claimed
   // "hybrid" and a non-empty one admitted "text-only" on the same install.
   const useVector = queryVector !== null && (await itemEmbeddingsExists(sql));
+  const mode = useVector ? "hybrid" : "text-only";
+  if (options.terms.every((term) => term.trim() === "")) return { mode, hits: [] };
+  // Once for both attempts below: it compares with every embedding.
+  const nearest = useVector ? await nearestItems(sql, options, queryVector) : [];
 
   // Whole words first. Only when no article has them is the last word of each
   // term allowed to go on: `ai` should not bring up `aid` as long as there are
@@ -175,37 +179,19 @@ export async function hybridSearch(
   for (const prefix of [false, true]) {
     const query = await buildQuery(sql, options.terms, prefix);
     if (!query) break;
-    const { hits, textMatched } = await runSearch(
-      sql,
-      options,
-      query,
-      useVector ? queryVector : null,
-      prefix,
-    );
-    if (prefix || textMatched) {
-      return { mode: useVector ? "hybrid" : "text-only", hits };
-    }
+    const { hits, textMatched } = await runSearch(sql, options, query, nearest, prefix);
+    if (prefix || textMatched) return { mode, hits };
   }
-  return { mode: useVector ? "hybrid" : "text-only", hits: [] };
+  return { mode, hits: [] };
 }
 
-async function runSearch(
-  sql: postgres.Sql,
-  options: SearchOptions,
-  query: TextQuery,
-  queryVector: string | null,
-  prefix: boolean,
-): Promise<{ hits: SearchHit[]; textMatched: boolean }> {
-  const depth = candidateDepthFor(options);
-  const maxDistance = options.maxDistance ?? DEFAULT_MAX_DISTANCE;
+/** The filters of a search, on an item `i`. */
+function filters(sql: postgres.Sql, options: SearchOptions): postgres.Fragment {
   const since = options.since ? options.since.toISOString() : null;
   const anySource = !options.sourceIds;
   const sourceIds = [...(options.sourceIds ?? [])];
   const unreadOnly = options.unreadOnly ?? false;
-
-  // Applied inside each arm. Filtering after fusion would leave fewer than
-  // `depth` candidates, and none at all for a filter that few items pass.
-  const where = sql`
+  return sql`
     (${since}::timestamptz IS NULL OR i.published_at >= ${since}::timestamptz)
     AND (${anySource}::boolean OR EXISTS (
       SELECT 1 FROM item_sources s
@@ -217,23 +203,40 @@ async function runSearch(
         AND st.read_at IS NOT NULL
     ))
   `;
+}
 
-  // Without a query vector the arm is there and empty, so there is one query
-  // and one shape of answer: RRF over one arm is the order of that arm.
-  const vectorArm =
-    queryVector === null
-      ? sql`SELECT NULL::text AS id, NULL::bigint AS rank WHERE false`
-      : sql`
-          SELECT id, row_number() OVER (ORDER BY distance) AS rank
-          FROM (
-            SELECT e.item_id AS id, e.embedding <=> ${queryVector}::vector AS distance
-            FROM item_embeddings e
-            WHERE EXISTS (SELECT 1 FROM items i WHERE i.id = e.item_id AND ${where})
-            ORDER BY e.embedding <=> ${queryVector}::vector
-            LIMIT ${depth}
-          ) v
-          WHERE distance < ${maxDistance}
-        `;
+/** The items closest to the query in meaning, closest first. */
+async function nearestItems(
+  sql: postgres.Sql,
+  options: SearchOptions,
+  queryVector: string,
+): Promise<string[]> {
+  const rows = await sql<{ id: string }[]>`
+    SELECT id
+    FROM (
+      SELECT e.item_id AS id, e.embedding <=> ${queryVector}::vector AS distance
+      FROM item_embeddings e
+      WHERE EXISTS (SELECT 1 FROM items i WHERE i.id = e.item_id AND ${filters(sql, options)})
+      ORDER BY e.embedding <=> ${queryVector}::vector
+      LIMIT ${candidateDepthFor(options)}
+    ) v
+    WHERE distance < ${options.maxDistance ?? DEFAULT_MAX_DISTANCE}
+    ORDER BY distance
+  `;
+  return rows.map(({ id }) => id);
+}
+
+async function runSearch(
+  sql: postgres.Sql,
+  options: SearchOptions,
+  query: TextQuery,
+  nearest: string[],
+  prefix: boolean,
+): Promise<{ hits: SearchHit[]; textMatched: boolean }> {
+  const depth = candidateDepthFor(options);
+  // Applied inside each arm. Filtering after fusion would leave fewer than
+  // `depth` candidates, and none at all for a filter that few items pass.
+  const where = filters(sql, options);
 
   const rows = await sql<
     (Omit<SearchHit, "snippet"> & { searchText: string; textMatched: boolean })[]
@@ -249,7 +252,11 @@ async function runSearch(
         LIMIT ${depth}
       ) t
     ),
-    vector_arm AS (${vectorArm}),
+    -- Empty without a query vector, so there is one query and one shape of
+    -- answer: RRF over one arm is the order of that arm.
+    vector_arm AS (
+      SELECT id, rank FROM unnest(${nearest}::text[]) WITH ORDINALITY AS v (id, rank)
+    ),
     fused AS (
       SELECT
         COALESCE(t.id, v.id) AS id,

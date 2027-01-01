@@ -92,8 +92,9 @@ function fold(text: string): { folded: string; origin: number[] } {
 }
 
 function foldCase(text: string): string {
-  // Lower case knows two forms of sigma, by where in a word it stands.
-  return text.normalize("NFKC").toLowerCase().replaceAll("ς", "σ");
+  // Lower case knows two forms of sigma, by where in a word it stands, and makes
+  // two characters of İ, where the search's makes one.
+  return text.normalize("NFKC").replaceAll("İ", "i").toLowerCase().replaceAll("ς", "σ");
 }
 
 function termsPattern(terms: readonly string[], prefix: boolean): RegExp | null {

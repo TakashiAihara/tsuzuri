@@ -76,6 +76,10 @@ describe("searchSnippet", () => {
     expect(shown?.isWellFormed()).toBe(true);
   });
 
+  test("a dotted capital I is an i, as in the search", () => {
+    expect(searchSnippet("İstanbul 1", ["istanbul"])).toBe(`${mark("İstanbul")} 1`);
+  });
+
   test("Greek capitals and decomposed Korean", () => {
     expect(searchSnippet("ο σοφος", ["ΣΟΦΟΣ"])).toBe(`ο ${mark("σοφος")}`);
     const korean = "한국어 뉴스".normalize("NFD");

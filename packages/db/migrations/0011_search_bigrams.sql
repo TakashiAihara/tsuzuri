@@ -21,6 +21,10 @@
 -- among them. highlight.ts has the same ranges. Greek writes a last sigma
 -- differently, and in capitals not, so it is made the same.
 --
+-- Lower case is that of a collation every PostgreSQL has since 17. With the one
+-- of the database it could be that of ASCII only, and the index would depend on
+-- the C library.
+--
 -- Only the first 100,000 characters, so that the work for one article has a
 -- bound. What comes after them is not found.
 CREATE FUNCTION search_key(input text) RETURNS text
@@ -34,7 +38,7 @@ AS $$
         CASE WHEN left(input, 100000) IS NFKC NORMALIZED
           THEN replace(left(input, 100000), E'\x1f', ' ')
           ELSE normalize(replace(left(input, 100000), E'\x1f', ' '), NFKC)
-        END
+        END COLLATE pg_c_utf8
       ), 'ς', 'σ'),
       E'([a-z\\u00df-\\u00f6\\u00f8-\\u02af\\u0300-\\u052f\\u1e00-\\u1fff]+|[0-9]+)', E'\x1f\\1\x1f', 'g'
     ),

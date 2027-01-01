@@ -439,6 +439,13 @@ describeIfDb("matching", () => {
     expect(await found("rus", ["Rust 1.90", "Rus"])).toEqual(["Rus"]);
   });
 
+  test("case does not depend on the locale of the database", async () => {
+    const [row] = await handle.sql`
+      SELECT search_key(${"МОСКВА İstanbul ÉTÉ"}::text COLLATE "C") AS key
+    `;
+    expect(row?.key).toBe("\x1fмосква\x1f\x1fistanbul\x1f\x1fété\x1f");
+  });
+
   test("piles of marks from before are cut down before the index is made", async () => {
     const { sql } = handle;
     await sql`DELETE FROM items`;
