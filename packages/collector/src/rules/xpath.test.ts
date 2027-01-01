@@ -103,6 +103,10 @@ describe("where a path starts", () => {
     ["2 * //b", "//b"],
     ["*//b", null],
     ["a/*/b", null],
+    ["following-sibling::*/@href", null],
+    [".//li[ancestor::*/@id]/svg:*/a", null],
+    ["parent :: */a", null],
+    ["parent::* * /b", "/b"],
     ["'x' = div/b", null],
   ])("in %s, from the top: %p", (expression, path) => {
     expect(pathFromTop(expression)).toBe(path);

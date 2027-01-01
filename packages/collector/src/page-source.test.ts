@@ -235,6 +235,17 @@ describe("a page with an XPath rule", () => {
     );
   });
 
+  test("a placeholder that is to be shown late takes the place of nothing", async () => {
+    const inline = "data:image/gif;base64,AA";
+    const page = `<ul id="news"><li><a href="/1">x</a><p><img src="/a.png" srcset="/b.png 2x"
+      data-srcset="${inline} 1x"><img data-srcset="${inline} 1x, /c.png 2x"></p></ul>`;
+    const rule = { rows: RULE.rows, fields: { url: ".//a", content: "p" } };
+    expect((await items(page, rule))[0]?.contentHtml).toBe(
+      '<p><img src="https://example.com/a.png" srcset="https://example.com/b.png 2x">' +
+        '<img srcset="https://example.com/c.png 2x" src="https://example.com/c.png"></p>',
+    );
+  });
+
   test("articles without a page of their own get an address made of their heading", async () => {
     const page = "<h2>C# 13</h2><p>x</p><h2>C# 12</h2>";
     const rule = {
@@ -300,6 +311,11 @@ describe("a rule that does not fit", () => {
       "a field looked for on the whole page",
       { rows: RULE.rows, fields: { url: ".//a", title: "//h2" } },
       /fields\.title: "\/\/h2" starts from the top.*"\.\/\/h2"/,
+    ],
+    [
+      "the same, as a browser copies it",
+      { rows: RULE.rows, fields: { url: ".//a", title: "/html/body/h2" } },
+      /"\/html\/body\/h2" starts.*write one without the first slash.*"\(\/html\/body\/h2\)"/,
     ],
     [
       "the same inside a function",
