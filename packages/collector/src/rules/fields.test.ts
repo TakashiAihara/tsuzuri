@@ -68,6 +68,16 @@ describe("filling fields", () => {
     expect(fill(rules, { t: "\n   NEW\n  100円 200円 " }).title).toBe("¥100 ¥200");
   });
 
+  test("a rule that writes more than any article holds is refused", () => {
+    const t = "x".repeat(1_000_000);
+    expect(() =>
+      fill({ title: { from: "t", replace: [{ pattern: "x", with: "$&".repeat(9) }] } }, { t }),
+    ).toThrow("fields.title: replace made it longer than");
+    expect(() => fill({ title: { template: "{t}".repeat(9) } }, { t })).toThrow(
+      "fields.title: template made it longer than",
+    );
+  });
+
   test("without an origin the value of the feed is what is changed", () => {
     expect(fill({ title: { replace: [{ pattern: "From ", with: "" }] } }, {}).title).toBe(
       "the feed",
