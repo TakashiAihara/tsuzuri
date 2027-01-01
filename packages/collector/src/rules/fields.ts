@@ -171,20 +171,16 @@ function compileOrigin<Row>(
     return (row) => {
       let written = "";
       for (const part of parts) {
-        if (typeof part === "string") {
-          written += part;
-          continue;
-        }
-        const value = tidy(field, part(row, inside));
+        const value = typeof part === "string" ? part : tidy(field, part(row, inside));
         // Half a URL is worse than none.
         if (value === null) return null;
+        written += isAddress && typeof part !== "string" ? forAddress(value, written) : value;
         // A template can name the same long text many times.
-        if (written.length + value.length > MAX_LENGTH) {
+        if (written.length > MAX_LENGTH) {
           throw new RuleError(
             `fields.${field}: template made it longer than ${MAX_LENGTH} characters`,
           );
         }
-        written += isAddress ? forAddress(value, written) : value;
       }
       return written;
     };
