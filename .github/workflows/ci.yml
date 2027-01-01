@@ -82,6 +82,9 @@ jobs:
           docker run -d --name postgres --network host -e POSTGRES_PASSWORD=ci pgvector/pgvector:pg18
           for i in $(seq 1 60); do
             docker exec postgres pg_isready -h localhost -U postgres >/dev/null 2>&1 && break
+            if [ "$i" = 60 ]; then
+              echo "PostgreSQL did not become ready"; docker logs postgres; exit 1
+            fi
             sleep 1
           done
           mkdir -m 777 storage
