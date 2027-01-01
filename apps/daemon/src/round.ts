@@ -13,7 +13,7 @@ import { startParts } from "./startup.ts";
  * to, because its time is up or a step failed, is still waiting for the next.
  */
 
-const config = { ...loadConfig(), COLLECTOR_ENABLED: true, LOOPS_ENABLED: false };
+const config = { ...loadConfig(), LOOPS_ENABLED: false };
 
 const interrupted = new AbortController();
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -53,6 +53,8 @@ const parts = await startParts(config, over, { marks: false });
 
 const run = await ifFree(parts.sql, "round", async () => {
   await step("fetch", async () => {
+    // tsuzuri collect does it, and two collectors must not share a storage.
+    if (!config.COLLECTOR_ENABLED) return "off";
     const list = (await parts.subscriptions.list()).map(toCollectorSubscription);
     const { subscriptions, busy } = await parts.collector.tick(list, { aheadMs });
     if (busy) return "left to another process that is fetching";

@@ -183,6 +183,14 @@ describeIfDb("the daemon process", () => {
       expect(hits).toBe(1);
     }, 60_000);
 
+    test("with COLLECTOR_ENABLED=false a round does not fetch", async () => {
+      const { said, code } = await round({ COLLECTOR_ENABLED: "false" });
+      expect(said).toContain("fetch: off");
+      expect(code).toBe(0);
+      expect(hits).toBe(0);
+      expect(await fileStorage(dir).list("_state/")).toEqual([]);
+    }, 60_000);
+
     test("only one round runs at a time", async () => {
       const both = await Promise.all([round(), round()]);
       expect(both.map(({ code }) => code)).toEqual([0, 0]);
