@@ -41,9 +41,15 @@ export function searchTerms(input: string): string[] {
  * No writing has more, but a page can: putting them in order, which comparing
  * texts begins with, takes time by the square of how many there are. 40,000 on
  * one character kept PostgreSQL busy for seven seconds.
+ *
+ * The four characters named here are no marks yet: NFKC, which search_key()
+ * applies, makes them begin with one.
  */
 export function capMarks(text: string): string {
-  return text.replace(/(\p{M}{30})\p{M}+/gu, "$1");
+  return text.replace(
+    /([\p{M}\u0E33\u0EB3\uFF9E\uFF9F]{30})[\p{M}\u0E33\u0EB3\uFF9E\uFF9F]+/gu,
+    "$1",
+  );
 }
 
 /**
