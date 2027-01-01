@@ -17,8 +17,8 @@ jobs:
       issues: write
     uses: TakashiAihara/opencode-review/.github/workflows/review.yml@main
     with:
-      # Zen free tier, zero retention and not used for training (opencode Zen docs, 2026-11-19).
+      # Zen free tier, zero retention and not used for training (opencode Zen docs, 2027-01-01).
       # Free models are withdrawn without notice; that shows as this job failing.
-      model: opencode/deepseek-v4.1-flash-free
+      model: opencode/hy4-flash-free
     secrets:
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
