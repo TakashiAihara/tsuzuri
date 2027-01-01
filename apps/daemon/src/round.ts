@@ -1,5 +1,7 @@
 import { toCollectorSubscription } from "@tsuzuri/collector";
 
+import { createDatabase } from "@tsuzuri/db";
+
 import { loadConfig } from "./config.ts";
 import { ifFree } from "./lock.ts";
 import { startParts } from "./startup.ts";
@@ -49,9 +51,14 @@ async function step(name: string, work: () => Promise<string>): Promise<void> {
   }
 }
 
-const parts = await startParts(config, over, { marks: false });
+// On a connection of its own, so that a round that is not needed has not
+// prepared anything either.
+const locks = createDatabase({ url: config.DATABASE_URL, max: 1 });
+const ending = [() => locks.close()];
 
-const run = await ifFree(parts.sql, "round", async () => {
+const run = await ifFree(locks.sql, "round", async () => {
+  const parts = await startParts(config, over, { marks: false });
+  ending.unshift(() => parts.stop());
   await step("fetch", async () => {
     // tsuzuri collect does it, and two collectors must not share a storage.
     if (!config.COLLECTOR_ENABLED) return "off";
@@ -117,5 +124,5 @@ if (run && !run.done) console.error("another round is running; nothing to do");
 if (interrupted.signal.aborted) console.error("interrupted");
 else if (run && over.aborted) console.error(`stopped after ${config.ROUND_MAX_SECONDS} s`);
 // Whatever still hangs on a connection that is gone does not hold this up.
-await Promise.race([parts.stop().catch(() => undefined), Bun.sleep(10_000)]);
+await Promise.race([Promise.allSettled(ending.map((end) => end())), Bun.sleep(10_000)]);
 process.exit(failed ? 1 : 0);

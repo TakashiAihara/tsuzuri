@@ -706,6 +706,26 @@ describeIfDb("createEnrichmentService", () => {
     expect((await storedSummaries()).map((row) => row.itemId)).toEqual(["b3"]);
   });
 
+  test("a pass and a rerun in two processes spend from one hour", async () => {
+    for (const id of ["a", "b", "c", "d"]) await seedItem(id);
+    const { chat, asked } = stubChat(async (request) => {
+      await Bun.sleep(50);
+      return answerEachPrompt()(request);
+    });
+    const bound = { ENRICH_MAX_ITEMS_PER_HOUR: "3", ENRICH_CONCURRENCY: "1" };
+    const round = service(chat, bound).runPass();
+    while (asked.length === 0) await Bun.sleep(5);
+
+    // A pass does not wait, somebody's request does.
+    expect(await service(chat, bound).runPass()).toMatchObject({ items: 0, idle: true });
+    const since = new Date(Date.now() - 24 * 60 * 60_000);
+    const rerun = await service(chat, bound).runOver({ since, kind: "summary", force: false });
+
+    expect((await round).items).toBe(3);
+    expect(rerun.items).toBe(0);
+    expect(asked).toHaveLength(3);
+  });
+
   test("a pass with nothing left of the hourly bound is idle, not busy", async () => {
     // Otherwise the loop asks again every BUSY_INTERVAL_MS for the rest of the
     // hour, and each ask is two queries plus a ranking.

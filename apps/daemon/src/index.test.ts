@@ -198,6 +198,18 @@ describeIfDb("the daemon process", () => {
       expect(await count()).toBe(1);
     }, 60_000);
 
+    test("a round that is not needed prepares nothing", async () => {
+      slow = true;
+      const first = round({ ROUND_MAX_SECONDS: "4" });
+      await until(() => hits > 0);
+      const second = await round();
+      slow = false;
+      expect(second.said).toContain("another round is running");
+      expect(second.said).not.toContain("storage:");
+      expect(second.code).toBe(0);
+      expect((await first).code).toBe(0);
+    }, 60_000);
+
     test("a round out of time leaves the rest to the next one", async () => {
       slow = true;
       const cut = await round({ ROUND_MAX_SECONDS: "2" });
