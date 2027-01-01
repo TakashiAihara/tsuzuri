@@ -2,6 +2,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { BlockedTargetError, createFetcher, RobotsDisallowedError } from "./fetcher.ts";
+import { ROBOTS_MAX_BYTES } from "./robots.ts";
 
 /**
  * The fetcher, against a real server.
@@ -313,6 +314,17 @@ describe("robots.txt", () => {
     const own = fetcher();
     expect(await (await own(`${endless.url}/a`, init)).text()).toBe("page /a");
     await expect(own(`${endless.url}/private`, init)).rejects.toThrow(RobotsDisallowedError);
+  });
+
+  test("a line that is cut where the reading ends is no rule", async () => {
+    const start = "User-agent: *\nDisallow: /private\n";
+    const rule = "Disallow: /";
+    // What is read is the rule and nothing of the path after it.
+    const filler = `${"#".repeat(ROBOTS_MAX_BYTES - start.length - rule.length - 1)}\n`;
+    const { url } = site(saying(`${start}${filler}${rule}elsewhere\n`));
+    const get = fetcher();
+    expect(await (await get(`${url}/a`, init)).text()).toBe("page /a");
+    await expect(get(`${url}/private`, init)).rejects.toThrow(RobotsDisallowedError);
   });
 
   test("its crawl-delay sets the distance between requests", async () => {

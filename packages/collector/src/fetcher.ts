@@ -280,9 +280,13 @@ export function createFetcher(options: FetcherOptions): Fetcher {
         await response.body?.cancel().catch(() => {});
         return unreachable(`HTTP ${response.status}`);
       }
-      const text = response.ok
-        ? new TextDecoder().decode((await readBody(response, ROBOTS_MAX_BYTES)).bytes)
-        : "";
+      let text = "";
+      if (response.ok) {
+        const { bytes, complete } = await readBody(response, ROBOTS_MAX_BYTES);
+        text = new TextDecoder().decode(bytes);
+        // `Disallow: /private` cut to `Disallow: /` would close the whole site.
+        if (!complete) text = text.slice(0, Math.max(text.lastIndexOf("\n"), 0));
+      }
       if (!response.ok) await response.body?.cancel().catch(() => {});
       const rules = parseRobots(text, token);
       hostOf(new URL(origin).host).delays.set(
