@@ -282,6 +282,11 @@ function tidyCopy(node: HtmlElement, baseUrl: string): HtmlElement | null {
       const at = attrs.findIndex((attr) => attr.name === "src");
       if (at < 0) attrs.push({ name: "src", value: src });
       else attrs[at] = { name: "src", value: src };
+      // Browsers take `srcset` first, and would show the placeholder in it.
+      const setAt = attrs.findIndex((attr) => attr.name === "srcset");
+      const set = parseSet(attrs[setAt]?.value ?? "").filter(({ address }) => !isInline(address));
+      if (set.length > 0) attrs[setAt] = { name: "srcset", value: writeSet(set, baseUrl) };
+      else if (setAt >= 0) attrs.splice(setAt, 1);
     }
   }
   const copy = defaultTreeAdapter.createElement(node.tagName, node.namespaceURI, attrs);
