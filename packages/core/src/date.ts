@@ -250,22 +250,17 @@ function parseAbsolute(raw: string, assumeOffsetMinutes: number): Date | null {
     (abbrev) => TIMEZONE_ABBREVIATIONS[abbrev] ?? abbrev,
   );
 
-  const parsed = new Date(withNumericZone);
-  if (Number.isNaN(parsed.getTime()) || !saysYear(withNumericZone)) return null;
-  if (SAYS_ZONE.test(withNumericZone)) return parsed;
-  // "Aug 9, 2026 12:57" was read in the zone this process happens to run in.
-  // What it says on the clock is right; the zone is the assumed one.
-  return new Date(
-    Date.UTC(
-      parsed.getFullYear(),
-      parsed.getMonth(),
-      parsed.getDate(),
-      parsed.getHours(),
-      parsed.getMinutes(),
-      parsed.getSeconds(),
-    ) -
-      assumeOffsetMinutes * 60 * 1000,
-  );
+  if (!saysYear(withNumericZone)) return null;
+  if (SAYS_ZONE.test(withNumericZone)) return valid(new Date(withNumericZone));
+  // Left alone, the engine reads "Aug 9, 2026 12:57" in the zone this process
+  // happens to run in, where that time may not even exist. So it is told UTC,
+  // in the two ways it takes, and the assumed zone is applied to that.
+  const clock = valid(new Date(`${withNumericZone} UTC`)) ?? valid(new Date(`${withNumericZone}Z`));
+  return clock && new Date(clock.getTime() - assumeOffsetMinutes * 60 * 1000);
+}
+
+function valid(date: Date): Date | null {
+  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 /**
