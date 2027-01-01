@@ -70,6 +70,8 @@ async function callText(
   // The token may have run out. A refusal reached nobody, so asking again is
   // safe for a change as well.
   if (response.status === 401 && authorize) {
+    // Unread, it would hold on to its connection.
+    await response.body?.cancel();
     ({ response } = await send(options, path, init, authorization));
   }
   const text = await response.text();
