@@ -342,6 +342,14 @@ describeIfDb("item states", () => {
       expect(logged.join()).toContain("start the daemon once with SPOOL_ENABLED=true");
     });
 
+    test("so are those made with another storage, and how to have them read", async () => {
+      await mkdir(join(dir, "spool"));
+      await writeFile(join(dir, "spool", "item-state-0123456789ab.jsonl"), "{}\n");
+      await states.start();
+      expect(logged.join()).toContain("made with another TSUZURI_STORAGE");
+      expect(logged.join()).toContain("start the daemon once with SPOOL_ENABLED=true and run");
+    });
+
     test("a change that storage does not take is refused and not shown", async () => {
       let down = false;
       states = start({

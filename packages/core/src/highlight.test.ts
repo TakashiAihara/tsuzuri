@@ -114,6 +114,24 @@ describe("searchSnippet", () => {
     expect(searchSnippet("ﾡￂ", ["가"])).toBe(mark("ﾡￂ"));
   });
 
+  test("terms that overlap are marked as one", () => {
+    expect(searchSnippet("㍿の話", ["株式", "会社の話"])).toBe(mark("㍿の話"));
+    expect(searchSnippet("機械学習の話", ["機械学", "学習"])).toBe(`${mark("機械学習")}の話`);
+  });
+
+  test("a space that is not beside a word counts", () => {
+    expect(searchSnippet("صلىاللهعليهوسلم", ["ﷺ"])).toBeNull();
+    expect(searchSnippet("صلى الله عليه وسلم", ["ﷺ"])).toBe(mark("صلى الله عليه وسلم"));
+  });
+
+  test("letters and digits in turn take no longer than others", () => {
+    const term = `${"a1".repeat(5_000)}a2`;
+    const text = `${"a 1 ".repeat(5_000)}a 3 ${term}`;
+    const started = performance.now();
+    expect(searchSnippet(text, [term])).toContain(mark(term));
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   test("no match, no snippet", () => {
     expect(searchSnippet("Rust", ["Go"])).toBeNull();
     expect(searchSnippet("Rust", [])).toBeNull();
