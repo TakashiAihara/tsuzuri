@@ -201,7 +201,8 @@ export async function writeInterestProfile(
     (cluster) =>
       cluster.positiveWeight > 0 &&
       cluster.members > 0 &&
-      cluster.centroid.some((value) => value !== 0) &&
+      // As the halfvec that it is compared as, in which the smallest are zero.
+      cluster.centroid.some((value) => Math.f16round(value) !== 0) &&
       cluster.centroid.every((value) => Number.isFinite(value)),
   );
 

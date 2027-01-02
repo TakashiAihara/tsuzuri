@@ -174,7 +174,9 @@ describeIfDb("interest profile and scoring", () => {
         userId: DEFAULT_USER_ID,
         clusters: [
           { ordinal: 0, centroid: [0, 0, 0], positiveWeight: 1, skippedWeight: 0, members: 1 },
-          { ordinal: 1, centroid: [1, 0, 0], positiveWeight: 1, skippedWeight: 0, members: 1 },
+          // Zero once it is a halfvec.
+          { ordinal: 1, centroid: [1e-8, 0, 0], positiveWeight: 1, skippedWeight: 0, members: 1 },
+          { ordinal: 2, centroid: [1, 0, 0], positiveWeight: 1, skippedWeight: 0, members: 1 },
         ],
       });
       expect(written).toBe(1);
