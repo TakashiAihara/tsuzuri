@@ -439,6 +439,21 @@ describeIfDb("matching", () => {
     expect(await found("rus", ["Rust 1.90", "Rus"])).toEqual(["Rus"]);
   });
 
+  test("a second attempt is only made for a word that could go on", async () => {
+    const searches = async (term: string) => {
+      let count = 0;
+      const counted = createDatabase({ url: DATABASE_URL as string, max: 1 });
+      counted.sql.options.debug = (_connection, query) => {
+        if (query.includes("WITH text_arm")) count += 1;
+      };
+      await hybridSearch(counted.sql, { terms: [term], limit: 5, userId: DEFAULT_USER_ID });
+      await counted.close();
+      return count;
+    };
+    expect(await searches("存在しない語")).toBe(1);
+    expect(await searches("nonexistent")).toBe(2);
+  });
+
   test("a pasted page is one term, looked for to its last character", async () => {
     const { sql } = handle;
     await sql`DELETE FROM items`;

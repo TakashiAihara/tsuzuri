@@ -180,7 +180,9 @@ export async function hybridSearch(
     const query = await buildQuery(sql, options.terms, prefix);
     if (!query) break;
     const { hits, textMatched } = await runSearch(sql, options, query, nearest, prefix);
-    if (prefix || textMatched) return { mode, hits };
+    // Terms that do not end in a word would be looked for the same way again.
+    const last = prefix || !query.keys.some((key) => key.endsWith("\x1f"));
+    if (textMatched || last) return { mode, hits };
   }
   return { mode, hits: [] };
 }
