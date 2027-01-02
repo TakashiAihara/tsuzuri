@@ -116,7 +116,7 @@ fields:
   publishedAt: created_at
 ```
 
-The URL is `https://<endpoint>/<bucket>/<key>`. The secret access key is [named, not written](#keys-and-passwords): this rule needs `FETCH_SECRET_MY_BUCKET` and, in `FETCH_SECRET_MY_BUCKET_ORIGIN`, the endpoint. Whoever can add a subscription can read with that key whatever it opens, so make one that can only read, and only this bucket.
+The URL is `https://<endpoint>/<bucket>/<key>`, and the endpoint of Amazon is the one of the region, such as `https://s3.ap-northeast-1.amazonaws.com`. The secret access key is [named, not written](#keys-and-passwords): this rule needs `FETCH_SECRET_MY_BUCKET` and, in `FETCH_SECRET_MY_BUCKET_ORIGIN`, the endpoint. Whoever can add a subscription can read with that key whatever it opens, so make one that can only read, and only this bucket.
 
 | Setting | Meaning |
 | --- | --- |
