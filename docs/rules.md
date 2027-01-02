@@ -149,6 +149,7 @@ FETCH_SECRET_NEWS_ORIGIN=https://api.example.com     # the only site it is sent 
 - The second one is required. Whoever can add a subscription, an agent for example, could otherwise write a rule that sends your key to a server of their own.
 - A redirect to another site does not take the key along: one in a header is left out, and one in the address is not followed there.
 - Where the answer repeats the key, `***` is stored and shown in its place.
+- A Parquet file cannot be asked for over plain HTTP with a key, because a key could not be taken out of it. In a bucket it can, where the key itself is never sent.
 - For HTTP Basic, the value is the encoded `user:password`: `Authorization: "Basic ${NEWS}"`.
 - A header or parameter whose name says it carries a credential is refused with anything but a name in it. A key you write into `url` yourself is not noticed, and is recorded.
 
