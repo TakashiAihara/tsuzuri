@@ -52,28 +52,24 @@ $$;
 --
 -- A tsvector holds at most 1 MB and refuses more, which would keep the article
 -- from being stored at all. 100,000 characters stay below that whatever they
--- are, because each begins one gram of at most 8 bytes. Their key is up to three
--- times as long with its marks. Only the few characters that NFKC writes out as
--- many can make it longer, and those give few different grams; the cut is there
--- for the time they would take.
+-- are, because each begins one gram of at most 8 bytes. The few characters that
+-- NFKC writes out as many make a longer key, but always with the same grams.
 -- Words are cut at 64 characters for the same reason: a lexeme has a limit too.
 CREATE FUNCTION search_vector(key text) RETURNS tsvector
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
 AS $$
-DECLARE
-  body text := left(key, 300000);
 BEGIN
   RETURN array_to_tsvector(ARRAY(
     SELECT DISTINCT gram
     FROM (
       SELECT left(piece, 64) AS gram
-      FROM string_to_table(body, E'\x1f') WITH ORDINALITY AS pieces (piece, n)
+      FROM string_to_table(key, E'\x1f') WITH ORDINALITY AS pieces (piece, n)
       WHERE n % 2 = 0 AND piece <> ''
       UNION ALL
       SELECT CASE WHEN following IS NULL OR following IN (E'\x1f', ' ') THEN c ELSE c || following END
       FROM (
         SELECT c, lead(c) OVER (ORDER BY n) AS following
-        FROM string_to_table(regexp_replace(body, E'\x1f[^\x1f]*\x1f', E'\x1f', 'g'), NULL)
+        FROM string_to_table(regexp_replace(key, E'\x1f[^\x1f]*\x1f', E'\x1f', 'g'), NULL)
           WITH ORDINALITY AS chars (c, n)
       ) neighbours
       WHERE c NOT IN (E'\x1f', ' ')
