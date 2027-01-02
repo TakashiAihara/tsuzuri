@@ -367,13 +367,14 @@ export async function suggestionsForReview(
  * computed here: automatic pruning would delete the comparison the key exists to
  * make possible (D27). Naming nothing therefore keeps nothing.
  *
- * That is now, so that it also covers answers that storage has and that are not
- * here yet. One may be from a clock ahead of this one, and storage has times to
- * the millisecond.
+ * `toCome` are those of answers that are not in the table yet, each with its
+ * last one. The time is now, or after the last answer where that is from a clock
+ * ahead of this one. Storage has times to the millisecond.
  */
 export async function prunableEnrichments(
   sql: postgres.Sql,
   keep: ReadonlyArray<{ model: string; promptVersion: string }>,
+  toCome: ReadonlyArray<{ model: string; promptVersion: string; at: Date }> = [],
 ): Promise<{ model: string; promptVersion: string; at: Date }[]> {
   const models = keep.map((entry) => entry.model);
   const promptVersions = keep.map((entry) => entry.promptVersion);
@@ -381,7 +382,16 @@ export async function prunableEnrichments(
   const rows = await sql<{ model: string; promptVersion: string; at: string }[]>`
     SELECT model, prompt_version AS "promptVersion",
            greatest(now(), max(created_at)) + interval '1 millisecond' AS at
-    FROM enrichments e
+    FROM (
+      SELECT model, prompt_version, created_at FROM enrichments
+      UNION ALL
+      SELECT model, prompt_version, at::timestamptz
+      FROM unnest(
+        ${toCome.map((one) => one.model)}::text[],
+        ${toCome.map((one) => one.promptVersion)}::text[],
+        ${toCome.map((one) => one.at.toISOString())}::text[]
+      ) AS t (model, prompt_version, at)
+    ) e
     WHERE NOT EXISTS (
       SELECT 1
       FROM unnest(${models}::text[], ${promptVersions}::text[]) AS keep (model, prompt_version)

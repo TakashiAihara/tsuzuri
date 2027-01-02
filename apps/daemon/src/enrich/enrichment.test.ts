@@ -1370,7 +1370,7 @@ describeIfDb("createEnrichmentService", () => {
     expect(pruned.reduce((sum, count) => sum + count, 0)).toBe(1);
   });
 
-  test("a rerun or a prune is refused until what storage has is loaded, where the daemon loads it", async () => {
+  test("a rerun is refused until what storage has is loaded, where the daemon loads it", async () => {
     await seedItem("a");
     const { chat, asked } = stubChat(answerEachPrompt());
     const before = (overrides: Record<string, string>) =>
@@ -1385,7 +1385,6 @@ describeIfDb("createEnrichmentService", () => {
     const run = { since, kind: "summary" as const, force: false };
 
     await expect(before({}).runOver(run)).rejects.toThrow("still being loaded");
-    await expect(before({}).prune()).rejects.toThrow("still being loaded");
     expect(asked).toHaveLength(0);
     // A round does the loading there, and this daemon would never be ready.
     await before({ LOOPS_ENABLED: "false" }).runOver(run);

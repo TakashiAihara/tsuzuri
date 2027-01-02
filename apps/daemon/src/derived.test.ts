@@ -366,12 +366,15 @@ describeIfDb("what the models made", () => {
     const first = start();
     await first.loads.load();
     for (const item of [A, C]) await summarise(item, "old", "summary.v0");
+    // Nothing in PostgreSQL will show that there is this one.
+    await summarise(C, "older", "summary.v00");
+    await summarise(C, "new");
     await first.loads.rebuild();
     await newDatabase();
     await loadAround(SECOND, async ({ derived }) => {
-      expect(await derived.prune([])).toBe(1);
+      expect(await derived.prune([{ model: "chat", promptVersion: "summary.v1" }])).toBe(1);
     });
-    expect(await summaries()).toEqual({});
+    expect(await summaries()).toEqual({ "c summary.v1": "new" });
   });
 
   describe("starting over with the embeddings", () => {
@@ -442,6 +445,51 @@ describeIfDb("what the models made", () => {
       await ingestion.loads.load();
       expect(ingestion.derived.isCaughtUp()).toBe(true);
       expect(await embeddings()).toEqual({ a: [1, 2, 3] });
+    });
+
+    test("stopping ends the loading between two objects, and it goes on later", async () => {
+      const ingestion = start();
+      await ingestion.loads.load();
+      await embed(A, 1, 2, 3);
+      await restart(ingestion, { ...SPACE, model: "another" });
+      const stop = new AbortController();
+      const { get } = storage;
+      storage.get = async (key) => {
+        stop.abort();
+        return get(key);
+      };
+      const clear = async () => {
+        await rebuildItemEmbeddings(handle.sql, 3);
+        await writeEmbeddingModel(handle.sql, SPACE);
+      };
+      expect(await ingestion.derived.restartEmbeddings(SPACE, clear, stop.signal)).toBe(false);
+      expect(ingestion.derived.isCaughtUp()).toBe(false);
+      expect(await embeddings()).toEqual({});
+      storage.get = get;
+      await ingestion.loads.load();
+      expect(await embeddings()).toEqual({ a: [1, 2, 3] });
+    });
+
+    test("having loaded them does not mean that the answers are there", async () => {
+      const first = start();
+      await first.loads.load();
+      await summarise(A, "a");
+      await embed(A, 1, 2, 3);
+      await first.loads.rebuild();
+      await newDatabase({ ...SPACE, model: "another" });
+      const next = start();
+      const { list } = storage;
+      storage.list = async (prefix) => {
+        if (prefix.startsWith("derived/")) throw new Error("no route");
+        return list(prefix);
+      };
+      await next.loads.load();
+      storage.list = list;
+      expect(await restart(next, SPACE)).toBe(true);
+      expect(await embeddings()).toEqual({ a: [1, 2, 3] });
+      expect(next.derived.isCaughtUp()).toBe(false);
+      await next.loads.load();
+      expect(next.derived.isCaughtUp()).toBe(true);
     });
 
     test("a load that is under way does not mix in the old model's", async () => {

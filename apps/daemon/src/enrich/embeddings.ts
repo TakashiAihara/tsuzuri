@@ -294,6 +294,7 @@ export function createEmbeddingService(deps: {
           dimensions: probed,
         };
         dimensions = probed;
+        giveUp.signal.throwIfAborted();
 
         // Otherwise the next load goes on with it, and then the worker or a round.
         while (cleared.result) {

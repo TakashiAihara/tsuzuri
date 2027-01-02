@@ -19,6 +19,7 @@ import {
 } from "@tsuzuri/db";
 import {
   type DerivedKeys,
+  type DiscardedEnrichments,
   discardEmbeddings,
   discardEnrichments,
   type EmbeddingSpace,
@@ -86,6 +87,7 @@ export function createDerived(deps: DerivedDeps) {
     keys: readonly string[],
     read: (key: string) => Promise<Apply>,
     allItems: boolean,
+    giveUp = signal,
   ): Promise<{ done: boolean; rows: number }> => {
     const total = { done: true, rows: 0 };
     for (let start = 0; start < keys.length; start += READ_AHEAD) {
@@ -100,7 +102,7 @@ export function createDerived(deps: DerivedDeps) {
         ),
       );
       for (const [index, apply] of readable.entries()) {
-        if (signal?.aborted) return { ...total, done: false };
+        if (giveUp?.aborted) return { ...total, done: false };
         if (!apply) continue;
         const key = some[index] as string;
         await sql.begin(async (tx) => {
@@ -147,10 +149,31 @@ export function createDerived(deps: DerivedDeps) {
     keys.filter((key) => key.startsWith(embeddingsPrefix(space)));
 
   /** As the loader, which is alone. So the model stays the one that this reads. */
-  const loadEmbeddingObjects = async (keys: readonly string[], allItems: boolean) => {
+  const loadEmbeddingObjects = async (
+    keys: readonly string[],
+    allItems: boolean,
+    giveUp?: AbortSignal,
+  ) => {
     const space = await readEmbeddingModel(sql);
     if (!space) return { done: true, rows: 0 };
-    return loadObjects(await pendingOf(under(space, keys)), embeddingsIn(space), allItems);
+    return loadObjects(await pendingOf(under(space, keys)), embeddingsIn(space), allItems, giveUp);
+  };
+
+  /** The models and prompts of answers that storage has and PostgreSQL does not. */
+  const combinationsToCome = async (): Promise<DiscardedEnrichments[]> => {
+    const found = new Map<string, DiscardedEnrichments>();
+    for (const key of await pendingOf((await listDerived(storage)).enrichments)) {
+      const { rows } = await readEnrichments(storage, key).catch((error: unknown) => {
+        if (error instanceof UnreadableObjectError) return { rows: [] };
+        throw error;
+      });
+      for (const { model, promptVersion, createdAt: at } of rows) {
+        const id = JSON.stringify([model, promptVersion]);
+        const known = found.get(id);
+        if (!known || known.at < at) found.set(id, { model, promptVersion, at });
+      }
+    }
+    return [...found.values()];
   };
 
   const load = async (keys: DerivedKeys, allItems: boolean): Promise<void> => {
@@ -265,7 +288,8 @@ export function createDerived(deps: DerivedDeps) {
 
     /**
      * Delete every answer that is not from one of these, for good. Recorded in
-     * storage first: one that is gone here and comes back was not deleted.
+     * storage first: one that is gone here and comes back was not deleted. That
+     * goes for those that are still to be loaded, too.
      */
     prune: (
       keep: ReadonlyArray<{ model: string; promptVersion: string }>,
@@ -275,7 +299,7 @@ export function createDerived(deps: DerivedDeps) {
         sql,
         "derived",
         async () => {
-          const going = await prunableEnrichments(sql, keep);
+          const going = await prunableEnrichments(sql, keep, await combinationsToCome());
           if (going.length === 0) return 0;
           const key = await discardEnrichments(storage, going, now());
           return sql.begin(async (tx) => {
@@ -325,17 +349,21 @@ export function createDerived(deps: DerivedDeps) {
           await clear();
           if (!anew) await forgetLoadedObjects(sql, place);
           if (anew || stored.length === 0) return true;
+          const wasCaughtUp = caughtUp;
           caughtUp = false;
           unfinished = true;
           // What fails from here on is made up for by the next load. Failing the
           // reindex would have somebody ask for it again.
-          const loaded = await loadEmbeddingObjects(stored, false).catch((error: unknown) => {
-            log(`embeddings that this model made before could not be loaded: ${describe(error)}`);
-            return null;
-          });
-          if (!loaded) return false;
+          const loaded = await loadEmbeddingObjects(stored, false, giveUp).catch(
+            (error: unknown) => {
+              log(`embeddings that this model made before could not be loaded: ${describe(error)}`);
+              return null;
+            },
+          );
+          if (!loaded || giveUp?.aborted) return false;
           log(`loaded ${loaded.rows} embeddings that this model made before`);
-          caughtUp = true;
+          // There may be answers that are still to come.
+          caughtUp = wasCaughtUp;
           return true;
         },
         giveUp,

@@ -966,8 +966,6 @@ export function createEnrichmentService(deps: {
           "there is no current combination to keep: set CHAT_PROVIDER first",
         );
       }
-      // What to delete is found among the answers that are here.
-      refuseWhileLoading();
       const keep = Object.values(PROMPT_VERSIONS).map((promptVersion) => ({
         model: chat.model,
         promptVersion,
