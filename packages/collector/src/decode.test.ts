@@ -70,6 +70,7 @@ describe("decodePage", () => {
 
   test.each([
     `<meta charset=Shift_JIS>`,
+    `<meta charset=Shift_JIS/>`,
     `<META content="text/html; charset=Shift_JIS" http-equiv="Content-Type">`,
     `<meta http-equiv="Content-Type" content="text/html; charset='Shift_JIS'">`,
     `<meta name="description" content="a > b"><meta charset="Shift_JIS">`,

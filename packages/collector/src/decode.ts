@@ -106,7 +106,8 @@ function metaCharsets(head: string): string[] {
     if ("tagName" in node && node.tagName === "meta") {
       const attributes = new Map(node.attrs.map(({ name, value }) => [name, value.trim()]));
       const declared =
-        attributes.get("charset") ||
+        // `charset=Shift_JIS/>` has the slash in the value.
+        /[\w:.-]+/.exec(attributes.get("charset") ?? "")?.[0] ||
         (attributes.get("http-equiv")?.toLowerCase() === "content-type"
           ? charsetOf(attributes.get("content"))
           : undefined);
