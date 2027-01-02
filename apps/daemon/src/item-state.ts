@@ -123,10 +123,14 @@ export function createItemStates(deps: ItemStatesDeps) {
    * to know, so they are only pointed out.
    */
   const reportOtherSpools = async (): Promise<void> => {
-    const names = await readdir(spoolDir).catch((error: unknown) => {
-      // Without a spool there is usually no directory either.
-      if (!spooled) return [];
-      throw error;
+    const names = await readdir(spoolDir).catch((error: NodeJS.ErrnoException) => {
+      if (spooled) throw error;
+      // Without a spool there is usually no directory either. One that cannot be
+      // read is no reason not to start, but there may be marks in it.
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") {
+        log(`cannot tell whether ${spoolDir} holds marks from before: ${error.message}`);
+      }
+      return [];
     });
     for (const name of names) {
       if ((spooled && name === spoolName) || !/^item-state-[0-9a-f]{12}\.jsonl$/.test(name))
