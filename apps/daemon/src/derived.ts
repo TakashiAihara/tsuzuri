@@ -80,8 +80,8 @@ export function createDerived(deps: DerivedDeps) {
 
   /**
    * Put these objects into PostgreSQL. False when there is more to do. An object
-   * that makes no sense is left out and named every time: its rows can be made
-   * again, and the others are worth having.
+   * that makes no sense, to this or to PostgreSQL, is left out and named every
+   * time: its rows can be made again, and the others are worth having.
    */
   const loadObjects = async (
     keys: readonly string[],
@@ -105,14 +105,20 @@ export function createDerived(deps: DerivedDeps) {
         if (giveUp?.aborted) return { ...total, done: false };
         if (!apply) continue;
         const key = some[index] as string;
-        await sql.begin(async (tx) => {
-          const { rows, missing } = await apply(tx);
+        try {
+          const { rows, missing } = await sql.begin(async (tx) => {
+            const applied = await apply(tx);
+            // Without the articles they are about there is nothing to put them
+            // on. When more articles are to come, so is this object again.
+            if (applied.missing === 0 || allItems) await markLoaded(tx, key, applied.rows);
+            return applied;
+          });
           total.rows += rows - missing;
-          // Without the articles they are about there is nothing to put them
-          // on. When more articles are to come, so is this object again.
-          if (missing === 0 || allItems) await markLoaded(tx, key, rows);
-          else total.done = false;
-        });
+          if (missing > 0 && !allItems) total.done = false;
+        } catch (error) {
+          if (!isAboutData(error)) throw error;
+          log(`${key}: PostgreSQL does not take it: ${describe(error)}; left out`);
+        }
       }
     }
     return total;
@@ -369,6 +375,15 @@ export function createDerived(deps: DerivedDeps) {
         giveUp,
       ),
   };
+}
+
+/**
+ * Whether PostgreSQL refused a value, which it will do again, and not because
+ * it is going away or busy. SQLSTATE classes 22 and 23.
+ */
+function isAboutData(error: unknown): boolean {
+  const code = error instanceof Error && "code" in error ? error.code : null;
+  return typeof code === "string" && /^2[23][0-9A-Z]{3}$/.test(code);
 }
 
 function describe(error: unknown): string {

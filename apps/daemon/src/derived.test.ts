@@ -20,6 +20,7 @@ import {
   ITEM_SCHEMA_VERSION,
   listDerived,
   type Storage,
+  writeEnrichments,
   writeParquet,
 } from "@tsuzuri/store";
 
@@ -553,6 +554,29 @@ describeIfDb("what the models made", () => {
     expect(second.derived.isCaughtUp()).toBe(true);
     expect(await embeddings()).toEqual({ a: [1, 2, 3] });
     expect(await summaries()).toEqual({});
+  });
+
+  test("so does one that PostgreSQL does not take", async () => {
+    const first = start();
+    await first.loads.load();
+    await summarise(A, "a");
+    await embed(A, 1, 2, 3);
+    // Valid JSON, but no text in PostgreSQL can hold it.
+    const row = { itemId: B, kind: "summary" as const, model: "chat", createdAt: new Date() };
+    const content = { summary: "b\u0000" };
+    await writeEnrichments(
+      storage,
+      [{ ...row, promptVersion: "summary.v1", content }],
+      new Date("2026-11-01"),
+    );
+    await first.loads.rebuild();
+    await newDatabase();
+    const second = start();
+    await second.loads.load();
+    expect(logged.join("\n")).toMatch(/PostgreSQL does not take it: .*left out/);
+    expect(second.derived.isCaughtUp()).toBe(true);
+    expect(await embeddings()).toEqual({ a: [1, 2, 3] });
+    expect(await summaries()).toEqual({ "a summary.v1": "a" });
   });
 
   test("while the storage does not give it, no model is asked for it again", async () => {
