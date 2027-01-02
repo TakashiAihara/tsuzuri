@@ -363,8 +363,9 @@ export function createTagging(deps: JournalDeps) {
 
     /**
      * Take an operation back: everything it changed is as it was before, except
-     * for what was changed again since. A tag it made stays when something else
-     * has come under it.
+     * for what was changed again since. A tag it made stays when a person has put
+     * it on something else. What a model put it on does not keep it: the model
+     * only did because the tag was there, and does again if this is undone.
      */
     undo: (op: string) =>
       operate(async (tx, tags) => {

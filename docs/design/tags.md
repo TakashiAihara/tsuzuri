@@ -35,7 +35,7 @@ A label is something else: a value a subscription carries, with no id (parquet-s
 
 A row in `tags` and in `tag_decisions` keeps what it held before its last operation, and which one that was. Undoing an operation puts that back, as new events, on every row whose last operation it still is. What was changed again since is left alone, and undoing twice does nothing the second time. Undoing the undoing does the first thing again.
 
-A tag that the operation made goes away with it, unless something else has come under it since.
+A tag that the operation made goes away with it, unless a person has put it on something else since. What a model put it on does not keep it: the model only did because the tag was there, and that comes back with the tag if the undoing is undone.
 
 `before` is derived from the events like the rest of the row, so undoing works the same after a rebuild. When compaction (step 5 of the migration) drops the events that a snapshot covers, the snapshot has to keep `op` and `before`.
 
