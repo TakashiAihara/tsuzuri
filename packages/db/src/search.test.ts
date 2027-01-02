@@ -389,7 +389,7 @@ describeIfDb("matching", () => {
   });
 
   /** Which of the texts the term finds, asking the index and then every row. */
-  async function found(term: string, texts: string[]): Promise<string[]> {
+  async function found(term: string | string[], texts: string[]): Promise<string[]> {
     const { sql } = handle;
     await sql`DELETE FROM items`;
     for (const text of texts) {
@@ -403,7 +403,7 @@ describeIfDb("matching", () => {
       const { hits } = await sql.begin(async (tx) => {
         await tx.unsafe(`SET LOCAL ${scan} = off`);
         return hybridSearch(tx as unknown as typeof sql, {
-          terms: [term],
+          terms: [term].flat(),
           limit: 50,
           userId: DEFAULT_USER_ID,
         });
@@ -468,12 +468,22 @@ describeIfDb("matching", () => {
     expect(await found("rus", ["Rust 1.90", "Rus"])).toEqual(["Rus"]);
   });
 
+  test("an unfinished word is not hidden by another that is whole", async () => {
+    const articles = ["Rust 1.90", "sourdough", "Rustic"];
+    expect(await found(["rust", "sourd"], articles)).toEqual(["Rust 1.90", "sourdough"]);
+    expect(await found(["sourd", "rust"], articles)).toEqual(["Rust 1.90", "sourdough"]);
+    expect(await found(["Rust", "RUST", "sourd", "SOURD"], articles)).toEqual([
+      "Rust 1.90",
+      "sourdough",
+    ]);
+  });
+
   test("a second attempt is only made for a word that could go on", async () => {
     const searches = async (term: string) => {
       let count = 0;
       const counted = createDatabase({ url: DATABASE_URL as string, max: 1 });
       counted.sql.options.debug = (_connection, query) => {
-        if (query.includes("WITH text_arm")) count += 1;
+        if (query.includes("text_arm AS")) count += 1;
       };
       await hybridSearch(counted.sql, { terms: [term], limit: 5, userId: DEFAULT_USER_ID });
       await counted.close();
