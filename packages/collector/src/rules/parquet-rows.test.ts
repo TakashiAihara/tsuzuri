@@ -30,6 +30,12 @@ const FIXTURE = new URL("../fixtures/articles.parquet", import.meta.url);
  */
 const VALUES = new URL("../fixtures/values.parquet", import.meta.url);
 
+/**
+ * Written by hyparquet-writer from one row, with the list `names` marked by its
+ * logical type alone, which no converted type goes with.
+ */
+const LIST = new URL("../fixtures/logical-list.parquet", import.meta.url);
+
 const FIELDS = {
   url: { template: "https://example.com/{id}" },
   title: "title",
@@ -83,7 +89,7 @@ describe("a table in Parquet", () => {
       url: "https://example.com/1234567890123456789",
       title: "First one",
       author: "Ada",
-      publishedAtRaw: "2026-12-30T01:00:00.000Z",
+      publishedAtRaw: "2026-12-30T01:00:00.123Z",
       imageUrl: "https://example.com/1.png",
       summary: "O'Neil",
     });
@@ -130,8 +136,8 @@ describe("a table in Parquet", () => {
       prices: ["1.50", null],
       hash: "deadbeef",
       text: "日本",
-      times: { here: "2026-12-30T09:00:00", moment: "2026-12-30T09:00:00.000Z" },
-      by_name: { a: "2026-12-30T09:00:00" },
+      times: { here: "2026-12-30T09:00:00.000", moment: "2026-12-30T09:00:00.000Z" },
+      by_name: { a: "2026-12-30T09:00:00.000" },
     });
   });
 
@@ -142,6 +148,11 @@ describe("a table in Parquet", () => {
         ?.publishedAtRaw;
     expect(await dated("day")).toBe("2026-12-29T15:00:00.000Z");
     expect(await dated("moment")).toBe("2026-12-30T01:00:00.000Z");
+  });
+
+  test("a list that is only said to be one in the newer way is a list", async () => {
+    const [item] = await items([await readFile(LIST)], { url: "id", title: "names[1]" });
+    expect(item?.title).toBe("b");
   });
 
   test("several files are one table, and an older one may lack a column", async () => {

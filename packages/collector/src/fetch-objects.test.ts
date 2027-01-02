@@ -289,6 +289,10 @@ describe("an address with a *", () => {
     expect((await failure("/bucket/*.json")).error).toBe(
       "the bucket could not be listed: HTTP 403 (AccessDenied)",
     );
+    broken = new Response("<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>");
+    expect((await failure("/bucket/*.json")).error).toBe(
+      "the bucket could not be listed: there is more, and no way to it",
+    );
     broken = new Response("<title>Welcome</title>");
     expect((await failure("/bucket/*.json")).error).toBe(
       "the bucket could not be listed: the answer is no listing",

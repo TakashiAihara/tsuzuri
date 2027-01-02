@@ -202,7 +202,7 @@ export type S3Fetch = z.infer<typeof s3Schema>;
 /** HTTP is what is meant when nothing is said. */
 const fetchSchema = z.preprocess(
   (value) =>
-    typeof value === "object" && value !== null && !("type" in value)
+    typeof value === "object" && value !== null && !Array.isArray(value) && !("type" in value)
       ? { type: "http", ...value }
       : value,
   z.discriminatedUnion("type", [

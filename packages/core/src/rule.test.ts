@@ -100,6 +100,7 @@ describe("a rule for a bucket", () => {
 
   test("a way of fetching there is not is refused, and a feed has only one", () => {
     expect(pageRuleSchema.safeParse(rule({ type: "ftp" })).success).toBe(false);
+    expect(pageRuleSchema.safeParse({ ...rule({}), fetch: [] }).success).toBe(false);
     expect(feedRuleSchema.safeParse({ fetch: { type: "s3" } }).success).toBe(false);
   });
 });

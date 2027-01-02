@@ -209,7 +209,11 @@ async function list(
       if (fits(object.key, pieces) && isAddressable(object.key)) found.push(object);
     }
     token = valueIn(xml, "NextContinuationToken");
-    if (valueIn(xml, "IsTruncated") !== "true" || token === null) return found;
+    if (valueIn(xml, "IsTruncated") !== "true") return found;
+    // Not taken for the end: the newest may be in what is left.
+    if (token === null) {
+      return failed("the bucket could not be listed: there is more, and no way to it", true);
+    }
   }
   return failed(
     `more than ${MAX_PAGES * MAX_PAGE_OBJECTS} objects start with "${pieces[0]}"; write more of the name before the first *`,

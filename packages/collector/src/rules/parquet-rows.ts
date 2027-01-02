@@ -105,6 +105,11 @@ async function readTable(
         `there are more than ${MAX_ROWS} rows, which is not read; subscribe to smaller files, or fewer of them`,
       );
     }
+    for (const element of metadata.schema) {
+      const type = element.logical_type?.type;
+      // The old way to say it, which a writer may leave out, is the one that is read.
+      if (type === "LIST" || type === "MAP") element.converted_type = type;
+    }
     const scales = takeDecimals(metadata.schema);
     const top = parquetSchema(metadata).children;
     const read = top.filter(({ element }) => wanted?.has(element.name) ?? true);
@@ -219,7 +224,7 @@ function asJson(value: unknown, column: SchemaTree | undefined, scales: Scales):
     const written = value.toISOString();
     const type = element?.logical_type;
     // As a clock on some wall showed it. Which zone that was is for the rule to say.
-    return type?.type === "TIMESTAMP" && !type.isAdjustedToUTC ? written.slice(0, 19) : written;
+    return type?.type === "TIMESTAMP" && !type.isAdjustedToUTC ? written.slice(0, -1) : written;
   }
   if (value instanceof Uint8Array) {
     return element?.type === "BYTE_ARRAY" ? textOrHex(value) : Buffer.from(value).toString("hex");
