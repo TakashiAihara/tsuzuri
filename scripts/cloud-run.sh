@@ -13,7 +13,6 @@
 # Keys are never in the file, in an argument or on the screen: they are asked
 # for once and kept in Secret Manager.
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 say() { printf '\n== %s\n' "$*" >&2; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -35,6 +34,9 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$settings" ] || fail "name the file with the settings; see docs/cloud-run.md"
 [ -f "$settings" ] || fail "$settings does not exist"
+settings=$(cd "$(dirname "$settings")" && pwd)/$(basename "$settings")
+# What is built is the checkout this script is in.
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # ---- The settings ----------------------------------------------------------
 
@@ -67,7 +69,10 @@ while IFS= read -r line || [ -n "$line" ]; do
       value=${value%"${value##*[! $tab]}"} ;;
   esac
   case "$name" in
-    FETCH_SECRET_*_ORIGIN) ;;
+    FETCH_SECRET_*_ORIGIN)
+      # The daemon would not start with another.
+      [[ $name =~ ^FETCH_SECRET_[A-Z][A-Z0-9_]*_ORIGIN$ && $name != *_ORIGIN_ORIGIN ]] ||
+        fail "$name: the name of a key is capitals, digits and underscores, and does not end in _ORIGIN" ;;
     DATABASE_URL | *_API_KEY | AWS_*KEY* | AWS_SESSION_TOKEN | FETCH_SECRET_*)
       fail "take $name out of $settings: keys are asked for, not read from a file" ;;
     LOOPS_ENABLED | SPOOL_ENABLED | HOST | PORT)
@@ -86,7 +91,8 @@ setting() { sed -n "s/^$1: \"\(.*\)\"\$/\1/p" "$work/settings.yaml"; }
 is_on() { case "$(setting "$1")" in '' | none) return 1 ;; esac; }
 
 case "$(setting TSUZURI_STORAGE)" in
-  s3://?*) ;;
+  s3://*/* | s3://) fail "$settings has to say TSUZURI_STORAGE=s3://<bucket>, with nothing behind it" ;;
+  s3://*) ;;
   *) fail "$settings has to say TSUZURI_STORAGE=s3://<bucket>" ;;
 esac
 [ -n "$(setting AWS_ENDPOINT_URL_S3)" ] || fail "AWS_ENDPOINT_URL_S3 is missing in $settings"
@@ -353,7 +359,9 @@ Done. In a browser:
   $url/ui/
 
 If Google says there that the client is invalid, the ID or the secret was not
-right: start this again with --new-sign-in.
+right: start this again with --new-sign-in. If it says that the app is being
+tested, add your address as a test user:
+https://console.cloud.google.com/auth/audience?project=$project
 
 For the CLI and the MCP server, where gcloud is signed in as $account:
 

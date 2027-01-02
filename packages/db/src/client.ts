@@ -21,8 +21,10 @@ export type CreateDatabaseOptions = {
  * `require` becomes what does give that proof: a certificate that is checked.
  */
 export function forDriver(url: string): string {
-  const [base = "", query] = url.split("?", 2);
-  const params = new URLSearchParams(query);
+  const start = url.indexOf("?");
+  if (start < 0) return url;
+  const base = url.slice(0, start);
+  const params = new URLSearchParams(url.slice(start + 1));
   const binding = params.get("channel_binding");
   if (binding === null) return url;
   params.delete("channel_binding");

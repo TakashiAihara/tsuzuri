@@ -8,6 +8,11 @@ test.each([
   ["what Neon hands out", "?sslmode=require&channel_binding=require", "?sslmode=verify-full"],
   ["binding without TLS named", "?channel_binding=require", "?sslmode=verify-full"],
   ["binding that is only preferred", "?sslmode=require&channel_binding=prefer", "?sslmode=require"],
+  [
+    "a question mark in a value",
+    "?channel_binding=disable&application_name=a?b",
+    "?application_name=a%3Fb",
+  ],
   ["nothing else in the string", "?channel_binding=disable", ""],
   [
     "no binding",

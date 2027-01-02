@@ -23,6 +23,7 @@ case "$*" in
   "iap settings get"*) echo "$SIGN_IN" ;;
   "run services list"*) [ -z "$EXISTS" ] || printf 'other\tus-east1\ntsuzuri\t%s\n' "$EXISTS" ;;
   "run jobs executions list"*) [ -e "$DIR/asked" ] || echo "$RUNNING"; touch "$DIR/asked" ;;
+  "builds submit ."*) pwd > "$DIR/built" ;;
   "auth print-access-token") echo access-token ;;
   "secrets versions list"*state=ENABLED*) [ -z "$EXISTS" ] || echo 2 ;;
   "secrets versions list"*) echo 2; echo 1 ;;
@@ -68,12 +69,14 @@ async function run(
     settings = SETTINGS,
     env = {},
     args = [],
-  }: { settings?: string; env?: Record<string, string>; args?: string[] } = {},
+    file = join(dir, "cloud-run.env"),
+  }: { settings?: string; env?: Record<string, string>; args?: string[]; file?: string } = {},
 ) {
   await writeFile(join(dir, "cloud-run.env"), settings);
   const child = Bun.spawn(
-    [join(import.meta.dir, "cloud-run.sh"), "--project", "p", ...args, join(dir, "cloud-run.env")],
+    [join(import.meta.dir, "cloud-run.sh"), "--project", "p", ...args, file],
     {
+      cwd: dir,
       env: {
         PATH: `${join(dir, "bin")}:${process.env.PATH}`,
         DIR: dir,
@@ -133,6 +136,13 @@ test("sets up an empty project without showing a key to anyone", async () => {
   // Nobody is let in before the sign-in is there.
   expect(result.calls).not.toContain(" --allow-unauthenticated");
   expect(result.calls).toMatch(/run deploy tsuzuri .*--no-allow-unauthenticated --iap/);
+});
+
+test("finds the settings where it was started, and builds its own checkout", async () => {
+  const env = { EXISTS: "us-west1", ORGANIZATION: "organization" };
+  const result = await run("", { env, file: "./cloud-run.env" });
+  expect(result.code).toBe(0);
+  expect(await result.read("built")).toBe(`${join(import.meta.dir, "..")}\n`);
 });
 
 test("starts nothing while another installation may be fetching", async () => {
@@ -228,6 +238,8 @@ test.each([
   ["a setting that is fixed here", `${SETTINGS}LOOPS_ENABLED=true\n`, "take LOOPS_ENABLED out"],
   ["a line that says nothing", `${SETTINGS}hidden\n`, "line 9 of"],
   ["the same setting twice", `${SETTINGS}TSUZURI_STORAGE=s3://b\n`, "twice"],
+  ["a name for a key that the daemon refuses", "FETCH_SECRET_shop_ORIGIN=https://x\n", "capitals"],
+  ["a path in the bucket", "TSUZURI_STORAGE=s3://news/feeds\n", "nothing behind it"],
   ["a directory for storage", "TSUZURI_STORAGE=file://./data\n", "TSUZURI_STORAGE=s3://"],
 ])("refuses a file with %s before it touches the project", async (_, settings, message) => {
   const result = await run("", { settings });
