@@ -96,12 +96,11 @@ describe("searchSnippet", () => {
     ["👩‍💻", "an emoji of several"],
     ["ｶﾞ", "a voicing mark"],
   ])("does not cut %s, %s, in half at either end", (character) => {
-    const plain = (html: string | null) => html?.replaceAll(/<[^>]+>/g, "");
     for (let n = 0; n < 8; n++) {
       const before = character.repeat(20) + "。".repeat(n);
       const after = "。".repeat(n) + character.repeat(40);
-      const shown = plain(searchSnippet(`${before}本題${after}`, ["本題"])) ?? "";
-      const [left, right] = shown.split("本題") as [string, string];
+      const shown = searchSnippet(`${before}本題${after}`, ["本題"]) as string;
+      const [left, right] = shown.split(mark("本題")) as [string, string];
       expect(left.replaceAll(character, "")).toBe("。".repeat(n));
       expect(right.replaceAll(character, "")).toBe("。".repeat(n));
     }
