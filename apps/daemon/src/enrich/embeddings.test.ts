@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { createDatabase, migrate } from "@tsuzuri/db";
 
 import { loadConfig } from "../config.ts";
+import { whenFree } from "../lock.ts";
 import { createEmbeddingService } from "./embeddings.ts";
 
 /**
@@ -128,6 +129,22 @@ describeIfDb("createEmbeddingService", () => {
 
     const status = await service.status();
     expect(status.lastReindexError).toMatch(/stopped/);
+  });
+
+  test("stop() does not wait for the pass of another process", async () => {
+    const service = createEmbeddingService({
+      sql: handle.sql,
+      config: { ...config(), LOOPS_ENABLED: false },
+    });
+    await service.start();
+    await whenFree(handle.sql, "embeddings", async () => {
+      const rebuild = service.reindex({ model: "stub" }).catch((error: Error) => error.message);
+      await Bun.sleep(200);
+      await service.stop();
+      expect(await rebuild).toMatch(/stopped/);
+    });
+    // The width, twice, and no article.
+    expect(sent).toHaveLength(2);
   });
 
   test("refuses a rebuild into a model that is not the configured one", async () => {

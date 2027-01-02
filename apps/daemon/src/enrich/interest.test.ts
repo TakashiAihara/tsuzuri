@@ -8,6 +8,7 @@ import {
 } from "@tsuzuri/db";
 
 import { loadConfig } from "../config.ts";
+import { whenFree } from "../lock.ts";
 import { createEmbeddingService } from "./embeddings.ts";
 import { createInterestService, InterestPreconditionError } from "./interest.ts";
 
@@ -97,6 +98,19 @@ describeIfDb("createInterestService", () => {
         INSERT INTO item_sources (item_id, source_id) VALUES (${id}, ${source?.id as string})
       `;
     }
+  });
+
+  test("stop() does not wait for the rebuild of another process", async () => {
+    const { interest } = await ready();
+    await whenFree(handle.sql, "interest", async () => {
+      const rebuild = interest.rebuild().then(
+        () => null,
+        (error: Error) => error,
+      );
+      await Bun.sleep(50);
+      await interest.stop();
+      expect(await rebuild).toBeInstanceOf(Error);
+    });
   });
 
   /** Bring embeddings up and load the controlled vectors. */
