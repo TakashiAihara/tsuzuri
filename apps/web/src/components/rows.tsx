@@ -212,6 +212,8 @@ export function PickBox(
       onClick={(event) => {
         event.stopPropagation();
         props.onPick(event.shiftKey);
+        // Space is for reading on, unless someone came here with Tab.
+        if (event.detail > 0) event.currentTarget.blur();
       }}
       // The click above says more, namely whether Shift was held.
       onChange={() => {}}

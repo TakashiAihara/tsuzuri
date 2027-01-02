@@ -815,6 +815,18 @@ describe("tags", () => {
     expect(openArticle()).toBeNull();
   });
 
+  test("a box clicked with the mouse does not keep the keys", async () => {
+    visit("/ui/");
+    await shows("Article 0");
+    const box = screen.getByRole("checkbox", { name: "Select: Article 2" });
+    box.focus();
+    await act(async () => {
+      fireEvent.click(box, { detail: 1 });
+    });
+    await shows("1 selected");
+    expect(document.activeElement).not.toBe(box);
+  });
+
   test("the whole list is tagged, also what is not loaded", async () => {
     visit("/ui/?show=all");
     await shows("Article 0");
