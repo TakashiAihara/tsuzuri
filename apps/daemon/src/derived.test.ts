@@ -236,7 +236,8 @@ describeIfDb("what the models made", () => {
   test("suggestions are counted also when a load got no further than the answers", async () => {
     const first = start();
     await first.loads.load();
-    await suggest(A, [], ["wasm"]);
+    // Like an answer from when words were kept as the model wrote them.
+    await suggest(A, [], ["Ｗasm"]);
     await first.loads.rebuild();
     await handle.sql`DELETE FROM tag_vocabulary`;
     await start().loads.load();

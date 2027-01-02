@@ -319,9 +319,9 @@ export async function hasSuggestions(sql: postgres.Sql): Promise<boolean> {
 export async function recountSuggestions(sql: postgres.Sql): Promise<void> {
   await sql`
     WITH named AS (
-      SELECT e.item_id, e.model, e.prompt_version, e.created_at, word
+      SELECT e.item_id, e.model, e.prompt_version, e.created_at, tag_key(candidate) AS word
       FROM enrichments e
-      CROSS JOIN LATERAL jsonb_array_elements_text(e.content->'candidates') AS word
+      CROSS JOIN LATERAL jsonb_array_elements_text(e.content->'candidates') AS candidate
       WHERE e.kind = 'tags' AND jsonb_typeof(e.content->'candidates') = 'array'
     ),
     counted AS (
