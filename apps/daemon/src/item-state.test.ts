@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { foldItemStates, type ItemState } from "@tsuzuri/core";
@@ -348,6 +348,16 @@ describeIfDb("item states", () => {
       await states.start();
       expect(logged.join()).toContain("made with another TSUZURI_STORAGE");
       expect(logged.join()).toContain("start the daemon once with SPOOL_ENABLED=true and run");
+    });
+
+    test("a directory that cannot be read is pointed out, and no directory is not", async () => {
+      await states.start();
+      expect(logged).toEqual([]);
+      await states.stop();
+      // Leads to itself, which also root cannot read.
+      await symlink("spool", join(dir, "spool"));
+      await start({ spooled: false }).start();
+      expect(logged.join()).toContain("cannot tell whether");
     });
 
     test("a change that storage does not take is refused and not shown", async () => {
