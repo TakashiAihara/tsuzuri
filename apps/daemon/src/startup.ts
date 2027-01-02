@@ -46,16 +46,17 @@ export async function startParts(
   console.error(
     `storage: ${process.env.TSUZURI_STORAGE ?? "file://./data"} (cwd ${process.cwd()})`,
   );
-  const { subscriptions, itemStates, tagging, collector, loads, preview } = createIngestion({
-    sql,
-    storage,
-    fetcher,
-    config,
-    log: (message) => console.error(message),
-    signal,
-    loadSignal,
-    marks,
-  });
+  const { subscriptions, itemStates, tagging, derived, collector, loads, preview } =
+    createIngestion({
+      sql,
+      storage,
+      fetcher,
+      config,
+      log: (message) => console.error(message),
+      signal,
+      loadSignal,
+      marks,
+    });
 
   // Reads the subscription list from storage, records the ones that so far exist
   // only in PostgreSQL, and brings `sources` in line. Reading and searching work
@@ -109,7 +110,7 @@ export async function startParts(
    * works without embeddings, and refusing to start over an optional feature
    * would be a worse outcome than starting without it.
    */
-  const embeddings = createEmbeddingService({ sql, config });
+  const embeddings = createEmbeddingService({ sql, config, derived });
   try {
     await embeddings.start();
   } catch (error) {
@@ -160,7 +161,7 @@ export async function startParts(
    * Enrichment starts last: it spends on the ranking the other two produce, so
    * running it before them would mean paying for articles nothing had ordered.
    */
-  const enrichment = createEnrichmentService({ sql, config, interest, provider: chat });
+  const enrichment = createEnrichmentService({ sql, config, interest, provider: chat, derived });
   try {
     await enrichment.start();
   } catch (error) {

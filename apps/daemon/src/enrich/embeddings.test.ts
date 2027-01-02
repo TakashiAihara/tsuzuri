@@ -3,6 +3,7 @@ import { createDatabase, migrate } from "@tsuzuri/db";
 
 import { loadConfig } from "../config.ts";
 import { whenFree } from "../lock.ts";
+import { derivedForTest } from "../testing.ts";
 import { createEmbeddingService } from "./embeddings.ts";
 
 /**
@@ -65,7 +66,11 @@ describeIfDb("createEmbeddingService", () => {
   });
 
   test("first enablement probes the width and records the model", async () => {
-    const service = createEmbeddingService({ sql: handle.sql, config: config() });
+    const service = createEmbeddingService({
+      sql: handle.sql,
+      config: config(),
+      derived: derivedForTest(handle.sql),
+    });
     await service.start();
     try {
       const status = await service.status();
@@ -79,8 +84,16 @@ describeIfDb("createEmbeddingService", () => {
 
   test("two processes make the table once and embed nothing twice", async () => {
     const onDemand = { ...config(), LOOPS_ENABLED: false };
-    const daemon = createEmbeddingService({ sql: handle.sql, config: onDemand });
-    const round = createEmbeddingService({ sql: handle.sql, config: onDemand });
+    const daemon = createEmbeddingService({
+      sql: handle.sql,
+      config: onDemand,
+      derived: derivedForTest(handle.sql),
+    });
+    const round = createEmbeddingService({
+      sql: handle.sql,
+      config: onDemand,
+      derived: derivedForTest(handle.sql),
+    });
     await Promise.all([daemon.start(), round.start()]);
     expect((await round.status()).state).toBe("ready");
     expect(sent).toHaveLength(1);
@@ -100,7 +113,11 @@ describeIfDb("createEmbeddingService", () => {
     // provider and writing, and the process closed the connection pool
     // underneath it. Twelve items at 150ms each is well over the time stop()
     // is allowed to take.
-    const service = createEmbeddingService({ sql: handle.sql, config: config() });
+    const service = createEmbeddingService({
+      sql: handle.sql,
+      config: config(),
+      derived: derivedForTest(handle.sql),
+    });
     await service.start();
     latencyMs = 150;
 
@@ -118,7 +135,11 @@ describeIfDb("createEmbeddingService", () => {
   });
 
   test("a rebuild stopped part-way says so rather than reporting success", async () => {
-    const service = createEmbeddingService({ sql: handle.sql, config: config() });
+    const service = createEmbeddingService({
+      sql: handle.sql,
+      config: config(),
+      derived: derivedForTest(handle.sql),
+    });
     await service.start();
     latencyMs = 150;
 
@@ -133,6 +154,7 @@ describeIfDb("createEmbeddingService", () => {
 
   test("stop() does not wait for the pass of another process", async () => {
     const service = createEmbeddingService({
+      derived: derivedForTest(handle.sql),
       sql: handle.sql,
       config: { ...config(), LOOPS_ENABLED: false },
     });
@@ -148,7 +170,11 @@ describeIfDb("createEmbeddingService", () => {
   });
 
   test("refuses a rebuild into a model that is not the configured one", async () => {
-    const service = createEmbeddingService({ sql: handle.sql, config: config() });
+    const service = createEmbeddingService({
+      sql: handle.sql,
+      config: config(),
+      derived: derivedForTest(handle.sql),
+    });
     await service.start();
     try {
       await expect(service.reindex({ model: "something-else" })).rejects.toThrow(

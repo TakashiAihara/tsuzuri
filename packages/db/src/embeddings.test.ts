@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 
 import { createDatabase } from "./client.ts";
+import { waitingForStorage } from "./derived.ts";
 import {
   embeddingCounts,
   ensureItemEmbeddings,
@@ -159,6 +160,24 @@ describeIfDb("embeddings", () => {
              pg_relation_size((SELECT reltoastrelid FROM pg_class WHERE relname = 'item_embeddings'))::int AS beside
     `;
     expect(row).toEqual({ nearest: "a", count: 2, type: "halfvec(1024)", index: null, beside: 0 });
+  });
+
+  test("embeddings from before storage kept them are waiting for it", async () => {
+    await seedItems([item("a", "2026-08-01", "one")]);
+    await ensureItemEmbeddings(handle.sql, 4);
+    await insertEmbeddings(handle.sql, [{ itemId: "a", vector: "[1,0,0,0]" }]);
+    await handle.sql`UPDATE item_embeddings SET created_at = now() - interval '2 days'`;
+    // As it was before 0015.
+    await handle.sql.unsafe(`
+      DROP TABLE unstored_embeddings, discarded_enrichments, discarded_embeddings;
+      ALTER TABLE enrichments DROP COLUMN stored;
+      ALTER TABLE item_tags DROP COLUMN stored;
+      DELETE FROM schema_migrations WHERE name = '0015_derived_in_storage.sql';
+    `);
+    await migrate(handle.sql);
+    const { embeddings } = await waitingForStorage(handle.sql);
+    expect(embeddings.rows).toBe(1);
+    expect(embeddings.ageMs).toBeGreaterThan(24 * 60 * 60 * 1000);
   });
 
   test("stores vectors and finds the nearest by cosine distance", async () => {

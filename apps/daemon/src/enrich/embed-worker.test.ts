@@ -50,6 +50,7 @@ describeIfDb("runEmbedPass", () => {
     batchSize: overrides.batchSize ?? 2,
     concurrency: overrides.concurrency ?? 1,
     maxInputChars: 1000,
+    isReady: () => true,
   });
 
   async function seed(count: number) {
@@ -88,6 +89,14 @@ describeIfDb("runEmbedPass", () => {
   test("reports idle when nothing is waiting", async () => {
     const provider = fakeProvider({});
     expect(await runEmbedPass(options(provider))).toEqual({ embedded: 0, failed: 0, idle: true });
+    expect(provider.calls).toHaveLength(0);
+  });
+
+  test("nothing is embedded before what storage has is loaded", async () => {
+    await seed(1);
+    const provider = fakeProvider({});
+    const pass = await runEmbedPass({ ...options(provider), isReady: () => false });
+    expect(pass).toEqual({ embedded: 0, failed: 0, idle: true });
     expect(provider.calls).toHaveLength(0);
   });
 

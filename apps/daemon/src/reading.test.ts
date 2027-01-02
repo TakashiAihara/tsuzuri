@@ -26,6 +26,7 @@ import { createLoader } from "./load/loader.ts";
 import { createLoadRunner } from "./load/runner.ts";
 import { createSubscriptions } from "./subscriptions.ts";
 import { createTagging } from "./tagging.ts";
+import { derivedForTest } from "./testing.ts";
 
 /**
  * Reading a day of feeds through the API: a list by label, page after page,
@@ -69,7 +70,7 @@ describeIfDb("reading", () => {
     const storage = fileStorage(storageDir);
     const config = loadConfig({ DATABASE_URL: DATABASE_URL as string });
     const sql = handle.sql;
-    const embeddings = createEmbeddingService({ sql, config });
+    const embeddings = createEmbeddingService({ sql, config, derived: derivedForTest(sql) });
     const interest = createInterestService({ sql, config, embeddings });
     app = createApi({
       db: handle.db,
@@ -78,7 +79,13 @@ describeIfDb("reading", () => {
       embeddings,
       interest,
       clustering: createClusteringService({ sql, config, embeddings }),
-      enrichment: createEnrichmentService({ sql, config, interest, provider: null }),
+      enrichment: createEnrichmentService({
+        sql,
+        config,
+        interest,
+        provider: null,
+        derived: derivedForTest(sql),
+      }),
       subscriptions: createSubscriptions({ sql, storage, log: () => {} }),
       itemStates: createItemStates({
         sql,

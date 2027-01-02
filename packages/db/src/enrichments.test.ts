@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import type postgres from "postgres";
 
 import { createDatabase } from "./client.ts";
+import { discardEnrichmentsUntil } from "./derived.ts";
 import {
   attachModelTags,
   clearEnrichmentFailure,
@@ -13,7 +14,7 @@ import {
   enrichmentCounts,
   enrichmentInputs,
   inBackoff,
-  pruneEnrichments,
+  prunableEnrichments,
   readModelVocabulary,
   recordEnrichmentFailure,
   suggestionExists,
@@ -283,6 +284,11 @@ describeIfDb("enrichments", () => {
   });
 
   describe("pruning", () => {
+    const prune = async (keep: { model: string; promptVersion: string }[]) => {
+      const going = await prunableEnrichments(handle.sql, keep);
+      return handle.sql.begin((tx) => discardEnrichmentsUntil(tx, going));
+    };
+
     test("deletes every combination it was not told to keep", async () => {
       await seedItems(["a"]);
       for (const [model, promptVersion] of [
@@ -299,9 +305,7 @@ describeIfDb("enrichments", () => {
         });
       }
 
-      const pruned = await pruneEnrichments(handle.sql, [
-        { model: MODEL, promptVersion: "summary.v2" },
-      ]);
+      const pruned = await prune([{ model: MODEL, promptVersion: "summary.v2" }]);
       expect(pruned).toBe(2);
 
       const left = await rows<{ model: string; prompt_version: string }>(handle.sql`
@@ -323,7 +327,7 @@ describeIfDb("enrichments", () => {
       }
 
       expect(
-        await pruneEnrichments(handle.sql, [
+        await prune([
           { model: MODEL, promptVersion: "summary.v1" },
           { model: MODEL, promptVersion: "summary.v2" },
         ]),
@@ -346,7 +350,7 @@ describeIfDb("enrichments", () => {
         });
       }
 
-      expect(await pruneEnrichments(handle.sql, [])).toBe(2);
+      expect(await prune([])).toBe(2);
       const left = await rows<{ count: number }>(handle.sql`
         SELECT count(*)::int AS count FROM enrichments
       `);

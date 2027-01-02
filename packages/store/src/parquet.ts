@@ -1,8 +1,9 @@
 import { parquetReadObjects } from "hyparquet";
 import { compressors } from "hyparquet-compressors";
-import { parquetWriteBuffer } from "hyparquet-writer";
+import { parquetWriteBuffer, schemaFromColumnData } from "hyparquet-writer";
 
-export type ColumnType = "STRING" | "TIMESTAMP" | "BOOLEAN" | "INT32" | "DOUBLE";
+/** FLOATS is a list of single-precision numbers. */
+export type ColumnType = "STRING" | "TIMESTAMP" | "BOOLEAN" | "INT32" | "DOUBLE" | "FLOATS";
 export type Schema = Record<string, ColumnType>;
 
 // A column a row leaves out — the key absent, or the value null or undefined —
@@ -19,6 +20,7 @@ const validators: Record<ColumnType, (value: unknown) => boolean> = {
     value >= -2147483648 &&
     value <= 2147483647,
   DOUBLE: (value) => typeof value === "number" && Number.isFinite(value),
+  FLOATS: (value) => Array.isArray(value) && value.every(Number.isFinite),
 };
 
 function checkValue(rowIndex: number, name: string, type: ColumnType, value: unknown): void {
@@ -45,7 +47,6 @@ export function writeParquet(rows: Record<string, unknown>[], schema: Schema): U
 
   const columnData = Object.entries(schema).map(([name, type]) => ({
     name,
-    type,
     data: rows.map((row, rowIndex) => {
       const value = row[name];
       if (value === null || value === undefined) return null;
@@ -54,7 +55,28 @@ export function writeParquet(rows: Record<string, unknown>[], schema: Schema): U
     }),
   }));
 
-  return new Uint8Array(parquetWriteBuffer({ columnData, codec: "SNAPPY" }));
+  const columns = Object.entries(schema).flatMap(([name, type]) =>
+    type === "FLOATS" ? listOfFloats(name) : columnOf(name, type),
+  );
+  const root = { name: "root", num_children: columnData.length };
+  return new Uint8Array(
+    parquetWriteBuffer({ schema: [root, ...columns], columnData, codec: "SNAPPY" }),
+  );
+}
+
+type SchemaElement = ReturnType<typeof schemaFromColumnData>[number];
+
+function columnOf(name: string, type: Exclude<ColumnType, "FLOATS">): SchemaElement[] {
+  return schemaFromColumnData({ columnData: [{ name, type, data: [] }] }).slice(1);
+}
+
+/** The three levels that the Parquet format gives a list, which the writer does not know by name. */
+function listOfFloats(name: string): SchemaElement[] {
+  return [
+    { name, repetition_type: "OPTIONAL", converted_type: "LIST", num_children: 1 },
+    { name: "list", repetition_type: "REPEATED", num_children: 1 },
+    { name: "element", type: "FLOAT", repetition_type: "REQUIRED" },
+  ];
 }
 
 /** Read a Parquet file back to row objects; TIMESTAMP columns come back as Date. */

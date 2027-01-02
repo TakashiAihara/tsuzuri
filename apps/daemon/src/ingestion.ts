@@ -9,8 +9,9 @@ import type { Storage } from "@tsuzuri/store";
 import type postgres from "postgres";
 
 import type { Config } from "./config.ts";
+import { createDerived } from "./derived.ts";
 import { createItemStates } from "./item-state.ts";
-import { createLoader } from "./load/loader.ts";
+import { createLoader, type LoadResult } from "./load/loader.ts";
 import { createLoadRunner } from "./load/runner.ts";
 import { ifFree, whenFree } from "./lock.ts";
 import { createSubscriptions } from "./subscriptions.ts";
@@ -48,7 +49,7 @@ export type CollectorHandle = Pick<ReturnType<typeof createCollector>, "tick" | 
 
 /**
  * The subscription list, what was read, starred and tagged, the collector and the
- * loader as the daemon runs them: every collector flush that had something to
+ * loader, with what the models made, as the daemon runs them: every collector flush that had something to
  * write (an empty one does not call onFlush) is followed by a load, on the
  * runner's one chain. The tests build the same thing, so what they check is
  * the daemon's wiring and not a copy of it.
@@ -79,6 +80,19 @@ export function createIngestion(deps: IngestionDeps) {
     spooled: deps.config.SPOOL_ENABLED,
     log: (message) => deps.log(`tags: ${message}`),
   });
+  const derived = createDerived({
+    sql: deps.sql,
+    storage: deps.storage,
+    log: (message) => deps.log(`derived: ${message}`),
+    signal: deps.loadSignal,
+  });
+  const loadWith = (again: boolean, load: () => Promise<LoadResult>): Promise<LoadResult> =>
+    whenFree(deps.sql, "loader", () =>
+      derived.around(again, async () => {
+        const result = await load();
+        return { result, allItems: result.stoppedAt === null && !deps.loadSignal?.aborted };
+      }),
+    );
   // A row's link to its subscription is made when its object loads and not
   // again, so `sources` has to hold the list before anything does. item_state
   // goes first so that no article is shown as unread that was read.
@@ -89,13 +103,20 @@ export function createIngestion(deps: IngestionDeps) {
         await itemStates.open();
         await tagging.open();
       }
-      return whenFree(deps.sql, "loader", () => loader.loadPending());
+      const result = await loadWith(false, () => loader.loadPending());
+      await derived.flush().catch((error: unknown) => {
+        deps.log(
+          `derived: not written to storage, trying again with the next load: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+      return result;
     },
     reload: async () => {
       await subscriptions.rebuild();
       await itemStates.rebuild();
       await tagging.rebuild();
-      return whenFree(deps.sql, "loader", () => loader.reload());
+      await derived.flushAll();
+      return loadWith(true, () => loader.reload());
     },
     // Also alone: what was read before another process wrote must not be written
     // after it.
@@ -152,5 +173,5 @@ export function createIngestion(deps: IngestionDeps) {
       signal: deps.signal,
     });
 
-  return { subscriptions, itemStates, tagging, collector, loads, preview };
+  return { subscriptions, itemStates, tagging, derived, collector, loads, preview };
 }

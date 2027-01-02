@@ -15,6 +15,7 @@ import {
 import type postgres from "postgres";
 
 import type { Config } from "../config.ts";
+import type { Derived } from "../derived.ts";
 import { ifFree, whenFree } from "../lock.ts";
 import {
   type EmbedPassResult,
@@ -81,8 +82,9 @@ export type EmbeddingService = {
 export function createEmbeddingService(deps: {
   sql: postgres.Sql;
   config: Config;
+  derived: Pick<Derived, "isCaughtUp" | "restartEmbeddings">;
 }): EmbeddingService {
-  const { sql, config } = deps;
+  const { sql, config, derived } = deps;
 
   const provider = createEmbeddingProvider({
     provider: config.EMBEDDING_PROVIDER,
@@ -113,6 +115,7 @@ export function createEmbeddingService(deps: {
     batchSize: config.EMBEDDING_BATCH_SIZE,
     concurrency: config.EMBEDDING_CONCURRENCY,
     maxInputChars: config.EMBEDDING_MAX_INPUT_CHARS,
+    isReady: derived.isCaughtUp,
   });
 
   /**
@@ -274,12 +277,15 @@ export function createEmbeddingService(deps: {
         // A round that started with the old model would go on writing its
         // vectors among the new ones, and nothing could tell them apart.
         const cleared = await ifFree(sql, "round", async () => {
-          await rebuildItemEmbeddings(sql, probed);
-          await writeEmbeddingModel(sql, {
-            provider: provider.id,
-            model: provider.model,
-            dimensions: probed,
-          });
+          const space = { provider: provider.id, model: provider.model, dimensions: probed };
+          return derived.restartEmbeddings(
+            space,
+            async () => {
+              await rebuildItemEmbeddings(sql, probed);
+              await writeEmbeddingModel(sql, space);
+            },
+            giveUp.signal,
+          );
         });
         if (!cleared.done) throw new Error("a round is running; try again when it is over");
         state = {
@@ -289,7 +295,8 @@ export function createEmbeddingService(deps: {
         };
         dimensions = probed;
 
-        for (;;) {
+        // Otherwise the next load goes on with it, and then the worker or a round.
+        while (cleared.result) {
           // Checked between passes so shutdown does not have to wait out a
           // full re-embed. What is left stays pending and the next start
           // picks it up; the rebuild is resumable by design.
@@ -297,7 +304,7 @@ export function createEmbeddingService(deps: {
           const pass = await whenFree(
             sql,
             "embeddings",
-            () => runEmbedPass(workerOptions(provider)),
+            () => runEmbedPass({ ...workerOptions(provider), isReady: () => true }),
             giveUp.signal,
           );
           if (pass.idle) break;

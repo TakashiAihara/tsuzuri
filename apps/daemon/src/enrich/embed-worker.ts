@@ -30,6 +30,8 @@ export type EmbedWorkerOptions = {
   maxInputChars: number;
   now?: () => Date;
   signal?: AbortSignal;
+  /** Nothing is embedded before this says so. */
+  isReady: () => boolean;
 };
 
 export type EmbedPassResult = {
@@ -106,6 +108,7 @@ async function embedBatch(
 
 /** One pass over whatever is currently pending. Exported for tests and for reindex. */
 export async function runEmbedPass(options: EmbedWorkerOptions): Promise<EmbedPassResult> {
+  if (!options.isReady()) return { embedded: 0, failed: 0, idle: true };
   const now = options.now?.() ?? new Date();
   const pending = await pendingEmbeddingItems(options.sql, passSize(options), now);
   if (pending.length === 0) return { embedded: 0, failed: 0, idle: true };

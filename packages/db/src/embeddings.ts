@@ -178,7 +178,7 @@ export async function rebuildItemEmbeddings(sql: postgres.Sql, dimensions: numbe
       // TRUNCATE before ALTER: altering the dimension of a populated column
       // fails ("expected N dimensions, not M"), and every row is being
       // discarded anyway.
-      await tx.unsafe(`TRUNCATE ${TABLE}`);
+      await tx.unsafe(`TRUNCATE ${TABLE}, unstored_embeddings`);
       // Changing the type puts the storage back to the type's default.
       await tx.unsafe(`
         ALTER TABLE ${TABLE}
@@ -233,7 +233,8 @@ export async function pendingEmbeddingItems(
  * Store a batch of vectors.
  *
  * One statement via UNNEST rather than a row per round trip. The vectors travel
- * as text and are cast, which is how pgvector takes a parameter.
+ * as text and are cast, which is how pgvector takes a parameter. They are noted
+ * as not in storage yet; see derived.ts.
  */
 export async function insertEmbeddings(
   sql: postgres.Sql,
@@ -242,13 +243,19 @@ export async function insertEmbeddings(
   if (rows.length === 0) return;
   const ids = rows.map((row) => row.itemId);
   const vectors = rows.map((row) => row.vector);
-  await sql`
-    INSERT INTO item_embeddings (item_id, embedding)
-    SELECT id, vec::halfvec FROM UNNEST(${ids}::text[], ${vectors}::text[]) AS t(id, vec)
-    ON CONFLICT (item_id) DO UPDATE
-      SET embedding = EXCLUDED.embedding, created_at = now()
-  `;
-  await sql`DELETE FROM embedding_failures WHERE item_id = ANY(${ids}::text[])`;
+  await sql.begin(async (tx) => {
+    await tx`
+      INSERT INTO item_embeddings (item_id, embedding)
+      SELECT id, vec::halfvec FROM UNNEST(${ids}::text[], ${vectors}::text[]) AS t(id, vec)
+      ON CONFLICT (item_id) DO UPDATE
+        SET embedding = EXCLUDED.embedding, created_at = now()
+    `;
+    await tx`
+      INSERT INTO unstored_embeddings (item_id) SELECT unnest(${ids}::text[])
+      ON CONFLICT (item_id) DO UPDATE SET created_at = now()
+    `;
+    await tx`DELETE FROM embedding_failures WHERE item_id = ANY(${ids}::text[])`;
+  });
 }
 
 /**

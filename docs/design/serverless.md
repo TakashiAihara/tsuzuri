@@ -93,7 +93,7 @@ Neon does not offer PGroonga, and most managed PostgreSQL does not either.
 
 ### 2. AI outputs in storage
 
-Step 7 of [the Parquet store](parquet-store-migration.md). Until then summaries, tags and embeddings live only in PostgreSQL, and moving to another database would lose them.
+Step 7 of [the Parquet store](parquet-store-migration.md). Before, summaries, tags and embeddings lived only in PostgreSQL, and moving to another database would have lost them. Now a new database gets them from storage, and `tsuzuri rebuild` on the old one writes what is still waiting there.
 
 ### 3. Reads and stars without a local disk
 
@@ -110,6 +110,7 @@ There are now two processes where the code counted on one. Advisory locks in Pos
 - The subscription list is read and written to `sources` by one process at a time. Otherwise a round that read the list just before a subscription was added would take it out of `sources` again.
 - One loader at a time.
 - One embedding pass, one rebuild of the interest profile and one enrichment run at a time. Otherwise the same articles would be sent to the same models twice, and two runs would each spend what is left of the hour.
+- One process at a time writes what the models made to storage, or discards it there.
 - Migrations, and the first creation of the embedding table.
 
 Reads and stars stay with the service alone. A round that restored them on a new database could overwrite one that is being made just then.

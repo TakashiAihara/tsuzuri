@@ -48,6 +48,7 @@ import { createLoader } from "./load/loader.ts";
 import { createLoadRunner } from "./load/runner.ts";
 import { createSubscriptions } from "./subscriptions.ts";
 import { createTagging } from "./tagging.ts";
+import { derivedForTest } from "./testing.ts";
 
 /**
  * The daemon's real responses, parsed through the shared contract.
@@ -133,12 +134,17 @@ describeIfDb("api contract", () => {
     const config = loadConfig({
       DATABASE_URL: DATABASE_URL as string,
     });
-    const embeddings = createEmbeddingService({ sql: handle.sql, config });
+    const embeddings = createEmbeddingService({
+      sql: handle.sql,
+      config,
+      derived: derivedForTest(handle.sql),
+    });
     await embeddings.start();
     const interest = createInterestService({ sql: handle.sql, config, embeddings });
     await interest.start();
     const clustering = createClusteringService({ sql: handle.sql, config, embeddings });
     const enrichment = createEnrichmentService({
+      derived: derivedForTest(handle.sql),
       sql: handle.sql,
       config,
       interest,
@@ -185,6 +191,7 @@ describeIfDb("api contract", () => {
     return createApi({
       ...deps,
       enrichment: createEnrichmentService({
+        derived: derivedForTest(handle.sql),
         sql: handle.sql,
         config: deps.config,
         interest: deps.interest,
@@ -702,7 +709,11 @@ describeIfDb("api contract with a stuck object", () => {
     await storage.put(STUCK, "this is not parquet");
 
     const config = loadConfig({ DATABASE_URL: DATABASE_URL as string });
-    const embeddings = createEmbeddingService({ sql: handle.sql, config });
+    const embeddings = createEmbeddingService({
+      sql: handle.sql,
+      config,
+      derived: derivedForTest(handle.sql),
+    });
     await embeddings.start();
     const interest = createInterestService({ sql: handle.sql, config, embeddings });
     await interest.start();
@@ -713,7 +724,13 @@ describeIfDb("api contract with a stuck object", () => {
       embeddings,
       interest,
       clustering: createClusteringService({ sql: handle.sql, config, embeddings }),
-      enrichment: createEnrichmentService({ sql: handle.sql, config, interest, provider: null }),
+      enrichment: createEnrichmentService({
+        sql: handle.sql,
+        config,
+        interest,
+        provider: null,
+        derived: derivedForTest(handle.sql),
+      }),
       subscriptions: createSubscriptions({ sql: handle.sql, storage, log: () => {} }),
       itemStates: createItemStates({
         sql: handle.sql,

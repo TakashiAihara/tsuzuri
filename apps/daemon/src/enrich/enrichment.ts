@@ -26,7 +26,6 @@ import {
   enrichmentCounts,
   enrichmentInputs,
   inBackoff,
-  pruneEnrichments,
   readModelVocabulary,
   recordEnrichmentFailure,
   type SuggestionRow,
@@ -40,6 +39,7 @@ import PQueue from "p-queue";
 import type postgres from "postgres";
 
 import type { Config } from "../config.ts";
+import type { Derived } from "../derived.ts";
 import { ifFree, whenFree } from "../lock.ts";
 import type { InterestService } from "./interest.ts";
 
@@ -245,8 +245,9 @@ export function createEnrichmentService(deps: {
   interest: InterestService;
   /** null when no chat model is configured, which is the disabled case. */
   provider: ChatProvider | null;
+  derived: Pick<Derived, "isCaughtUp" | "prune">;
 }): EnrichmentService {
-  const { sql, config, interest, provider } = deps;
+  const { sql, config, interest, provider, derived } = deps;
   const userId = DEFAULT_USER_ID;
 
   let stopping = false;
@@ -383,9 +384,11 @@ export function createEnrichmentService(deps: {
    * neither. attachModelTags looks them up again, because the tags can change
    * between the prompt and the write.
    *
-   * The row is written before the suggestions are counted, because the count is
-   * read back out of it: an observation is one article that named this tag, and
-   * this is the article that just did.
+   * The tags are attached before the row is written, because an article that has
+   * the row is not asked about again; see writeAnswers in derived.ts. The row is
+   * written before the suggestions are counted, because the count is read back
+   * out of it: an observation is one article that named this tag, and this is
+   * the article that just did.
    */
   async function tag(chat: ChatProvider, item: EnrichmentInput): Promise<void> {
     const { offered } = await readModelVocabulary(sql);
@@ -409,6 +412,7 @@ export function createEnrichmentService(deps: {
     const suggested = named([...chosen, ...reply.candidates]).filter((word) => !words.has(word));
     const attached = chosen.filter((word) => words.get(word));
 
+    await attachModelTags(sql, item.id, attached);
     await writeEnrichment(sql, {
       itemId: item.id,
       kind: "tags",
@@ -417,7 +421,6 @@ export function createEnrichmentService(deps: {
       content: { tags: attached, candidates: suggested },
     });
 
-    await attachModelTags(sql, item.id, attached);
     for (const slug of suggested) {
       // The label is the slug: a suggestion is a name with nothing behind it
       // yet, and inventing a second display label would be another thing to
@@ -705,7 +708,9 @@ export function createEnrichmentService(deps: {
   async function pass(): Promise<PassResult> {
     const now = new Date();
     const wanted = wantedKinds(null);
-    if (!counted || wanted.length === 0) return { ...emptyRun(), idle: true };
+    if (!counted || wanted.length === 0 || !derived.isCaughtUp()) {
+      return { ...emptyRun(), idle: true };
+    }
 
     const budget = await callsLeft(now);
     const allowance: Allowance = { left: budget, reserved: 0 };
@@ -746,7 +751,7 @@ export function createEnrichmentService(deps: {
    */
   let queue: Promise<unknown> = Promise.resolve();
 
-  function exclusive<T extends EnrichmentRun>(work: () => Promise<T>): Promise<T> {
+  function exclusive<T>(work: () => Promise<T>): Promise<T> {
     const started = queue.then(work, work);
     queue = started.catch(() => {});
     return started;
@@ -899,6 +904,13 @@ export function createEnrichmentService(deps: {
         );
       }
 
+      // A daemon without loops does not load by itself and would never be ready.
+      if (config.LOOPS_ENABLED && !derived.isCaughtUp()) {
+        throw new EnrichmentPreconditionError(
+          "what the models made before is still being loaded from storage; try again in a moment",
+        );
+      }
+
       const rerun = async () => {
         const now = new Date();
         // The request's own instant unless the caller named one, so that the
@@ -955,7 +967,9 @@ export function createEnrichmentService(deps: {
         model: chat.model,
         promptVersion,
       }));
-      return pruneEnrichments(sql, keep);
+      // In the same queue, since each one that waits for another process holds a
+      // connection to PostgreSQL.
+      return exclusive(() => derived.prune(keep, inFlight.signal));
     },
 
     suggestionsForReview() {
