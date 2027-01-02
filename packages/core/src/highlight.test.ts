@@ -71,6 +71,19 @@ describe("searchSnippet", () => {
     expect(shown.length).toBeLessThanOrEqual(120);
   });
 
+  test("stays short when the term is a whole page", () => {
+    const page = "貼り付けた文。".repeat(5_000);
+    const shown = searchSnippet(`前置き。${page}`, [page]) as string;
+    expect(shown).toStartWith('前置き。<span class="keyword">貼り付けた文。');
+    expect(shown).toEndWith("</span>");
+    expect(shown.length).toBeLessThan(400);
+    // A term that fits is shown to its end.
+    const sentence = "文。".repeat(100);
+    expect(searchSnippet(`前置き。${sentence}`, [sentence])).toBe(
+      `前置き。<span class="keyword">${sentence}</span>`,
+    );
+  });
+
   test("does not cut an emoji in half", () => {
     const shown = searchSnippet(`${"😀".repeat(40)}x本題${"😀".repeat(80)}`, ["本題"]);
     expect(shown?.isWellFormed()).toBe(true);
@@ -128,7 +141,7 @@ describe("searchSnippet", () => {
     const term = `${"a1".repeat(5_000)}a2`;
     const text = `${"a 1 ".repeat(5_000)}a 3 ${term}`;
     const started = performance.now();
-    expect(searchSnippet(text, [term])).toContain(mark(term));
+    expect(searchSnippet(text, [term])).toContain(mark(term.slice(0, 300)));
     expect(performance.now() - started).toBeLessThan(1_000);
   });
 

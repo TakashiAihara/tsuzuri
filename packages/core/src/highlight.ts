@@ -31,6 +31,8 @@ const SEARCHED = 100_000;
 const LENGTH = 120;
 /** Characters shown before the first match. */
 const LEAD = 30;
+/** Of a first match that is itself longer than an excerpt. */
+const LONGEST = 300;
 
 export type SnippetOptions = {
   /** The last word of a term may go on, as in the search's second attempt. */
@@ -61,7 +63,7 @@ export function searchSnippet(
   }
   if (!first) return null;
   const from = boundary(text, Math.max(0, first.start - LEAD));
-  const to = boundary(text, Math.max(first.end, from + LENGTH));
+  const to = boundary(text, Math.max(Math.min(first.end, first.start + LONGEST), from + LENGTH));
 
   const matches: Range[] = [];
   for (const key of wanted) {
@@ -75,10 +77,12 @@ export function searchSnippet(
   let html = "";
   let at = from;
   for (let i = 0; i < matches.length; ) {
-    const { start, end: first } = matches[i++] as Range;
+    const match = matches[i++] as Range;
+    const { start } = match;
     // Cut short by the end of the excerpt, it would not be the term any more.
-    if (first > to) continue;
-    let end = first;
+    // Only a first match too long to show is, or there would be nothing to see.
+    if (match.end > to && start > first.start) continue;
+    let end = Math.min(match.end, to);
     // Two terms can share some of the text, or all of it.
     for (; i < matches.length && (matches[i] as Range).start < end; i++) {
       const next = (matches[i] as Range).end;
