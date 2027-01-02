@@ -2,7 +2,7 @@
 
 A self-hosted feed reader built for a CLI and for AI agents, with first-class support for sites that do not publish a feed at all.
 
-> Status: early. Ingest, the CLI, hybrid search, the MCP server, interest scoring, article duplicate clustering and LLM enrichment work end to end, and there is a first web UI. Digests and the plugin layer are not built yet — see [Roadmap](#roadmap).
+> Status: early. Ingest from feeds, from pages without one and from JSON APIs, the CLI, hybrid search, the MCP server, interest scoring, article duplicate clustering and LLM enrichment work end to end, and there is a first web UI. Digests and TypeScript plugins are not built yet — see [Roadmap](#roadmap).
 
 ## Why another reader
 
@@ -17,7 +17,7 @@ Most readers treat AI as an add-on and the browser as the only way in. tsuzuri i
 
 ## Requirements
 
-- [Bun](https://bun.sh) 1.2+
+- [Bun](https://bun.sh) 1.3+
 - PostgreSQL 17 or later with [pgvector](https://github.com/pgvector/pgvector) 0.7 or later, or Docker to run the bundled one
 
 Nothing else is needed from PostgreSQL, so a managed one that offers pgvector will do. The tests run on 17 and 18.
@@ -47,6 +47,8 @@ alias tsuzuri="bun run apps/cli/src/index.ts"
 tsuzuri feed add https://news.ycombinator.com/rss
 tsuzuri feed import subscriptions.opml   # from Inoreader, Feedly, …; folders become labels
 tsuzuri feed label <id> news tech         # file a feed under labels; --remove takes them off
+tsuzuri feed add --rule page.yaml         # subscribe with a rule; see docs/rules.md
+tsuzuri feed preview --rule page.yaml     # what that would deliver, without subscribing
 tsuzuri feed disable <id>                 # stop fetching it, keep its articles; enable to resume
 tsuzuri feed export > subscriptions.opml  # labels become folders
 tsuzuri fetch --all
@@ -92,6 +94,7 @@ All settings are environment variables. Only `DATABASE_URL` is required.
 | `COLLECTOR_ENABLED` | `true` | Whether the daemon fetches. Set to `false`, for rounds too, when `tsuzuri collect` does it instead |
 | `DEGRADE_AFTER_FAILURES` | `5` | Consecutive failures before a source is marked degraded |
 | `FETCH_ALLOW_PRIVATE_TARGETS` | `false` | Allow subscriptions on your own network (loopback and private ranges). Link-local stays blocked |
+| `FETCH_SECRET_<NAME>`, `FETCH_SECRET_<NAME>_ORIGIN` | — | A key that rules can name, and the only site it is sent to. See [docs/rules.md](docs/rules.md#keys-and-passwords) |
 | `SEARCH_MAX_DISTANCE` | `0.6` | Cosine distance beyond which a vector match is not a result |
 
 The CLI reads `TSUZURI_ENDPOINT` (default `http://127.0.0.1:8787`), so it works against a daemon on another machine. If something in front of that daemon asks who is there, `TSUZURI_TOKEN_COMMAND` is a shell command that prints a bearer token for it. The MCP server reads both as well.
@@ -425,7 +428,7 @@ tsuzuri fetches on behalf of one person, but it is software other people run, so
 
 This narrows the exposure rather than eliminating it. The address is checked by resolving the host, but the request itself resolves again independently, so a name that answers differently between the two can still be reached. Closing that needs the connection pinned to the address that was checked, which the runtime's `fetch` does not offer.
 
-`robots.txt` handling arrives with the scraping layer in P5, where it becomes relevant.
+`robots.txt` is kept to for everything but feeds, `Crawl-delay` included (up to 30 seconds). Feeds are fetched without asking, because they are published to be polled. A rule can say to ignore it for one subscription; see [docs/rules.md](docs/rules.md).
 
 ## Roadmap
 
@@ -435,7 +438,7 @@ This narrows the exposure rather than eliminating it. The address is checked by 
 | P2 | Embeddings, hybrid search (full text + pgvector), MCP server | done |
 | P3 | Interest scoring, summarisation, translation, tagging, article duplicate clustering, digests | in progress |
 | P4 | Web UI (React + TanStack + shadcn/ui), packaging | in progress |
-| P5 | Source plugins: declarative YAML rules (CSS/XPath), TypeScript plugins, external generators | |
+| P5 | Source plugins: declarative YAML rules, TypeScript plugins, external generators | rules with XPath and JSON paths done |
 | P6 | Headless rendering, LLM-based extraction and rule repair | |
 
 [docs/target-features.md](docs/target-features.md) lists the eight features that decide whether tsuzuri is good enough, and where each one stands.

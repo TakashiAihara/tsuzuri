@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { readFile } from "node:fs/promises";
 import type {
+  AddSourceRequest,
   EmbeddingStatus,
   EnrichRunResponse,
   ImportOpmlResponse,
@@ -8,6 +9,9 @@ import type {
   Item,
   ItemEnrichment,
   ItemSummary,
+  PreviewItem,
+  PreviewRequest,
+  PreviewResponse,
   RankedItem,
   RebuildResponse,
   ScoringState,
@@ -21,6 +25,8 @@ import type {
 import { type Authorization, authorizeWith } from "@tsuzuri/api/authorization";
 import { snippetToText } from "@tsuzuri/core";
 import { Command } from "commander";
+
+import { kindOf, type RuleFile, readRuleFile, writeRuleFile } from "./rule-file.ts";
 
 /**
  * The CLI is a thin client of the daemon's HTTP API.
@@ -136,9 +142,44 @@ const globals = (): GlobalOptions => program.opts<GlobalOptions>();
 
 const feed = program.command("feed").description("manage subscriptions");
 
+async function ruleFrom(path: string): Promise<RuleFile> {
+  try {
+    return await readRuleFile(path);
+  } catch (error) {
+    log(error instanceof Error ? error.message : String(error));
+    process.exit(2);
+  }
+}
+
+/** Fetching what a site asks crawlers not to is a decision, and not to be made by copying a file. */
+function warnAboutRobots(rule: Record<string, unknown>, url: string): void {
+  const { robots } = (rule.fetch ?? {}) as { robots?: unknown };
+  if (robots === "ignore") log(`note: this rule fetches ${url} whatever its robots.txt says`);
+}
+
+/** The part of a subscription that decides what is fetched and how it is read. */
+async function whatToFetch(
+  url: string | undefined,
+  rulePath: string | undefined,
+): Promise<{ request: PreviewRequest; file: RuleFile | null }> {
+  const file = rulePath === undefined ? null : await ruleFrom(rulePath);
+  const target = url ?? file?.url;
+  if (target === undefined) {
+    log(file ? `${rulePath} has no url; add one, or give it as an argument` : "give a URL");
+    process.exit(2);
+  }
+  const rule = file && Object.keys(file.rule).length > 0 ? file.rule : null;
+  if (rule) warnAboutRobots(rule, target);
+  return {
+    request: { url: target, ...(rule ? { kind: kindOf(rule), config: rule } : {}) },
+    file,
+  };
+}
+
 feed
-  .command("add <url>")
-  .description("subscribe to a feed")
+  .command("add [url]")
+  .description("subscribe to a feed, or to a page with a rule")
+  .option("--rule <file>", "YAML file with a rule; its url, title and labels are the defaults")
   .option("--title <title>", "override the title")
   // One name per flag rather than a variadic option, which would take the URL
   // for a label when the flag comes first.
@@ -147,19 +188,86 @@ feed
     "file it under this label; repeat for several",
     (label: string, labels: string[] | undefined) => [...(labels ?? []), label],
   )
-  .action(async (url: string, opts: { title?: string; label?: string[] }) => {
-    const body = JSON.stringify({
-      url,
-      ...(opts.title ? { title: opts.title } : {}),
-      ...(opts.label ? { labels: opts.label } : {}),
-    });
-    const result = await call<{ source: Source }>(globals(), "/sources", {
+  .action(
+    async (url: string | undefined, opts: { rule?: string; title?: string; label?: string[] }) => {
+      const { request, file } = await whatToFetch(url, opts.rule);
+      const title = opts.title ?? file?.title;
+      const labels = opts.label ?? file?.labels;
+      const body: AddSourceRequest = {
+        ...request,
+        ...(title ? { title } : {}),
+        ...(labels ? { labels } : {}),
+      };
+      const result = await call<{ source: Source }>(globals(), "/sources", {
+        method: "POST",
+        raw: JSON.stringify(body),
+      });
+      if (globals().json) return printJson(result);
+      log(`subscribed: ${result.source.url}`);
+      out(result.source.id);
+    },
+  );
+
+feed
+  .command("preview [url]")
+  .description("fetch once and show the articles, without subscribing or storing anything")
+  .option("--rule <file>", "YAML file with the rule to try")
+  .action(async (url: string | undefined, opts: { rule?: string }) => {
+    const { request } = await whatToFetch(url, opts.rule);
+    const result = await call<PreviewResponse>(globals(), "/sources/preview", {
       method: "POST",
-      raw: body,
+      raw: JSON.stringify(request),
     });
     if (globals().json) return printJson(result);
-    log(`subscribed: ${result.source.url}`);
-    out(result.source.id);
+    for (const item of result.items) printPreview(item);
+    log(`${result.items.length} articles`);
+  });
+
+function printPreview(item: PreviewItem): void {
+  const date = item.publishedAtEstimated ? "no date" : item.publishedAt;
+  out(`${date.padEnd(24)}  ${item.title ?? "(no title)"}`);
+  const line = (name: string, value: string | null) => {
+    if (value) out(`  ${name.padEnd(8)} ${value.replace(/\s+/g, " ").slice(0, 160)}`);
+  };
+  line("url", item.url);
+  line("author", item.author);
+  line("image", item.imageUrl);
+  line("summary", item.summary);
+  line("content", item.contentHtml);
+}
+
+feed
+  .command("rule <id> [file]")
+  .description("print a subscription's rule as YAML, or replace it with the one in a file")
+  .option("--clear", "take the rule away")
+  .action(async (id: string, path: string | undefined, opts: { clear?: boolean }) => {
+    if (path !== undefined && opts.clear) {
+      log("give a file or --clear, not both");
+      process.exit(2);
+    }
+    const { sources } = await call<{ sources: Source[] }>(globals(), "/sources");
+    const current = sources.find((source) => source.id === id.toLowerCase());
+    if (!current) {
+      log(`no subscription ${id}`);
+      process.exit(1);
+    }
+    if (path === undefined && !opts.clear) {
+      if (globals().json) return printJson(current.config);
+      process.stdout.write(writeRuleFile(current));
+      return;
+    }
+    const file = path === undefined ? null : await ruleFrom(path);
+    // A file for another page would be taken without a word, and fail from the
+    // next fetch on.
+    if (file?.url !== undefined && file.url !== current.url) {
+      log(`${path} is for ${file.url}, and the subscription is to ${current.url}`);
+      process.exit(2);
+    }
+    if (file) warnAboutRobots(file.rule, current.url);
+    const source = await patchSource(id, { config: file?.rule ?? {} });
+    if (globals().json) return printJson({ source });
+    log(`${source.title ?? source.url}: rule ${opts.clear ? "taken away" : "replaced"}`);
+    log("articles already stored keep what they have; it is used from the next fetch on");
   });
 
 feed
@@ -286,7 +394,9 @@ program
     }
     // The one command that is not a client of the daemon, so the only one that
     // needs any of this.
-    const { collectOnce, collectorConfigSchema } = await import("@tsuzuri/collector");
+    const { collectOnce, collectorConfigSchema, fetchSecretsFromEnv } = await import(
+      "@tsuzuri/collector"
+    );
     const { storageFromEnv } = await import("@tsuzuri/store");
 
     // The first signal ends the fetches in flight and writes what is done. A
@@ -320,6 +430,7 @@ program
         // write to a directory nobody reads.
         storage: storageFromEnv(process.env, { requireExplicit: true }),
         config: config.data,
+        secrets: fetchSecretsFromEnv(process.env),
         all: Boolean(opts.all),
         signal: stop.signal,
       });

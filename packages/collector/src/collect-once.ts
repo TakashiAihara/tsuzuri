@@ -4,11 +4,14 @@ import { readSubscriptionEvents, type Storage } from "@tsuzuri/store";
 import { createCollector, type SubscriptionResult } from "./collector.ts";
 import type { CollectorConfig } from "./config.ts";
 import { createFetcher, type Fetcher } from "./fetcher.ts";
+import type { FetchSecrets } from "./secrets.ts";
 import { toCollectorSubscription } from "./subscriptions.ts";
 
 export type CollectOnceOptions = {
   storage: Storage;
   config: CollectorConfig;
+  /** What rules may name; see fetchSecretsFromEnv. None if left out. */
+  secrets?: FetchSecrets;
   /** Ignore schedules and backoff. A disabled subscription is still skipped. */
   all?: boolean;
   /** Ends the fetches in flight. What was fetched by then is still written. */
@@ -55,6 +58,7 @@ export async function collectOnce(options: CollectOnceOptions): Promise<CollectO
         timeoutMs: config.FETCH_TIMEOUT_MS,
         hostMinIntervalMs: config.HOST_MIN_INTERVAL_MS,
         allowPrivateTargets: config.FETCH_ALLOW_PRIVATE_TARGETS,
+        ...(options.secrets ? { secrets: options.secrets } : {}),
       }),
     degradeAfterFailures: config.DEGRADE_AFTER_FAILURES,
     concurrency: config.FETCH_CONCURRENCY,
