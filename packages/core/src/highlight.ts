@@ -31,10 +31,12 @@ const SEARCHED = 100_000;
 const LENGTH = 120;
 /** Characters shown before the first match. */
 const LEAD = 30;
+/** Of a first match that is itself longer than an excerpt. */
+const LONGEST = 300;
 
 export type SnippetOptions = {
-  /** The last word of a term may go on, as in the search's second attempt. */
-  prefix?: boolean;
+  /** Of the terms, those whose last word may go on, as in the search's second attempt. */
+  unfinished?: readonly string[];
 };
 
 /**
@@ -50,8 +52,10 @@ export function searchSnippet(
   const text = firstCharacters(whole, SEARCHED);
   const searched = searchKey(text);
   const wanted = terms
-    .map((term) => searchKey(firstCharacters(term, SEARCHED)).key)
-    .map((key) => (options.prefix ? key.slice(0, lastOf(key) + 1) : key))
+    .map((term) => {
+      const { key } = searchKey(firstCharacters(term, SEARCHED));
+      return options.unfinished?.includes(term) ? key.slice(0, lastOf(key) + 1) : key;
+    })
     .filter((key) => key.replaceAll(MARK, "").trim() !== "");
 
   let first: Range | null = null;
@@ -60,8 +64,11 @@ export function searchSnippet(
     if (match && (!first || match.start < first.start)) first = match;
   }
   if (!first) return null;
-  const from = boundary(text, Math.max(0, first.start - LEAD));
-  const to = boundary(text, Math.max(first.end, from + LENGTH));
+  const from = wholeCharacter(text, Math.max(0, first.start - LEAD)).start;
+  const to = wholeCharacter(
+    text,
+    Math.max(Math.min(first.end, first.start + LONGEST), from + LENGTH),
+  ).end;
 
   const matches: Range[] = [];
   for (const key of wanted) {
@@ -75,10 +82,12 @@ export function searchSnippet(
   let html = "";
   let at = from;
   for (let i = 0; i < matches.length; ) {
-    const { start, end: first } = matches[i++] as Range;
+    const match = matches[i++] as Range;
+    const { start } = match;
     // Cut short by the end of the excerpt, it would not be the term any more.
-    if (first > to) continue;
-    let end = first;
+    // Only a first match too long to show is, or there would be nothing to see.
+    if (match.end > to && start > first.start) continue;
+    let end = Math.min(match.end, to);
     // Two terms can share some of the text, or all of it.
     for (; i < matches.length && (matches[i] as Range).start < end; i++) {
       const next = (matches[i] as Range).end;
@@ -175,10 +184,20 @@ function firstCharacters(text: string, count: number): string {
   return text.slice(0, end);
 }
 
-/** Not between the halves of a surrogate pair. */
-function boundary(text: string, index: number): number {
-  const code = text.charCodeAt(index);
-  return code >= 0xdc00 && code <= 0xdfff ? index - 1 : Math.min(index, text.length);
+const CHARACTERS = new Intl.Segmenter();
+/** More than a character has to either side, with the 30 marks that are left on one. */
+const NEARBY = 64;
+
+/**
+ * The character as people see it that an index is inside of, such as an emoji or
+ * a letter with its accents. Nothing when the index is between two.
+ */
+function wholeCharacter(text: string, index: number): Range {
+  if (index >= text.length) return { start: text.length, end: text.length };
+  const from = Math.max(0, index - NEARBY);
+  const around = CHARACTERS.segment(text.slice(from, index + NEARBY)).containing(index - from);
+  const start = from + (around?.index ?? NEARBY);
+  return { start, end: start === index ? index : start + (around?.segment.length ?? 0) };
 }
 
 function escapeHtml(text: string): string {
