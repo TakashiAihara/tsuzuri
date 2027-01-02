@@ -179,7 +179,7 @@ Built in two PRs. 3a makes the events the record; 3b lets the collector run with
 
 ### 7. AI outputs in storage
 
-Decided 2026-11-08: AI outputs are kept in storage. Enrichments (summary, tags) and embeddings are appended to `derived/enrichments/` and `derived/embeddings/<model>/`, and rebuild loads them instead of recomputing. Clustering, SimHash and interest profiles are recomputed: they are cheap and depend on settings that may have changed. Approving and rejecting a suggested tag are user decisions, not AI output. Approving one makes a tag, and is recorded as `create_tag` since tags became events (2026-12-31, tags.md). Rejecting one appends a `reject_tag` event from this step, with the same first-start carry-over of existing decisions.
+Decided 2026-11-08: AI outputs are kept in storage. Enrichments (summary, tags) and embeddings are appended to `derived/enrichments/` and `derived/embeddings/<model>/`, and rebuild loads them instead of recomputing. Clustering, SimHash and interest profiles are recomputed: they are cheap and depend on settings that may have changed. Approving and rejecting a suggested tag are user decisions, not AI output. Approving one makes a tag, and is recorded as `create_tag` since tags became events (2026-12-31, tags.md). Rejecting one appends a `reject_tag` event from this step, with the same first-start carry-over of existing decisions. Those are marked in PostgreSQL until they are recorded, since storage may hold events about tags from before this kind.
 
 ## Effect on existing issues
 

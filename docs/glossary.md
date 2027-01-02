@@ -50,6 +50,7 @@ These are the ones to be careful with. Each pair is two genuinely different thin
 - decision is a person's word on one tag and one article: on, or off. It goes before what a model attached. Table `tag_decisions`.
 - operation is what a person changed about tags in one go, however many articles it was, and is taken back as one.
 - suggestion is a word a model proposed as a tag, before anybody took it up. Table `tag_vocabulary`.
+- rejection is a person's word that a suggestion is not wanted as a tag. Table `tag_rejections`. It is not a decision, which is about a tag there is.
 - Never write "tag" for a subscription or "label" for an article. The column `tag_vocabulary.label` is the display text of a suggestion and has nothing to do with labels.
 
 ## Ingest

@@ -959,7 +959,7 @@ export function createEnrichmentService(deps: {
     },
 
     suggestionsForReview() {
-      return suggestionsForReview(sql, config.TAG_CANDIDATE_PROMOTION_THRESHOLD);
+      return suggestionsForReview(sql, userId, config.TAG_CANDIDATE_PROMOTION_THRESHOLD);
     },
 
     /**

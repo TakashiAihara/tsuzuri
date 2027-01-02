@@ -16,7 +16,6 @@ import {
   pruneEnrichments,
   readModelVocabulary,
   recordEnrichmentFailure,
-  rejectSuggestion,
   suggestionExists,
   suggestionsForReview,
   suggestTag,
@@ -24,7 +23,7 @@ import {
 } from "./enrichments.ts";
 import { migrate } from "./migrate.ts";
 import { DEFAULT_USER_ID, enrichments, itemTags, tagVocabulary } from "./schema.ts";
-import { writeTags } from "./testing.ts";
+import { rejectWords, writeTags } from "./testing.ts";
 
 /**
  * The enrichments key is the whole of the replay story -- a prompt change has
@@ -91,7 +90,7 @@ describeIfDb("enrichments", () => {
   });
 
   beforeEach(async () => {
-    await handle.sql`TRUNCATE items, item_state, enrichments, enrichment_failures, item_tags, tag_vocabulary, tags CASCADE`;
+    await handle.sql`TRUNCATE items, item_state, enrichments, enrichment_failures, item_tags, tag_vocabulary, tag_rejections, tags CASCADE`;
   });
 
   describe("the enrichments key", () => {
@@ -472,18 +471,19 @@ describeIfDb("enrichments", () => {
     });
 
     test("a suggested tag starts as a candidate with one observation", async () => {
-      type Candidate = { slug: string; label: string; status: string; observations: number };
+      type Candidate = { slug: string; label: string; observations: number };
 
       await suggestedBy("a");
+      expect(await suggestionExists(handle.sql, "query-planners")).toBe(false);
       await suggestTag(handle.sql, "query-planners", "Query planners", MODEL, TAGS_VERSION);
+      expect(await suggestionExists(handle.sql, "query-planners")).toBe(true);
 
       const [row] = await rows<Candidate>(handle.sql`
-        SELECT slug, label, status, observations FROM tag_vocabulary
+        SELECT slug, label, observations FROM tag_vocabulary
       `);
       expect(row).toEqual({
         slug: "query-planners",
         label: "Query planners",
-        status: "candidate",
         observations: 1,
       });
     });
@@ -563,20 +563,13 @@ describeIfDb("enrichments", () => {
     test("a rejected suggestion is not revived by a later one", async () => {
       await suggestedBy("a");
       await suggestTag(handle.sql, "query-planners", "Query planners", MODEL, TAGS_VERSION);
-      expect(await rejectSuggestion(handle.sql, "query-planners")).toBe(true);
+      const waiting = () => suggestionsForReview(handle.sql, DEFAULT_USER_ID, 1);
+      expect(await waiting()).toHaveLength(1);
+      await rejectWords(handle.sql, "query-planners");
 
       await suggestedBy("b");
       await suggestTag(handle.sql, "query-planners", "Query planners", MODEL, TAGS_VERSION);
-
-      const [row] = await rows<{ status: string; observations: number }>(handle.sql`
-        SELECT status, observations FROM tag_vocabulary WHERE slug = 'query-planners'
-      `);
-      expect(row).toEqual({ status: "rejected", observations: 1 });
-    });
-
-    test("rejecting what nobody suggested changes nothing", async () => {
-      expect(await rejectSuggestion(handle.sql, "never-suggested")).toBe(false);
-      expect(await suggestionExists(handle.sql, "never-suggested")).toBe(false);
+      expect(await waiting()).toEqual([]);
     });
 
     test("review lists the candidates at or above the threshold, most seen first", async () => {
@@ -585,12 +578,12 @@ describeIfDb("enrichments", () => {
       await namedBy("a", ["vulkan", "zanzibar", "apparmor", "refused"]);
       await namedBy("b", ["vulkan", "zanzibar", "apparmor", "refused"]);
       await namedBy("c", ["vulkan"]);
-      await rejectSuggestion(handle.sql, "refused");
+      await rejectWords(handle.sql, "refused");
       // Taken up, or made by hand before the model came to it: a tag either way.
       await writeTags(handle.sql, [{ name: "AppArmor" }]);
 
       const words = async (threshold: number) =>
-        (await suggestionsForReview(handle.sql, threshold)).map((row) => row.slug);
+        (await suggestionsForReview(handle.sql, DEFAULT_USER_ID, threshold)).map((row) => row.slug);
       // Made by hand and taken back, which says nothing about the suggestion.
       await writeTags(handle.sql, [{ name: "zanzibar", deleted: { mergedInto: null } }]);
       expect(await words(2)).toEqual(["vulkan", "zanzibar"]);
@@ -1262,7 +1255,7 @@ describeIfDb("enrichments", () => {
 
       const selected = await handle.db.select().from(tagVocabulary);
       expect(selected).toHaveLength(1);
-      expect(selected[0]).toMatchObject({ slug: "vulkan", label: "Vulkan", status: "candidate" });
+      expect(selected[0]).toMatchObject({ slug: "vulkan", label: "Vulkan" });
     });
 
     test("an attached tag is the row the mirror selects for that item", async () => {

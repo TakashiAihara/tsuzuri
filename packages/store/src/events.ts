@@ -25,7 +25,7 @@ export const EVENT_SCHEMA_VERSION = 1;
  * person did is one ordered record. Which columns are filled depends on
  * `kind`: subscription events use `source_id` and `payload`, item-state events
  * `item_id`, and tag events `tag` and `payload`, with `item_id` when they are
- * about the tag on one item.
+ * about the tag on one item, and without `tag` when they are about a word.
  */
 export const EVENT_SCHEMA: Schema = {
   event_id: "STRING",
@@ -93,7 +93,8 @@ const itemStateRowSchema = commonSchema.extend({
   item_id: itemIdSchema,
 });
 
-const tagRowSchema = commonSchema.extend({ tag: z.guid(), payload: z.string() });
+const tagCommonSchema = commonSchema.extend({ payload: z.string() });
+const tagRowSchema = tagCommonSchema.extend({ tag: z.guid() });
 const tagItemKindSchema = z.enum(TAG_ITEM_KINDS);
 const tagPayloadSchema = z.object({ op: z.string().min(1) });
 const tagBodyPayloadSchema = tagPayloadSchema.extend({
@@ -102,6 +103,7 @@ const tagBodyPayloadSchema = tagPayloadSchema.extend({
   created_at: z.iso.datetime(),
 });
 const tagDeletedPayloadSchema = tagPayloadSchema.extend({ merged_into: z.guid().nullable() });
+const tagRejectedPayloadSchema = tagPayloadSchema.extend({ word: z.string().min(1) });
 
 function toSubscriptionRow(event: SubscriptionEvent): Record<string, unknown> {
   const common = {
@@ -190,7 +192,7 @@ function toTagRow(event: TagEvent): Record<string, unknown> {
     kind: event.kind,
     user_id: event.userId,
     at: event.at,
-    tag: event.tagId,
+    ...("tagId" in event ? { tag: event.tagId } : {}),
     schema_version: EVENT_SCHEMA_VERSION,
   };
   const withPayload = (payload: object, itemId?: string) => ({
@@ -206,21 +208,26 @@ function toTagRow(event: TagEvent): Record<string, unknown> {
     }
     case "delete_tag":
       return withPayload({ op, merged_into: event.mergedInto });
+    case "reject_tag":
+      return withPayload({ op, word: event.word });
     default:
       return withPayload({ op }, event.itemId);
   }
 }
 
 function fromTagRow(raw: Record<string, unknown>): TagEvent {
-  const row = tagRowSchema.parse(raw);
+  const row = tagCommonSchema.parse(raw);
   const payload: unknown = JSON.parse(row.payload);
-  const common = {
+  const about = {
     eventId: row.event_id,
     at: row.at,
     userId: row.user_id,
     op: tagPayloadSchema.parse(payload).op,
-    tagId: row.tag,
   };
+  if (raw.kind === "reject_tag") {
+    return { ...about, kind: "reject_tag", word: tagRejectedPayloadSchema.parse(payload).word };
+  }
+  const common = { ...about, tagId: tagRowSchema.parse(raw).tag };
   if (raw.kind === "create_tag" || raw.kind === "update_tag") {
     const body = tagBodyPayloadSchema.parse(payload);
     const tag: Tag = {
