@@ -501,15 +501,16 @@ describe("daemon unavailable", () => {
     expect(asked).toBe(1);
   });
 
-  test("waits for a token no longer than for the daemon", async () => {
+  test("waits for a token no longer than for the daemon, and says why it stopped", async () => {
     const client = createClient({
       endpoint: `http://127.0.0.1:${daemon.port}`,
       authorize: () => new Promise(() => {}),
       timeoutMs: 50,
     });
-    await expect(client.getItem("x")).rejects.toThrow("did not print a token in time");
-    await expect(client.setItemState("x", { read: true }, AbortSignal.abort())).rejects.toThrow(
-      "did not print a token in time",
+    await expect(client.getItem("x")).rejects.toThrow(/gave up waiting for a token.*timed out/);
+    const over = AbortSignal.abort(new Error("the batch is over"));
+    await expect(client.setItemState("x", { read: true }, over)).rejects.toThrow(
+      /gave up waiting for a token.*the batch is over/,
     );
   });
 

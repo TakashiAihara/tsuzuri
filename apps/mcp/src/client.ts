@@ -66,12 +66,13 @@ export function createClient(options: ClientOptions) {
       // Only the wait ends with it: the token may be on its way to others too.
       authorization = (await unlessAborted(signal, options.authorize?.({ refused }))) ?? {};
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // With the reason, which need not be the command: the caller's time may
+      // have been nearly over before it.
       throw new DaemonError(
         signal.aborted
-          ? "TSUZURI_TOKEN_COMMAND did not print a token in time"
-          : error instanceof Error
-            ? error.message
-            : String(error),
+          ? `gave up waiting for a token from TSUZURI_TOKEN_COMMAND: ${message}`
+          : message,
       );
     }
     try {
