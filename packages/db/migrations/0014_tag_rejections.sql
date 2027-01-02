@@ -30,10 +30,15 @@ WHERE v.status = 'rejected'
 GROUP BY u.id, tag_key(v.slug);
 
 -- Suggestions are compared with rejections and with tags by this form.
+UPDATE tag_vocabulary v SET observations = word.total
+FROM (
+  SELECT id, sum(observations) OVER (PARTITION BY tag_key(slug))::int AS total
+  FROM tag_vocabulary
+) word
+WHERE word.id = v.id AND word.total <> v.observations;
 DELETE FROM tag_vocabulary v
 USING tag_vocabulary other
-WHERE tag_key(other.slug) = tag_key(v.slug)
-  AND (other.observations, other.id) > (v.observations, v.id);
+WHERE tag_key(other.slug) = tag_key(v.slug) AND other.id > v.id;
 UPDATE tag_vocabulary SET slug = tag_key(slug) WHERE slug <> tag_key(slug);
 
 ALTER TABLE tag_vocabulary DROP COLUMN status;
