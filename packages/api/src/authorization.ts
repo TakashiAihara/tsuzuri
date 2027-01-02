@@ -67,7 +67,6 @@ async function run(command: string, timeoutMs: number): Promise<Authorization> {
     timer = setTimeout(() => reject(new Error("TSUZURI_TOKEN_COMMAND took too long")), timeoutMs);
   });
   let token = "";
-  let code: number;
   try {
     const decoder = new TextDecoder();
     for (;;) {
@@ -76,7 +75,8 @@ async function run(command: string, timeoutMs: number): Promise<Authorization> {
       token += decoder.decode(value, { stream: true });
       if (token.length > MAX_LENGTH) throw new Error("TSUZURI_TOKEN_COMMAND printed too much");
     }
-    code = await Promise.race([child.exited, late]);
+    const code = await Promise.race([child.exited, late]);
+    if (code !== 0) throw new Error(`TSUZURI_TOKEN_COMMAND ended with exit code ${code}`);
   } catch (error) {
     try {
       process.kill(-child.pid, "SIGKILL");
@@ -91,7 +91,6 @@ async function run(command: string, timeoutMs: number): Promise<Authorization> {
     clearTimeout(timer);
   }
   token = token.trim();
-  if (code !== 0) throw new Error(`TSUZURI_TOKEN_COMMAND ended with exit code ${code}`);
   // Never the output itself: it may be most of a token.
   if (!/^[\x21-\x7e]+$/.test(token)) {
     throw new Error("TSUZURI_TOKEN_COMMAND did not print one token");

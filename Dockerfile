@@ -1,7 +1,8 @@
 # The daemon with its Web UI, and round.ts for a schedule:
 #
-#   docker run ... tsuzuri                                   answers requests
-#   docker run ... tsuzuri bun run apps/daemon/src/round.ts  does one round
+#   docker run ... tsuzuri                                   fetches and answers requests
+#   docker run ... -e LOOPS_ENABLED=false tsuzuri            only answers requests, and
+#   docker run ... tsuzuri bun run apps/daemon/src/round.ts  does one round, beside it
 #
 # Holds nothing: the record is in TSUZURI_STORAGE, what is derived from it in
 # DATABASE_URL.
