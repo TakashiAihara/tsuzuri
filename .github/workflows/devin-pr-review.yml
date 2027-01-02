@@ -1,0 +1,24 @@
+name: devin-review
+
+# Reviews each PR with the Devin CLI and posts the findings as line comments. The workflow and its
+# permissions live in TakashiAihara/devin-review; @main follows changes made there. It runs next to
+# opencode-review: a second reviewer on another model.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: TakashiAihara/devin-review/.github/workflows/review.yml@main
+    with:
+      model: swe-2-flash-max
+      otel-logs-endpoint: ${{ vars.OTEL_LOGS_ENDPOINT }}
+    secrets:
+      DEVIN_API_PAT: ${{ secrets.DEVIN_API_PAT }}
+      OTEL_AUTHORIZATION: ${{ secrets.OTEL_AUTHORIZATION }}
