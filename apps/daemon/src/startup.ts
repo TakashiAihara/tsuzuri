@@ -66,8 +66,9 @@ export async function startParts(
   }
 
   if (marks) {
-    // Not tolerated like the storage: without a directory to write to, or with
-    // marks in it that cannot be read, reads and stars would be lost one by one.
+    // Not tolerated like the storage: with a spool, but no directory to write it
+    // to, or with marks in it that cannot be read, reads and stars would be lost
+    // one by one.
     await itemStates.start();
     try {
       await itemStates.open();
