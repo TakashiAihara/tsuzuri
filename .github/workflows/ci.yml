@@ -108,3 +108,8 @@ jobs:
           curl -sf http://localhost:8787/items | grep -q 'Fetched by a round'
           docker stop tsuzuri
           test "$(docker inspect -f '{{.State.ExitCode}}' tsuzuri)" = 0
+      - name: Logs on failure
+        if: failure()
+        run: |
+          docker logs tsuzuri || true
+          docker logs postgres
