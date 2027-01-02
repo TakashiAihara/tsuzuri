@@ -104,6 +104,8 @@ export function createInterestService(deps: {
    * while two wholesale profile replacements raced.
    */
   let running: Promise<{ clusters: number; signals: number }> | null = null;
+  /** Ends the waiting for a rebuild in another process. */
+  const giveUp = new AbortController();
 
   /**
    * Why a ranked list cannot be produced right now, or null when it can.
@@ -263,7 +265,7 @@ export function createInterestService(deps: {
   /** Start a rebuild, or join the one already running. */
   function rebuildOnce(): Promise<{ clusters: number; signals: number }> {
     if (running) return running;
-    const started = whenFree(sql, "interest", buildProfile).finally(() => {
+    const started = whenFree(sql, "interest", buildProfile, giveUp.signal).finally(() => {
       if (running === started) running = null;
     });
     running = started;
@@ -322,6 +324,7 @@ export function createInterestService(deps: {
     async stop() {
       stopping = true;
       wake?.();
+      giveUp.abort();
       await running?.catch(() => {});
       await loop;
     },

@@ -104,6 +104,8 @@ export function createEmbeddingService(deps: {
   let running: Promise<void> | null = null;
   /** Set once stop() has been called, so nothing starts the worker again. */
   let stopped = false;
+  /** Ends the waiting for a pass in another process. */
+  const giveUp = new AbortController();
 
   const workerOptions = (active: EmbeddingProvider) => ({
     sql,
@@ -173,6 +175,7 @@ export function createEmbeddingService(deps: {
       // Before stopWorker(), so that a reindex finishing concurrently cannot
       // start a fresh worker from its finally block and outlive shutdown.
       stopped = true;
+      giveUp.abort();
       // A rebuild checks this flag between passes, so awaiting it here is
       // bounded by one pass. Without the wait, shutdown closes the connection
       // pool underneath a backfill that is still writing.
@@ -290,15 +293,20 @@ export function createEmbeddingService(deps: {
           // Checked between passes so shutdown does not have to wait out a
           // full re-embed. What is left stays pending and the next start
           // picks it up; the rebuild is resumable by design.
-          if (stopped) throw new Error("reindex stopped before it finished");
-          const pass = await whenFree(sql, "embeddings", () =>
-            runEmbedPass(workerOptions(provider)),
+          giveUp.signal.throwIfAborted();
+          const pass = await whenFree(
+            sql,
+            "embeddings",
+            () => runEmbedPass(workerOptions(provider)),
+            giveUp.signal,
           );
           if (pass.idle) break;
         }
       } catch (error) {
-        lastReindexError = error instanceof Error ? error.message : String(error);
-        throw error;
+        // Whatever the stop interrupted, the reason is the stop.
+        const reason = stopped ? new Error("reindex stopped before it finished") : error;
+        lastReindexError = reason instanceof Error ? reason.message : String(reason);
+        throw reason;
       } finally {
         reindexing = false;
         settle?.();
