@@ -33,6 +33,21 @@ export type { Item, SearchResponse as SearchResult, Source } from "@tsuzuri/api"
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+async function unlessAborted<T>(signal: AbortSignal, work: Promise<T> | undefined) {
+  if (!work) return undefined;
+  let giveUp: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    giveUp = () => reject(signal.reason);
+    if (signal.aborted) giveUp();
+    else signal.addEventListener("abort", giveUp);
+  });
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    if (giveUp) signal.removeEventListener("abort", giveUp);
+  }
+}
+
 export function createClient(options: ClientOptions) {
   const endpoint = options.endpoint.replace(/\/+$/, "");
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -42,11 +57,22 @@ export function createClient(options: ClientOptions) {
     init: (RequestInit & { signal?: AbortSignal }) | undefined,
     refused?: Authorization,
   ): Promise<{ response: Response; authorization: Authorization }> {
+    // The caller's deadline, when it has one, on top of the per-request
+    // timeout -- a batch of updates has a budget of its own.
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
     let authorization: Authorization;
     try {
-      authorization = (await options.authorize?.({ refused })) ?? {};
+      // Only the wait ends with it: the token may be on its way to others too.
+      authorization = (await unlessAborted(signal, options.authorize?.({ refused }))) ?? {};
     } catch (error) {
-      throw new DaemonError(error instanceof Error ? error.message : String(error));
+      throw new DaemonError(
+        signal.aborted
+          ? "TSUZURI_TOKEN_COMMAND did not print a token in time"
+          : error instanceof Error
+            ? error.message
+            : String(error),
+      );
     }
     try {
       const response = await fetch(`${endpoint}${path}`, {
@@ -56,11 +82,7 @@ export function createClient(options: ClientOptions) {
           ...authorization,
           ...init?.headers,
         },
-        // The caller's deadline, when it has one, on top of the per-request
-        // timeout -- a batch of updates has a budget of its own.
-        signal: init?.signal
-          ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
-          : AbortSignal.timeout(timeoutMs),
+        signal,
       });
       return { response, authorization };
     } catch (error) {

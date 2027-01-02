@@ -501,6 +501,18 @@ describe("daemon unavailable", () => {
     expect(asked).toBe(1);
   });
 
+  test("waits for a token no longer than for the daemon", async () => {
+    const client = createClient({
+      endpoint: `http://127.0.0.1:${daemon.port}`,
+      authorize: () => new Promise(() => {}),
+      timeoutMs: 50,
+    });
+    await expect(client.getItem("x")).rejects.toThrow("did not print a token in time");
+    await expect(client.setItemState("x", { read: true }, AbortSignal.abort())).rejects.toThrow(
+      "did not print a token in time",
+    );
+  });
+
   test("says the daemon is unreachable rather than failing opaquely", async () => {
     const server = createMcpServer(createClient({ endpoint: "http://127.0.0.1:1" }));
     const client = new Client({ name: "test", version: "0" });
