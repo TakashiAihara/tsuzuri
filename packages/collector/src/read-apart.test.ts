@@ -47,6 +47,24 @@ describe("readApart", () => {
     expect(ticks).toBeGreaterThan(15);
   });
 
+  // Where the system says how much memory a process has.
+  test.if(process.platform === "linux")(
+    "a file that unpacks without an end is given up on",
+    async () => {
+      const body = new Uint8Array(
+        await Bun.file(new URL("fixtures/zeros.parquet", import.meta.url)).arrayBuffer(),
+      );
+      const document = { url: "https://example.com/zeros.parquet", contentType: null, body };
+      const rule = {
+        rows: { type: "parquet" as const },
+        fields: { url: { from: "id" }, title: { from: "zeros[0]" } },
+      };
+      expect(await readApart({ kind: "rule", rule, documents: [document] }, never)).toEqual({
+        error: "reading the document took more than 1000 MB of memory",
+      });
+    },
+  );
+
   test("a rule that makes a text without an end is stopped by its size", async () => {
     const rule: FeedRule = {
       fields: { title: { replace: Array(9).fill({ pattern: ".", with: "$&".repeat(10) }) } },

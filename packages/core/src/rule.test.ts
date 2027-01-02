@@ -58,6 +58,53 @@ describe("pageRuleSchema", () => {
   });
 });
 
+describe("a rule for a bucket", () => {
+  const key = ["$", "{R2}"].join("");
+  const rule = (fetch: object) => ({
+    fetch: { type: "s3", ...fetch },
+    rows: { type: "parquet" },
+    fields: { url: "link" },
+  });
+  const refused = (fetch: object) =>
+    pageRuleSchema.safeParse(rule(fetch)).error?.issues.map((issue) => issue.message);
+
+  test("says which key it is asked with, and how many objects are read", () => {
+    expect(pageRuleSchema.parse(rule({ accessKeyId: "abc", secretAccessKey: key })).fetch).toEqual({
+      type: "s3",
+      accessKeyId: "abc",
+      secretAccessKey: key,
+      region: "auto",
+      newest: 10,
+    });
+    expect(pageRuleSchema.parse(rule({})).fetch).toEqual({
+      type: "s3",
+      region: "auto",
+      newest: 10,
+    });
+  });
+
+  test.each([
+    [{ accessKeyId: "abc", secretAccessKey: "sesame" }, /no place for a key/],
+    [{ accessKeyId: "abc", secretAccessKey: `${key}sesame` }, /no place for a key/],
+    [{ accessKeyId: "abc" }, /go together/],
+    [{ secretAccessKey: key }, /go together/],
+    [{ accessKeyId: "a\nb", secretAccessKey: key }, /not an access key id/],
+    [{ accessKeyId: key, secretAccessKey: key }, /is written out/],
+    [{ region: "a/b" }, /not a region/],
+    [{ newest: 0 }, /1/],
+    [{ newest: 101 }, /100/],
+    [{ headers: { a: "b" } }, /headers/],
+  ])("refuses %o", (fetch, message) => {
+    expect(refused(fetch)?.join("\n")).toMatch(message);
+  });
+
+  test("a way of fetching there is not is refused, and a feed has only one", () => {
+    expect(pageRuleSchema.safeParse(rule({ type: "ftp" })).success).toBe(false);
+    expect(pageRuleSchema.safeParse({ ...rule({}), fetch: [] }).success).toBe(false);
+    expect(feedRuleSchema.safeParse({ fetch: { type: "s3" } }).success).toBe(false);
+  });
+});
+
 describe("what a rule sends along", () => {
   /** Written this way so that no template string is meant. */
   const ref = (name: string) => `$\{${name}}`;

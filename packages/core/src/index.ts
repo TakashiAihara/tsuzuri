@@ -87,6 +87,7 @@ export {
   type ItemField,
   type PageRule,
   pageRuleSchema,
+  type S3Fetch,
 } from "./rule.ts";
 export {
   capMarks,
@@ -102,6 +103,7 @@ export {
   defineSource,
   type FetchState,
   type RequestAdditions,
+  type S3Credentials,
   type Source,
   type SourceContext,
   type SourceRequestInit,

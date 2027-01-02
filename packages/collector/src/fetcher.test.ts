@@ -180,6 +180,27 @@ describe("createFetcher", () => {
   });
 });
 
+test("what signs a request stays behind where a redirect leads to another site", async () => {
+  const other = Bun.serve({
+    port: 0,
+    fetch: (request) => new Response(request.headers.get("authorization") ?? "unsigned"),
+  });
+  try {
+    routes["/signed"] = (request) => new Response(request.headers.get("authorization"));
+    routes["/away"] = () => Response.redirect(`http://127.0.0.1:${other.port}/`, 302);
+    const additions = {
+      signature: { accessKeyId: "id", secretAccessKey: ["$", "{K}"].join(""), region: "auto" },
+    };
+    const fetch = fetcher({ secrets: new Map([["K", { value: "opensesame", origin: base }]]) });
+    const signed = await (await fetch(`${base}/signed`, { additions })).text();
+    expect(signed).toStartWith("AWS4-HMAC-SHA256 Credential=id/");
+    expect(signed).not.toContain("opensesame");
+    expect(await (await fetch(`${base}/away`, { additions })).text()).toBe("unsigned");
+  } finally {
+    other.stop(true);
+  }
+});
+
 describe("robots.txt", () => {
   /** A site of its own, so that what is remembered of one test is not of the next. */
   function site(robots: () => Response | Promise<Response>) {
