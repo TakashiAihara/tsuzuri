@@ -112,4 +112,4 @@ jobs:
         if: failure()
         run: |
           docker logs tsuzuri || true
-          docker logs postgres
+          docker logs postgres || true
