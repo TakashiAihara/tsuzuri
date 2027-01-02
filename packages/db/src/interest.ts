@@ -415,8 +415,9 @@ export async function scoreItems(
         -- A usable centroid is at zero distance from itself; a zero-length one
         -- is at NaN from itself, and NaN = 0 is false. Tests the property that
         -- actually matters rather than a proxy for it, and needs no literal of
-        -- the right dimension to compare against.
-        AND (c.centroid <=> c.centroid) = 0
+        -- the right dimension to compare against. As halfvec, like the distance
+        -- above: numbers under 3e-8 become zero in it.
+        AND (c.centroid::halfvec <=> c.centroid::halfvec) = 0
         AND i.published_at > ${instant(now)}::timestamptz
                              - make_interval(days => ${windowDays}::int)
       GROUP BY i.id
