@@ -80,8 +80,9 @@ export function createDerived(deps: DerivedDeps) {
 
   /**
    * Put these objects into PostgreSQL. False when there is more to do. An object
-   * that makes no sense, to this or to PostgreSQL, is left out and named every
-   * time: its rows can be made again, and the others are worth having.
+   * that makes no sense, to this or to PostgreSQL, is left out and named, at
+   * the latest with the next start, which tries it again. The others are worth
+   * having without it.
    */
   const loadObjects = async (
     keys: readonly string[],

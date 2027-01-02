@@ -1,6 +1,6 @@
 # Running without a server
 
-Status: approved 2026-12-31. Steps 1, 3, 4 and 5 are built; the rest is plan.
+Status: approved 2026-12-31. Steps 1 to 5 are built. Step 6 has its script and [guide](../cloud-run.md), and waits for the accounts.
 
 ## Summary
 
@@ -43,7 +43,7 @@ flowchart LR
 
 The daemon is one process that both writes (the loops) and answers. Apart, each can stop when it has nothing to do: the job ends, the service scales to zero, and Neon suspends after five minutes without a query.
 
-Cloud Run goes in the region of the database. A page costs several queries and one trip to the reader, so the short distance belongs between the first two.
+Cloud Run goes in the region of the database. A page costs several queries and one trip to the reader, so the short distance belongs between the first two. Both are in Oregon. Neon has no region in Japan, and the closest one, Singapore, is where Cloud Run charges its higher price. The free gigabyte of traffic a month also counts only from North America.
 
 ## What an article takes
 
@@ -125,11 +125,19 @@ One image (`Dockerfile`) runs both the service and the round. It needs no disk a
 
 Who may come in is decided in front of the service (Cloud Run's Identity-Aware Proxy), since the daemon has no accounts. A browser signs in there. The CLI and the MCP server send a token that a command of the user's prints (`TSUZURI_TOKEN_COMMAND`), because what guards a cloud service gives out tokens that last an hour.
 
-The image is not published anywhere: Cloud Run builds it from the source. The guide is written in step 6, from commands that have been run.
+The image is not published anywhere: Cloud Build makes it from the source.
 
 ### 6. Switch over
 
-`tsuzuri rebuild` fills Neon from R2. Counts and search results are compared with the old installation, then its daemon is stopped. Fetching runs on one side only at any time. Going back is starting the old daemon again: the record is in the same bucket.
+`scripts/cloud-run.sh` sets everything up and installs updates, and [the guide](../cloud-run.md) says what it needs. It is a shell script so that it also runs in Google's Cloud Shell, with nothing installed.
+
+The old daemon is stopped before the first round, which fills Neon from R2. What `tsuzuri doctor` counts and what a few searches find is compared with the old installation. Fetching runs on one side only at any time. Going back is starting the old daemon again: the record is in the same bucket.
+
+Three things would have failed on the real services and were found by imitating them:
+
+- The connection string Neon hands out has `channel_binding=require`, which postgres.js sends to the server as a setting, and the server refuses it. tsuzuri takes it out and checks the server's certificate instead.
+- Cloud Run stops the process between requests, and Neon closes its connections when it goes to sleep after five minutes. With the process stopped and its connections closed, the first request after that failed every time. The daemon now waits 50 ms after a quiet minute, which is enough to notice.
+- Bun hangs up on a request after 10 seconds without a byte. A rebuild answers when it is done, so its caller saw an error while it went on, and on Cloud Run it would then have stood still. The limit is off now.
 
 ## Decisions
 

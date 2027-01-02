@@ -2,6 +2,7 @@ import { toCollectorSubscription } from "@tsuzuri/collector";
 
 import { createApi } from "./api.ts";
 import { loadConfig } from "./config.ts";
+import { afterQuiet } from "./quiet.ts";
 import { startParts } from "./startup.ts";
 import { createUi } from "./ui.ts";
 
@@ -79,7 +80,14 @@ const app = createApi({
 });
 app.route("/ui", createUi());
 app.get("/", (c) => c.redirect("/ui/"));
-const server = Bun.serve({ hostname: config.HOST, port: config.PORT, fetch: app.fetch });
+const server = Bun.serve({
+  hostname: config.HOST,
+  port: config.PORT,
+  // Bun hangs up after 10 seconds without a byte, and a rebuild, a fetch of
+  // everything or an enrichment run answers only when it is done.
+  idleTimeout: 0,
+  fetch: afterQuiet(app.fetch),
+});
 
 console.error(`tsuzuri daemon listening on http://${config.HOST}:${config.PORT}`);
 // Objects written before a restart are caught up after the server is up, so
