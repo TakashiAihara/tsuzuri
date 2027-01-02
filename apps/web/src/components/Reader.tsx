@@ -139,11 +139,13 @@ function ScopeReader({ scope }: { scope: Scope }) {
   });
 
   const asOf = first?.asOf;
-  const everything = useMemo(
-    (): ItemsTarget | null =>
-      asOf === undefined ? null : { list: { show, ...scopeParams(scope) }, until: asOf },
-    [asOf, show, scope],
-  );
+  const isRanked = view.sort === "score";
+  const everything = useMemo((): ItemsTarget | null => {
+    if (asOf === undefined) return null;
+    // The best of the list and not all of it, and every one of them is here.
+    if (isRanked) return { ids: items.map((item) => item.id) };
+    return { list: { show, ...scopeParams(scope) }, until: asOf };
+  }, [asOf, isRanked, items, show, scope]);
 
   const elsewhere = useElsewhere(openId, first && items);
   const scoring = first?.scoring;

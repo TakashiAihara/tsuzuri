@@ -841,6 +841,23 @@ describe("tags", () => {
     expect([0, 1].map(isPicked)).toEqual([false, true]);
   });
 
+  test("everything of a list by interest is what it shows", async () => {
+    const { views } = await import("./data/settings.ts");
+    // More than it shows, which is the best 200.
+    const more = Array.from({ length: 200 }, (_, n) => ({
+      ...(daemon.items[0] as ItemSummary),
+      id: id(1000 + n),
+    }));
+    daemon.items.push(...more);
+    await act(async () => views.set({ all: { sort: "score" } }));
+    visit("/ui/");
+    await shows("Article 1");
+    await press("n");
+    await press("S", { shiftKey: true });
+    await shows("200 selected");
+    await act(async () => views.set({}));
+  });
+
   test("everything under one tag moves to another", async () => {
     await tag("Old", 1, 3);
     visit("/ui/tag/tag-1");

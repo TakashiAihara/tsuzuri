@@ -54,6 +54,7 @@ export function selectRange(id: string, list: readonly string[]): void {
 /** Pick all of a list or a search, loaded or not. */
 export async function selectAll(target: ItemsTarget): Promise<void> {
   const before = selection.get();
+  if (before?.isFinding) return;
   const finding: Selection = { ids: before?.ids ?? new Set(), isFinding: true };
   selection.set(finding);
   const settle = (next: Selection | null) =>

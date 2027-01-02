@@ -34,7 +34,7 @@ Scope and show are in the address, with the open article, so a list can be bookm
 What a tag is and what "all" means is in [tags.md](tags.md). Here is how it is done by hand.
 
 - `T` opens a box for the article the keys are on. Typing part of a name finds a tag, a name there is none of makes one, and `Enter` puts it on and closes. On a tag that the article has, it takes it off. With `Shift+Enter` the box stays for the next one.
-- `X` picks an article, and a click with Shift on a row everything from the one picked last. `Shift+S` picks the whole list, loaded or not, or every article with all the words of a search. `T` and `Shift+T` are then about what is picked. It stays picked afterwards, for the next thing to do with it, until `Esc` or another list.
+- `X` picks an article, and a click with Shift on a row everything from the one picked last. `Shift+S` picks the whole list, loaded or not, or every article with all the words of a search. A list by interest ends after the best 200, and it is those. `T` and `Shift+T` are then about what is picked. It stays picked afterwards, for the next thing to do with it, until `Esc` or another list.
 - What is picked are articles and not the list: the daemon says at once which ones a whole list is. So everything under one tag can be taken off it and put under another, although it is in no list of the first by then.
 - Picking the whole of a search leaves some rows without a mark. A search also shows articles that are only near in meaning, and those are not among them.
 - The box shows which tags the articles have when all of them are on the page. When they are not, `T` only puts on, and `Shift+T` takes off.
