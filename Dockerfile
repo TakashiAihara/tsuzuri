@@ -5,7 +5,7 @@
 #   docker run ... tsuzuri bun run apps/daemon/src/round.ts  does one round, beside it
 #
 # Holds nothing: the record is in TSUZURI_STORAGE, what is derived from it in
-# DATABASE_URL.
+# DATABASE_URL. It does not start without both.
 FROM oven/bun:1 AS build
 WORKDIR /app
 COPY package.json bun.lock tsconfig.json ./

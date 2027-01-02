@@ -365,6 +365,17 @@ describeIfDb("the daemon process", () => {
     }
   }, 60_000);
 
+  test("does not start without a disk when it is not told where storage is", async () => {
+    const { TSUZURI_STORAGE: _, ...env } = process.env;
+    const daemon = Bun.spawn(["bun", "run", `${import.meta.dir}/index.ts`], {
+      env: { ...env, DATABASE_URL: DATABASE_URL as string, SPOOL_ENABLED: "false" },
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    expect(await daemon.exited).not.toBe(0);
+    expect(await new Response(daemon.stderr).text()).toContain("TSUZURI_STORAGE is not set");
+  }, 60_000);
+
   test("what was read is in storage once the daemon has stopped", async () => {
     dir = await mkdtemp(join(tmpdir(), "tsuzuri-daemon-"));
     try {
