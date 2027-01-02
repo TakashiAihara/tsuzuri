@@ -514,7 +514,6 @@ This is also why no request-templating syntax appears anywhere in this document.
 | `CHAT_REQUEST_TIMEOUT_MS` | `120000` | Per-request deadline |
 | `ENRICH_SUMMARY` | `true` | Summarise, once a provider is set |
 | `ENRICH_TAGS` | `true` | Tag, once a provider is set |
-| `ENRICH_TRANSLATE_TO` | — | Target language; unset means no translation |
 | `ENRICH_TOP_N` | `20` | Ranked items enriched per pass |
 | `ENRICH_WINDOW_HOURS` | `48` | How far back enrichment looks |
 | `ENRICH_MAX_ITEMS_PER_HOUR` | `60` | Spend bound |
@@ -529,7 +528,7 @@ This is also why no request-templating syntax appears anywhere in this document.
 
 ### `doctor`
 
-`features.llm` stops being `not implemented until P3` and reports `{ enabled, provider, model, promptVersions, counts: { summarised, tagged, translated, failed }, lastError }`. Two more appear: `features.scoring` with `{ active, reason, signals, required, clusters, builtAt }`, and `features.clustering` with `{ enabled, clusters, clusteredItems, pending }`.
+`features.llm` stops being `not implemented until P3` and reports `{ enabled, provider, model, promptVersions, counts: { summarised, tagged, failed }, lastError }`. Two more appear: `features.scoring` with `{ active, reason, signals, required, clusters, builtAt }`, and `features.clustering` with `{ enabled, clusters, clusteredItems, pending }`.
 
 Corrected while implementing (2026-10-10, review of PR #41): `lastError` was not in the draft. The failures that are true of every article equally are recorded nowhere, because recording them against an item would park the whole corpus behind a backoff for a variable that takes a second to change — so `doctor` is the only place an operator can see that a stop was the configuration rather than the corpus.
 
