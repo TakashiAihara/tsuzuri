@@ -454,6 +454,16 @@ describeIfDb("matching", () => {
     expect(await textScores(sql, [page])).toEqual([{ id: "whole", score: 1 }]);
   });
 
+  test("the end of an article of many short words is found", async () => {
+    await handle.sql`DELETE FROM items`;
+    // 80,000 characters, and their key has 120,000.
+    await handle.sql`
+      INSERT INTO items (id, url, canonical_url, published_at, search_text)
+      VALUES ('words', 'words', 'words', now(), ${`${"a ".repeat(40_000)}猫`})
+    `;
+    expect(await textScores(handle.sql, ["猫"])).toEqual([{ id: "words", score: 1 }]);
+  });
+
   test("case does not depend on the locale of the database", async () => {
     const [row] = await handle.sql`
       SELECT search_key(${"МОСКВА İstanbul ÉTÉ"}::text COLLATE "C") AS key
