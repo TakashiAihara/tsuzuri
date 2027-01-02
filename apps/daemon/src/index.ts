@@ -104,8 +104,9 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       // holding stop().
       const stopped = server.stop();
       shutdown.abort();
-      // Likewise what may be waiting for a round to end: an /enrich or an
-      // /interest/rebuild.
+      // Likewise an /enrich or an /interest/rebuild: it may be waiting for a
+      // round to end, or for a model. An /enrich under way answers with what it
+      // has done, and that it was cut short.
       void enrichment.stop();
       void interest.stop();
       await stopped;

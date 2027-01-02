@@ -152,7 +152,7 @@ export type EnrichmentRun = {
    */
   bounded: boolean;
   /**
-   * The configuration error that ended this run, or null.
+   * The configuration error or the shutdown that ended this run, or null.
    *
    * Everything written before it is written, so a run that stopped this way
    * answers with what it managed rather than as a failure: a 500 would say
@@ -1080,6 +1080,8 @@ export function createEnrichmentService(deps: {
         return {
           ...total,
           bounded: hourRanOut(total, allowance, selection.matched),
+          // Otherwise what was cut short would read as all there was to do.
+          error: total.error ?? (stopping ? "the daemon was shut down before it was done" : null),
           forceBefore: cutoff ? cutoff.toISOString() : null,
         };
       };

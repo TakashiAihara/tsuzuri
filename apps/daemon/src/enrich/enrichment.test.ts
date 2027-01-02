@@ -1318,6 +1318,31 @@ describeIfDb("createEnrichmentService", () => {
     expect(await storedSummaries()).toEqual([]);
   });
 
+  test("a request that stop() cut short says so", async () => {
+    await seedItem("a");
+    const chat: ChatProvider = {
+      id: "openai-compatible",
+      model: MODEL,
+      complete(_request, signal) {
+        return new Promise<string>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            reject(new Error("The operation was aborted"));
+          });
+        });
+      },
+    };
+    const enrichment = service(chat);
+
+    const request = enrichment.runOver({ since: new Date(0), kind: null, force: false });
+    await Bun.sleep(50);
+    await enrichment.stop();
+
+    // The answer does not say that this was all there was to do.
+    expect((await request).error).toContain("shut down");
+    expect(await failures()).toEqual([]);
+    expect(await storedSummaries()).toEqual([]);
+  });
+
   test("stop does not wait for the round that a request waits for", async () => {
     const round = createDatabase({ url: DATABASE_URL as string, max: 1 });
     try {
