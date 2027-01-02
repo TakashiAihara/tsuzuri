@@ -28,3 +28,10 @@ test("the same address signs the same however it is written", () => {
     sign("https://e.com/b/dt%3D1/%28a%29%2Bb.json?a=x+y&b=1"),
   );
 });
+
+test("parameters are signed by name, also where one name starts another", () => {
+  // What botocore, the library of Amazon's own tools, signs it with.
+  expect(signS3Get("https://e.com/b?a-b=2&a=1", EXAMPLE, AT).authorization).toEndWith(
+    "Signature=f1f4bf4b80d2cee820e84a30a57eb6d533e28e11bcf6afc5fbc6af0ad0b07cd2",
+  );
+});

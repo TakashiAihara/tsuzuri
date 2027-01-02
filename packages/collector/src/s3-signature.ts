@@ -27,8 +27,10 @@ export function signS3Get(
       .map((segment) => encodeStrictly(decodeURIComponent(segment)))
       .join("/"),
     [...url.searchParams]
-      .map(([name, value]) => `${encodeStrictly(name)}=${encodeStrictly(value)}`)
-      .sort()
+      .map((pair) => pair.map(encodeStrictly) as [string, string])
+      // By name and then by value: written out, `a-b=` would be before `a=`.
+      .sort(([a, x], [b, y]) => (a === b ? compare(x, y) : compare(a, b)))
+      .map((pair) => pair.join("="))
       .join("&"),
     ...Object.entries(headers).map(([name, value]) => `${name}:${value}`),
     "",
@@ -52,6 +54,7 @@ export function signS3Get(
   };
 }
 
+const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const hmac = (key: string | Buffer, text: string) =>
   createHmac("sha256", key).update(text).digest();
