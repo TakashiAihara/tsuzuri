@@ -1,7 +1,9 @@
+import { type TagState, tagKey } from "@tsuzuri/core";
 import type postgres from "postgres";
 
 import { instant, MAX_RETRY_BACKOFF_SECONDS, retryBackoffSeconds } from "./embeddings.ts";
 import { STORY_ROW } from "./interest.ts";
+import { readTags } from "./tags.ts";
 
 /**
  * Enrichment storage: what a chat model said about an item, and the vocabulary
@@ -15,8 +17,8 @@ import { STORY_ROW } from "./interest.ts";
  */
 
 export type EnrichmentKind = "summary" | "translation" | "tags";
-export type TagStatus = "approved" | "candidate" | "rejected";
-export type TagSource = "model" | "manual";
+/** Where a word a model suggested stands. One that is taken up becomes a tag and is in `tags`. */
+export type SuggestionStatus = "candidate" | "rejected";
 
 export type EnrichmentRow = {
   itemId: string;
@@ -29,11 +31,11 @@ export type EnrichmentRow = {
   createdAt: string;
 };
 
-export type TagRow = {
+export type SuggestionRow = {
   id: string;
   slug: string;
   label: string;
-  status: TagStatus;
+  status: SuggestionStatus;
   observations: number;
 };
 
@@ -225,9 +227,10 @@ export async function clearEnrichmentFailure(
  * model, or by yesterday's prompt, is an answer about a question this build is
  * not asking -- counting it would make a model switch look like evidence.
  *
- * An approved or rejected row is left exactly as it is, observations included:
- * its status is a decision somebody made, and a later suggestion is not an
- * argument that overturns it.
+ * A rejected row is left exactly as it is, observations included: its status is
+ * a decision somebody made, and a later suggestion is not an argument that
+ * overturns it. A word that is a tag, or was one, does not get here: see
+ * readModelVocabulary.
  *
  * NOTE ponytail: this still scans every current `tags` row once per suggested
  * slug to find the one being counted. That is the ceiling until the proposals
@@ -261,148 +264,119 @@ export async function suggestTag(
   `;
 }
 
-/** The slugs the tagging prompt may choose from, which is only the approved ones. */
-export async function approvedTags(sql: postgres.Sql): Promise<string[]> {
-  const rows = await sql<{ slug: string }[]>`
-    SELECT slug FROM tag_vocabulary WHERE status = 'approved' ORDER BY slug
-  `;
-  return rows.map((row) => row.slug);
+/** What a model may tag with, and what the words it answers with stand for. */
+export type ModelVocabulary = {
+  /** The words the tagging prompt offers. */
+  offered: string[];
+  /**
+   * The tag each known word is about, or null when the person does not want a
+   * model to use it: a tag kept to themselves, or one they took away from it. A
+   * word that is not in here is new, and a suggestion.
+   */
+  words: Map<string, string | null>;
+};
+
+/**
+ * The words of tags that are there and of those that were.
+ *
+ * A model goes on naming a tag that was merged, because its articles have not
+ * changed. That word stands for the tag that took its place.
+ */
+export async function readModelVocabulary(
+  sql: postgres.Sql | postgres.TransactionSql,
+): Promise<ModelVocabulary> {
+  const tags = (await readTags(sql)).toSorted((a, b) => a.at.getTime() - b.at.getTime());
+  const byId = new Map(tags.map((state) => [state.tagId, state]));
+
+  /** The tag a merge, or one merge after another, led to. */
+  const successor = (from: TagState): TagState | undefined => {
+    const seen = new Set<string>();
+    let state: TagState | undefined = from;
+    while (state?.value.deleted && !seen.has(state.tagId)) {
+      seen.add(state.tagId);
+      const next: string | null = state.value.deleted.mergedInto;
+      state = next === null ? undefined : byId.get(next);
+    }
+    return state?.value.deleted ? undefined : state;
+  };
+
+  const words = new Map<string, string | null>();
+  const offered: string[] = [];
+  // Those that are there last: a name can have belonged to another tag before.
+  const live = (state: TagState) => state.value.deleted === null;
+  for (const state of [...tags.filter((one) => !live(one)), ...tags.filter(live)]) {
+    const word = tagKey(state.value.tag.name);
+    if (word === null) continue;
+    // Made by hand and gone again, by undoing for example. Nobody said anything
+    // about a model by that.
+    if (state.value.deleted?.mergedInto === null && !state.value.tag.byModel) continue;
+    const target = successor(state);
+    words.set(word, target?.value.tag.byModel ? target.tagId : null);
+    if (live(state) && state.value.tag.byModel) offered.push(word);
+  }
+  return { offered: offered.sort(), words };
 }
 
 /**
- * The ids of the approved tags among these slugs.
+ * Attach what these words stand for to an article, on behalf of a model.
  *
- * Ids rather than slugs because attaching goes through item_tags, and the
- * prompt answers in slugs. Unknown and unapproved slugs are simply absent
- * from the result rather than an error: the model picks from a vocabulary it
- * was shown and may still answer with something else, which is a tag that does
- * not exist rather than a failure of the request.
+ * What they stand for is looked up here and not taken from whoever asked: the
+ * model took its time, and the person may have merged or deleted a tag
+ * meanwhile. The lock keeps them from doing it in between, and lets this wait
+ * for a merge that has begun, which would otherwise miss this article.
  */
-export async function approvedTagIds(
+export async function attachModelTags(
   sql: postgres.Sql,
-  slugs: readonly string[],
-): Promise<string[]> {
-  if (slugs.length === 0) return [];
-
-  const rows = await sql<{ id: string }[]>`
-    SELECT id FROM tag_vocabulary
-    WHERE status = 'approved' AND slug = ANY(${[...slugs]}::text[])
-  `;
-  return rows.map((row) => row.id);
+  itemId: string,
+  words: readonly string[],
+): Promise<void> {
+  if (words.length === 0) return;
+  await sql.begin(async (tx) => {
+    await tx`LOCK TABLE tags IN SHARE MODE`;
+    const known = (await readModelVocabulary(tx)).words;
+    const tagIds = [...new Set(words.flatMap((word) => known.get(word) ?? []))];
+    await tx`
+      INSERT INTO item_tags (item_id, tag_id)
+      SELECT ${itemId}, unnest(${tagIds}::uuid[])
+      ON CONFLICT DO NOTHING
+    `;
+  });
 }
 
-/**
- * Move a tag between candidate, approved and rejected, and report whether
- * there was one to move.
- *
- * approved_at is stamped on approval and cleared on anything else, so the
- * column cannot go on claiming a tag is approved after it stops being one.
- *
- * Rejecting also detaches the tag from every article carrying it. Leaving it
- * attached would mean `tsuzuri tags reject` answers a question about future
- * prompts while the filter people use today still has the tag on it -- the
- * article stays tagged by something nobody chose to call that any more.
- */
-export async function setTagStatus(
-  sql: postgres.Sql,
-  slug: string,
-  status: TagStatus,
-): Promise<boolean> {
-  const rows = await sql<{ slug: string }[]>`
-    UPDATE tag_vocabulary
-    SET status = ${status},
-        approved_at = CASE WHEN ${status} = 'approved' THEN now() ELSE NULL END
-    WHERE slug = ${slug}
-    RETURNING slug
-  `;
-  // Any status but approved detaches it: an item's tags are read as approved
-  // without asking the vocabulary again.
-  if (rows.length === 0 || status === "approved") return rows.length > 0;
+/** Whether a model ever suggested this word, whatever became of it. */
+export async function suggestionExists(sql: postgres.Sql, slug: string): Promise<boolean> {
+  return (await sql`SELECT 1 FROM tag_vocabulary WHERE slug = ${slug}`).length > 0;
+}
 
-  await sql`
-    DELETE FROM item_tags
-    WHERE tag_id = (SELECT id FROM tag_vocabulary WHERE slug = ${slug})
+/** Answer a suggestion with no: it is not offered again. Reports whether there was one. */
+export async function rejectSuggestion(sql: postgres.Sql, slug: string): Promise<boolean> {
+  const rows = await sql`
+    UPDATE tag_vocabulary SET status = 'rejected' WHERE slug = ${slug} RETURNING slug
   `;
-  return true;
+  return rows.length > 0;
 }
 
 /**
  * Candidates the model has proposed often enough to be worth a decision.
  *
- * Candidates only: an approved tag is not waiting for anybody, and a rejected
- * one has been answered already. Ordered by how often it was proposed, which
- * is the only evidence there is about whether it deserves approving.
+ * Candidates only: a rejected one has been answered already, and so has a word
+ * that is a tag, or was one that a model could use. Ordered by how often it was proposed, which is the
+ * only evidence there is about whether it deserves approving.
  */
-export async function tagsForReview(sql: postgres.Sql, threshold: number): Promise<TagRow[]> {
-  return sql<TagRow[]>`
+export async function suggestionsForReview(
+  sql: postgres.Sql,
+  threshold: number,
+): Promise<SuggestionRow[]> {
+  return sql<SuggestionRow[]>`
     SELECT id, slug, label, status, observations
-    FROM tag_vocabulary
+    FROM tag_vocabulary v
     WHERE status = 'candidate' AND observations >= ${threshold}
+      AND NOT EXISTS (
+        SELECT 1 FROM tags t
+        WHERE t.key = v.slug AND (NOT t.deleted OR t.by_model OR t.merged_into IS NOT NULL)
+      )
     ORDER BY observations DESC, slug
   `;
-}
-
-/**
- * Attach tags to an item, and return how many were attached.
- *
- * The approved test is in the statement rather than left to the caller, because
- * the model chooses from a vocabulary it was shown and that vocabulary can
- * change between the prompt and the write. A tag that is not approved is not a
- * tag, and letting one through would let the model widen its own vocabulary by
- * asking twice.
- */
-export async function attachTags(
-  sql: postgres.Sql,
-  itemId: string,
-  tagIds: readonly string[],
-  source: TagSource,
-): Promise<number> {
-  if (tagIds.length === 0) return 0;
-
-  const ids = [...tagIds];
-  await sql`
-    INSERT INTO item_tags (item_id, tag_id, source)
-    SELECT ${itemId}, t.id, ${source}
-    FROM tag_vocabulary t
-    WHERE t.id = ANY(${ids}::uuid[]) AND t.status = 'approved'
-    ON CONFLICT DO NOTHING
-  `;
-
-  const rows = await sql<{ attached: number }[]>`
-    SELECT count(*)::int AS attached
-    FROM item_tags
-    WHERE item_id = ${itemId} AND tag_id = ANY(${ids}::uuid[])
-  `;
-  return rows[0]?.attached ?? 0;
-}
-
-/**
- * The tags attached to these items, by slug.
- *
- * Read by slug rather than by id because that is what a caller shows, and a
- * filter built from these values is what `search_articles --tags` will be
- * given. Only approved tags can be attached, so nothing here needs to say so.
- */
-export async function tagsOfItems(
-  sql: postgres.Sql,
-  itemIds: readonly string[],
-): Promise<Map<string, string[]>> {
-  const attached = new Map<string, string[]>();
-  if (itemIds.length === 0) return attached;
-
-  const rows = await sql<{ itemId: string; slug: string }[]>`
-    SELECT it.item_id AS "itemId", t.slug
-    FROM item_tags it
-    JOIN tag_vocabulary t ON t.id = it.tag_id
-    WHERE it.item_id = ANY(${[...itemIds]}::text[])
-    ORDER BY it.item_id, t.slug
-  `;
-  for (const row of rows) {
-    const slugs = attached.get(row.itemId);
-    if (slugs) slugs.push(row.slug);
-    else attached.set(row.itemId, [row.slug]);
-  }
-  return attached;
 }
 
 /**
@@ -693,11 +667,10 @@ export async function enrichmentCounts(
 /**
  * How many calls this store already spent since an instant.
  *
- * The seed for the hourly spend bound rather than the bound itself: the service
- * counts the calls it makes itself, and asks this once at startup so that a
- * restart does not hand it a fresh allowance. A counter that starts empty on
- * every restart lets a daemon restarted inside the hour spend
- * ENRICH_MAX_ITEMS_PER_HOUR again on each restart.
+ * One half of the hourly spend bound: the service also counts the calls it makes
+ * itself, asks this before every run, and goes by the larger number. So neither
+ * a restart nor a round in another process hands out a fresh allowance. The
+ * answer is not one to keep, because others spend from the same hour.
  *
  * Rows and attempts rather than items, because the bound is about calls: one
  * item can be two calls when the first answer does not parse, and an item

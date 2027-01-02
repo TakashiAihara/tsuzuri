@@ -137,8 +137,8 @@ export function createMcpServer(client: DaemonClient): McpServer {
           url: hit.url,
           publishedAt: hit.publishedAt,
           summary: hit.summary,
-          // The highlight markup is for a browser, and pgroonga escaped the
-          // text before adding it, so tags and entities both have to go.
+          // The highlight markup is for a browser, and the
+          // text was escaped before it was added, so tags and entities both have to go.
           snippet: hit.snippet ? snippetToText(hit.snippet) : null,
           score: hit.rrf,
         })),

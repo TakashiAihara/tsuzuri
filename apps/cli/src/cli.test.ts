@@ -30,7 +30,18 @@ let enrichResponse: unknown = {
   error: null,
   forceBefore: null,
 };
-let tagsResponse: unknown = { tags: [] };
+let suggestionsResponse: unknown = { suggestions: [] };
+const rust = {
+  id: "7d9f3c1e-0000-4000-8000-000000000001",
+  name: "Rust",
+  byModel: false,
+  createdAt: "2026-11-01T00:00:00.000Z",
+  items: 42,
+  unread: 3,
+};
+const go = { ...rust, id: "7d9f3c1e-0000-4000-8000-000000000002", name: "Go", unread: 0 };
+const OPERATION = "0b8f4a52-0000-4000-8000-000000000009";
+const AS_OF = "2026-12-01T00:00:00.123456Z";
 let rebuildResponse: unknown = {
   objects: 0,
   inserted: 0,
@@ -41,7 +52,8 @@ let rebuildResponse: unknown = {
 let translateResponse: unknown = { itemId: "aa11", lang: "Japanese", text: "", cached: false };
 let showResponse: unknown = {
   item: null,
-  enrichment: { summary: null, summarySource: "feed", translation: null, tags: [] },
+  enrichment: { summary: null, summarySource: "feed", translation: null },
+  tags: [],
 };
 const source = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -104,12 +116,19 @@ const daemon = Bun.serve({
     if (url.pathname === "/enrich") return Response.json(enrichResponse);
     if (url.pathname === "/enrich/prune") return Response.json({ pruned: 4 });
     if (url.pathname === "/rebuild") return Response.json(rebuildResponse);
-    if (url.pathname === "/tags") return Response.json(tagsResponse);
-    if (/^\/tags\/[^/]+\/(approve|reject)$/.test(url.pathname)) {
-      const [, , slug, decision] = url.pathname.split("/");
+    if (url.pathname === "/tags/suggestions") return Response.json(suggestionsResponse);
+    if (/^\/tags\/suggestions\/[^/]+\/(approve|reject)$/.test(url.pathname)) {
+      const [, , , slug, decision] = url.pathname.split("/");
       return Response.json({
-        tag: { slug, status: decision === "approve" ? "approved" : "rejected" },
+        suggestion: { slug, status: decision === "approve" ? "approved" : "rejected" },
       });
+    }
+    if (url.pathname === "/tags" && request.method === "GET") {
+      return Response.json({ tags: [go, rust] });
+    }
+    if (url.pathname === "/items/find") return Response.json({ count: 42, ids: [] });
+    if (/^\/(tags|items\/tags|tag-ops)(\/|$)/.test(url.pathname)) {
+      return Response.json({ op: OPERATION, changed: 2 });
     }
     if (url.pathname.endsWith("/translate")) return Response.json(translateResponse);
     if (url.pathname.startsWith("/items/")) return Response.json(showResponse);
@@ -120,6 +139,8 @@ const daemon = Bun.serve({
 afterAll(() => {
   daemon.stop(true);
 });
+
+const lastRequest = (path: string) => requests.filter((entry) => entry.path === path).at(-1);
 
 async function run(
   args: string[],
@@ -136,6 +157,45 @@ async function run(
   ]);
   return { stdout, stderr, code: await proc.exited };
 }
+
+test("asks for another token once when the first is refused", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tsuzuri-cli-token-"));
+  const seen: (string | null)[] = [];
+  let accepted = "Bearer xx";
+  const guard = Bun.serve({
+    port: 0,
+    fetch(request) {
+      const token = request.headers.get("authorization");
+      seen.push(token);
+      return token === accepted
+        ? Response.json({ sources: [source] })
+        : Response.json({ error: "who are you" }, { status: 401 });
+    },
+  });
+  // Prints x, then xx, then xxx.
+  const env = {
+    TSUZURI_ENDPOINT: `http://127.0.0.1:${guard.port}`,
+    TSUZURI_TOKEN_COMMAND: `printf x >> ${join(dir, "token")}; cat ${join(dir, "token")}`,
+  };
+  try {
+    const { stdout, code } = await run(["--json", "feed", "list"], env);
+    expect(seen).toEqual(["Bearer x", "Bearer xx"]);
+    expect(stdout).toContain(source.url);
+    expect(code).toBe(0);
+
+    accepted = "nobody";
+    const refused = await run(["feed", "list"], env);
+    expect(seen).toHaveLength(4);
+    expect(refused.stderr).toContain("request failed (401)");
+    expect(refused.code).toBe(1);
+
+    await run(["feed", "list"], { ...env, TSUZURI_TOKEN_COMMAND: "" });
+    expect(seen).toHaveLength(5);
+  } finally {
+    guard.stop(true);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 const hit = (overrides: Record<string, unknown> = {}) => ({
   id: `aa11bb22${"0".repeat(56)}`,
@@ -283,8 +343,6 @@ describe("read by label and starred", () => {
 });
 
 describe("enrichment commands", () => {
-  const lastRequest = (path: string) => requests.filter((entry) => entry.path === path).at(-1);
-
   test("enrich sends the period it was given, and nothing else", async () => {
     const { code } = await run(["enrich", "--since", "7d"]);
     expect(code).toBe(0);
@@ -412,38 +470,32 @@ describe("enrichment commands", () => {
   });
 
   test("tags review lists candidates with how often they were proposed", async () => {
-    tagsResponse = {
-      tags: [
-        {
-          id: "1",
-          slug: "query-planners",
-          label: "query-planners",
-          status: "candidate",
-          observations: 7,
-        },
-        { id: "2", slug: "compilers", label: "compilers", status: "candidate", observations: 5 },
+    const candidate = { id: "1", status: "candidate" };
+    suggestionsResponse = {
+      suggestions: [
+        { ...candidate, slug: "query-planners", label: "query-planners", observations: 7 },
+        { ...candidate, slug: "compilers", label: "compilers", observations: 5 },
       ],
     };
     const { stdout, code } = await run(["tags", "review"]);
     expect(code).toBe(0);
-    expect(stdout).toContain("query-planners");
     expect(stdout).toContain("compilers");
     expect(stdout).toMatch(/7\s+query-planners/);
   });
 
   test("tags review says so when nothing is waiting", async () => {
-    tagsResponse = { tags: [] };
+    suggestionsResponse = { suggestions: [] };
     const { stdout, stderr } = await run(["tags", "review"]);
     expect(stderr).toMatch(/nothing waiting/);
     expect(stdout).toBe("");
   });
 
-  test("tags approve and reject post to the tag they name", async () => {
+  test("tags approve and reject post to the suggestion they name", async () => {
     await run(["tags", "approve", "query-planners"]);
-    expect(lastRequest("/tags/query-planners/approve")?.method).toBe("POST");
+    expect(lastRequest("/tags/suggestions/query-planners/approve")?.method).toBe("POST");
 
     await run(["tags", "reject", "compilers"]);
-    expect(lastRequest("/tags/compilers/reject")?.method).toBe("POST");
+    expect(lastRequest("/tags/suggestions/compilers/reject")?.method).toBe("POST");
   });
 
   test("translate prints the body and says when nothing was called", async () => {
@@ -482,19 +534,22 @@ describe("show", () => {
         summary: "The model's own summary.",
         summarySource: "model",
         translation: { lang: "Japanese", title: "Rust 1.90 がリリースされました", text: "要約" },
-        tags: ["rust", "compilers"],
       },
+      tags: [
+        { id: "1", name: "rust", by: "person" },
+        { id: "2", name: "compilers", by: "model" },
+      ],
     };
     const { stdout, code } = await run(["show", "aa11bb22"]);
     expect(code).toBe(0);
     expect(stdout).toContain("The model's own summary.");
     expect(stdout).toContain("Rust 1.90 がリリースされました (Japanese)");
     expect(stdout).toContain("要約");
-    expect(stdout).toContain("tags: rust compilers");
+    expect(stdout).toContain("tags: rust, compilers?");
     // The body still comes last: the summary is a decision about whether to
     // read it, not a replacement for it.
     expect(stdout.indexOf("The body, as stored.")).toBeGreaterThan(
-      stdout.indexOf("tags: rust compilers"),
+      stdout.indexOf("tags: rust, compilers?"),
     );
   });
 
@@ -503,12 +558,97 @@ describe("show", () => {
     // says where it came from, rather than an absent block.
     showResponse = {
       item: article(),
-      enrichment: { summary: null, summarySource: "feed", translation: null, tags: [] },
+      enrichment: { summary: null, summarySource: "feed", translation: null },
+      tags: [],
     };
     const { stdout, code } = await run(["show", "aa11bb22"]);
     expect(code).toBe(0);
     expect(stdout).toContain("The feed's own summary.");
     expect(stdout).toContain("The body, as stored.");
+  });
+});
+
+describe("tags", () => {
+  const ID = `aa11bb22${"0".repeat(56)}`;
+
+  test("list shows how much is under each", async () => {
+    const { stdout } = await run(["tags", "list"]);
+    expect(stdout).toBe("    42  Go\n    42  Rust  (3 unread)\n");
+  });
+
+  test("tag puts a name on articles given by the start of their id", async () => {
+    showResponse = { item: article(), enrichment: null, tags: [] };
+    const { stderr, code } = await run(["tag", "Read later", "aa11bb22"]);
+    expect(code).toBe(0);
+    expect(lastRequest("/items/tags")?.body).toEqual({
+      target: { ids: [ID] },
+      add: [{ name: "Read later" }],
+    });
+    expect(stderr).toContain("put Read later on 2 articles");
+    expect(stderr).toContain(`tsuzuri tags undo ${OPERATION}`);
+  });
+
+  test("untag takes a tag off by its id, found however it is cased", async () => {
+    showResponse = { item: article(), enrichment: null, tags: [] };
+    await run(["untag", "rust", "aa11bb22"]);
+    expect(lastRequest("/items/tags")?.body).toEqual({
+      target: { ids: [ID] },
+      remove: [{ id: rust.id }],
+    });
+  });
+
+  test("a whole search or list is named and not listed", async () => {
+    itemsResponse = { items: [], asOf: AS_OF };
+    await run(["tag", "x", "--search", "borrow checker", "--label", "Tech"]);
+    expect(lastRequest("/items/tags")?.body).toMatchObject({
+      target: { search: { q: "borrow checker", label: "Tech" }, until: AS_OF },
+    });
+    await run(["tag", "x", "--starred"]);
+    expect(lastRequest("/items/tags")?.body).toMatchObject({
+      target: { list: { show: "starred", collapse: false }, until: AS_OF },
+    });
+  });
+
+  test("--dry-run only counts", async () => {
+    itemsResponse = { items: [], asOf: AS_OF };
+    const { stderr } = await run(["tag", "never put", "--all", "--dry-run"]);
+    expect(stderr).toContain("42 articles");
+    expect(JSON.stringify(lastRequest("/items/tags")?.body)).not.toContain("never put");
+  });
+
+  test("refuses to guess which articles are meant", async () => {
+    for (const args of [[], ["aa11bb22", "--all"], ["--all", "--starred"], ["--label", "Tech"]]) {
+      expect((await run(["tag", "x", ...args])).code).toBe(1);
+    }
+    expect((await run(["tag", "x", "aa11bb22", "--label", "Tech"])).code).toBe(1);
+  });
+
+  test("rename, merge, delete and undo name the tag by its id", async () => {
+    await run(["tags", "rename", "rust", "Rust lang"]);
+    expect(lastRequest(`/tags/${rust.id}`)).toMatchObject({
+      method: "PATCH",
+      body: { name: "Rust lang" },
+    });
+    await run(["tags", "merge", "go", "rust"]);
+    expect(lastRequest(`/tags/${go.id}/merge`)?.body).toEqual({ into: rust.id });
+    await run(["tags", "delete", "go"]);
+    expect(lastRequest(`/tags/${go.id}`)?.method).toBe("DELETE");
+    await run(["tags", "undo", OPERATION]);
+    expect(lastRequest(`/tag-ops/${OPERATION}/undo`)?.method).toBe("POST");
+  });
+
+  test("a tag there is none of is an error", async () => {
+    const { stderr, code } = await run(["tags", "delete", "zig"]);
+    expect(code).toBe(1);
+    expect(stderr).toContain('no tag "zig"');
+  });
+
+  test("read --tag asks for everything under it, read or not", async () => {
+    itemsResponse = { items: [], asOf: AS_OF };
+    const { stderr } = await run(["read", "--tag", "rust"]);
+    expect(lastItemsQuery?.get("tag")).toBe(rust.id);
+    expect(lastItemsQuery?.get("unread")).toBe("false");
+    expect(stderr).toContain("nothing tagged");
   });
 });
 

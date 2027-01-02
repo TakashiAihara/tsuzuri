@@ -9,7 +9,7 @@ export type LoadRunner = ReturnType<typeof createLoadRunner>;
 /**
  * Serialises every loader run in one daemon (the flush hook, /ingest/run,
  * /rebuild, startup and shutdown) and remembers the last finished one for
- * /doctor. Concurrent loaders across processes are not guarded.
+ * /doctor. Across processes the loader lock does; see ingestion.ts.
  */
 export function createLoadRunner(
   loader: Pick<ReturnType<typeof createLoader>, "loadPending" | "reload" | "syncSourceState">,

@@ -46,6 +46,8 @@ export type LoaderDeps = {
   sql: postgres.Sql;
   storage: Storage;
   log: (message: string) => void;
+  /** Once aborted, no further object is begun. The rest stays pending. */
+  signal?: AbortSignal | undefined;
 };
 
 const ITEMS_PREFIX = "items/";
@@ -68,7 +70,11 @@ export function createLoader(deps: LoaderDeps) {
       (key) => key.endsWith(".parquet") && !done.has(key),
     );
 
-    for (const key of keys) {
+    for (const [index, key] of keys.entries()) {
+      if (deps.signal?.aborted) {
+        log(`out of time; ${keys.length - index} objects wait for the next run`);
+        break;
+      }
       let raw: Record<string, unknown>[];
       try {
         raw = await readObject(key);

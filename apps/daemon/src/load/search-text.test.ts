@@ -20,4 +20,8 @@ describe("toSearchText", () => {
   test("is empty when the item has no text at all", () => {
     expect(toSearchText(null, null, null)).toBe("");
   });
+
+  test("cuts a pile of combining marks, which would hold up the load", () => {
+    expect(toSearchText(null, null, `a${"\u0301\u0323".repeat(50_000)}`)).toHaveLength(31);
+  });
 });

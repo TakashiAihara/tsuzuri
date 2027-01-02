@@ -4,7 +4,7 @@ import { createDatabase } from "./client.ts";
 import { ensureItemEmbeddings, insertEmbeddings } from "./embeddings.ts";
 import { migrate } from "./migrate.ts";
 import { DEFAULT_USER_ID } from "./schema.ts";
-import { hybridSearch, textScores } from "./search.ts";
+import { hybridSearch, itemIdsWithTerms, textScores } from "./search.ts";
 
 /**
  * Ranking is the part of this feature most likely to be quietly wrong, so these
@@ -126,7 +126,7 @@ describeIfDb("hybridSearch", () => {
     });
 
     test("length normalisation puts the short article about a term above the long one mentioning it", async () => {
-      // PGroonga scores raw term frequency, so without the sqrt(length)
+      // The count is raw term frequency, so without the sqrt(length)
       // correction this ordering is not guaranteed by anything.
       const { hits } = await search({ terms: ["Rust"] });
       const ids = hits.map((h) => h.id);
@@ -134,15 +134,14 @@ describeIfDb("hybridSearch", () => {
     });
 
     test("a Japanese substring query matches inside an unspaced phrase", async () => {
-      // The reason PGroonga is a hard dependency: tsvector would tokenise
-      // 機械学習の論文まとめ as one term and find nothing for 機械学習.
+      // The reason for grams: PostgreSQL's own parser takes 機械学習の論文まとめ
+      // as one word and finds nothing for 機械学習.
       const { hits } = await search({ terms: ["機械学習"] });
       expect(hits.map((h) => h.id)).toContain("ja-ml");
     });
 
     test("terms are OR'd, so a multi-word query still returns something", async () => {
-      // Space-separated is an implicit AND in PGroonga; an agent's phrasing
-      // would otherwise come back empty.
+      // Requiring all of them would leave an agent's phrasing empty-handed.
       const { hits } = await search({ terms: ["Rust", "機械学習", "sourdough"] });
       const ids = hits.map((h) => h.id);
       expect(ids).toContain("short-rust");
@@ -151,10 +150,8 @@ describeIfDb("hybridSearch", () => {
     });
 
     test("query syntax typed by a user is literal, not operators", async () => {
-      // pgroonga_query_escape neutralises these; the query must not error and
-      // must not be interpreted.
-      const { hits } = await search({ terms: ["(OR)", "-Rust", '"quoted"'] });
-      expect(Array.isArray(hits)).toBe(true);
+      const syntax = ["(OR)", "-Rust", '"quoted"', "it's", "a\\b", "Rust:*", "!Rust", "&", "|"];
+      expect((await search({ terms: syntax })).hits).toEqual([]);
     });
 
     test("no terms yields no hits rather than everything", async () => {
@@ -179,10 +176,6 @@ describeIfDb("hybridSearch", () => {
   });
 
   describe("scores survive every filter combination", () => {
-    // The silent failure mode of this whole feature: pgroonga_score() returns 0
-    // for rows the planner did not fetch through the PGroonga index. Results
-    // stay correct, ranking collapses, and nothing raises an error. These cases
-    // exist to catch a plan regression rather than a logic bug.
     const cases: { name: string; options: Record<string, unknown> }[] = [
       { name: "no filters", options: {} },
       { name: "since", options: { since: new Date("2026-08-01T00:00:00Z") } },
@@ -204,10 +197,12 @@ describeIfDb("hybridSearch", () => {
       });
     }
 
-    test("raw text scores are non-zero, which is what a lost index scan destroys", async () => {
+    test("raw text scores are counts of the term", async () => {
       const scores = await textScores(handle.sql, ["Rust"]);
-      expect(scores.length).toBeGreaterThan(0);
-      expect(scores.every((row) => row.score > 0)).toBe(true);
+      expect(scores).toEqual([
+        { id: "long-mentions-rust", score: 5 },
+        { id: "short-rust", score: 2 },
+      ]);
     });
   });
 
@@ -239,6 +234,68 @@ describeIfDb("hybridSearch", () => {
         unreadOnly: true,
       });
       expect(hits.map((h) => h.id)).not.toContain("short-rust");
+    });
+
+    test("the vector arm finds what passes behind many nearer ones that do not", async () => {
+      // An HNSW index looks at the 40 nearest and filters those.
+      const near = Array.from({ length: 200 }, (_, i) => `near-${i}`);
+      const ids = [...near, "behind"];
+      try {
+        await handle.sql`
+          INSERT INTO items (id, url, canonical_url, title, published_at, search_text)
+          SELECT id, 'https://example.com/' || id, 'https://example.com/' || id, id, now(), ''
+          FROM unnest(${ids}::text[]) AS id
+        `;
+        await insertEmbeddings(handle.sql, [
+          ...near.map((itemId, i) => ({ itemId, vector: `[1,${i / 10_000},0,0]` })),
+          { itemId: "behind", vector: "[1,0.3,0,0]" },
+        ]);
+        await handle.sql`
+          INSERT INTO item_state (user_id, item_id, read_at)
+          SELECT ${DEFAULT_USER_ID}, id, now() FROM unnest(${near}::text[]) AS id
+        `;
+        const { hits } = await search({
+          terms: ["nothing-has-this"],
+          queryVector: "[1,0,0,0]",
+          unreadOnly: true,
+        });
+        expect(hits.map((h) => h.id)).toEqual(["behind"]);
+      } finally {
+        await handle.sql`DELETE FROM items WHERE id = ANY(${ids}::text[])`;
+      }
+    });
+  });
+
+  describe("everything with all of the words", () => {
+    const ids = async (...terms: string[]) =>
+      (
+        await itemIdsWithTerms(handle.sql, {
+          terms,
+          userId: DEFAULT_USER_ID,
+          sourceIds: null,
+          tagId: null,
+          until: "2100-01-01T00:00:00Z",
+        })
+      ).toSorted();
+
+    test("has every word, in whatever order and case", async () => {
+      expect(await ids("rust")).toEqual(["long-mentions-rust", "short-rust"]);
+      expect(await ids("CHECKER", "rust", "Rust")).toEqual(["short-rust"]);
+      expect(await ids("機械学習", "話題")).toEqual(["ja-ml"]);
+      expect(await ids("rust", "sourdough")).toEqual([]);
+    });
+
+    test("an operator is a word like any other, and no words are nothing", async () => {
+      expect(await ids("rust", "OR", "sourdough")).toEqual([]);
+      expect(await ids("rust", "|", "sourdough")).toEqual([]);
+      expect(await ids("!!!")).toEqual([]);
+      expect(await ids()).toEqual([]);
+    });
+
+    test("an unfinished word goes on only when no article has it as it is", async () => {
+      expect(await ids("sourd")).toEqual(["unrelated"]);
+      expect(await ids("rust", "check")).toEqual(["short-rust"]);
+      expect(await ids("how", "a")).toEqual([]);
     });
   });
 
@@ -281,6 +338,27 @@ describeIfDb("hybridSearch", () => {
         maxDistance: 2,
       });
       expect(wide.hits.map((h) => h.id)).toContain("unrelated");
+    });
+
+    test("an article found by vector does not make a whole word count as unfinished", async () => {
+      // One hit, first by vector, beside another that has the word.
+      await handle.sql`
+        INSERT INTO items (id, url, canonical_url, title, published_at, search_text) VALUES
+          ('word', 'https://e.com/word', 'https://e.com/word', 'w', '2026-01-01', 'zig'),
+          ('longer-word', 'https://e.com/longer', 'https://e.com/longer', 'l', '2026-01-04', 'zigzag zigzag zigzag'),
+          ('by-vector', 'https://e.com/v', 'https://e.com/v', 'v', '2026-01-03', 'nothing')
+      `;
+      await insertEmbeddings(handle.sql, [{ itemId: "by-vector", vector: "[0.5,0.5,0.5,0.5]" }]);
+      try {
+        const { hits } = await search({
+          terms: ["zig"],
+          queryVector: "[0.5,0.5,0.5,0.5]",
+          limit: 1,
+        });
+        expect(hits.map((h) => h.id)).toEqual(["by-vector"]);
+      } finally {
+        await handle.sql`DELETE FROM items WHERE id IN ('word', 'longer-word', 'by-vector')`;
+      }
     });
 
     test("both arms contributing outranks either alone", async () => {
@@ -326,5 +404,222 @@ describeIfDb("hybridSearch", () => {
       });
       expect(hits).toHaveLength(2);
     });
+  });
+});
+
+/** What counts as a match, one text at a time. */
+describeIfDb("matching", () => {
+  let handle: ReturnType<typeof createDatabase>;
+
+  beforeAll(async () => {
+    handle = createDatabase({ url: DATABASE_URL as string, max: 2 });
+    await handle.sql.unsafe("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
+    await migrate(handle.sql);
+  });
+
+  afterAll(async () => {
+    await handle?.close();
+  });
+
+  /** Which of the texts the term finds, asking the index and then every row. */
+  async function found(term: string | string[], texts: string[]): Promise<string[]> {
+    const { sql } = handle;
+    await sql`DELETE FROM items`;
+    for (const text of texts) {
+      await sql`
+        INSERT INTO items (id, url, canonical_url, published_at, search_text)
+        VALUES (${text}, ${text}, ${text}, now(), ${text})
+      `;
+    }
+    const answers: string[][] = [];
+    for (const scan of ["enable_seqscan", "enable_bitmapscan"]) {
+      const { hits } = await sql.begin(async (tx) => {
+        await tx.unsafe(`SET LOCAL ${scan} = off`);
+        return hybridSearch(tx as unknown as typeof sql, {
+          terms: [term].flat(),
+          limit: 50,
+          userId: DEFAULT_USER_ID,
+        });
+      });
+      answers.push(texts.filter((text) => hits.some((hit) => hit.id === text)));
+      // The excerpt follows the same rules, so what is found is also shown.
+      for (const hit of hits) expect(hit.snippet).toContain('<span class="keyword">');
+    }
+    expect(answers[1]).toEqual(answers[0] as string[]);
+    return answers[0] as string[];
+  }
+
+  const cases: { name: string; term: string; yes: string[]; no: string[] }[] = [
+    {
+      name: "a word is not found inside another",
+      term: "AI",
+      yes: ["生成AIの話", "ai", "(AI)", "AI2026"],
+      no: ["He said so", "email", "AIR"],
+    },
+    {
+      name: "having every pair of characters is not having the term",
+      term: "東京都",
+      yes: ["東京都の天気"],
+      no: ["東京と京都", "京都"],
+    },
+    { name: "one character", term: "猫", yes: ["猫が好き", "黒猫", "猫"], no: ["犬"] },
+    { name: "width and case", term: "ブログ", yes: ["ﾌﾞﾛｸﾞ", "ブログ"], no: ["プログ"] },
+    { name: "full-width letters", term: "ｒｕｓｔ", yes: ["Rust 1.90"], no: ["trust"] },
+    {
+      name: "letters and digits, with and without a space",
+      term: "iPhone15",
+      yes: ["iPhone 15 Pro", "iphone15"],
+      no: ["iPhone 1", "iPhone 150"],
+    },
+    { name: "symbols", term: "C++", yes: ["C++ and C", "c++20"], no: ["C#", "C"] },
+    { name: "a version", term: "1.90", yes: ["Rust 1.90"], no: ["1.9", "190"] },
+    {
+      name: "a word with a letter from Latin Extended Additional",
+      term: "ng",
+      yes: [],
+      no: ["tiếng"],
+    },
+    { name: "Vietnamese", term: "VIỆT", yes: ["tiếng Việt"], no: ["Vi"] },
+    { name: "an accent without a composed letter", term: "nà", yes: [], no: ["ọ̀nà"] },
+    { name: "a sign among the letters", term: "a", yes: ["a÷b"], no: ["ab"] },
+    { name: "a part of ㍿", term: "株式", yes: ["㍿の話"], no: ["株"] },
+    { name: "accents", term: "café", yes: ["Café au lait"], no: ["cafe", "caf"] },
+    { name: "Cyrillic", term: "москва", yes: ["Москва"], no: ["Московский"] },
+    { name: "quotes and backslashes", term: "a\\'b", yes: ["a\\'b"], no: ["ab", "a'b"] },
+    { name: "Greek capitals", term: "ΣΟΦΟΣ", yes: ["ο σοφος"], no: ["σοφοι"] },
+    { name: "decomposed Korean", term: "뉴스", yes: ["한국어 뉴스".normalize("NFD")], no: ["뉴"] },
+    { name: "outside the BMP", term: "𠮷野家", yes: ["𠮷野家の牛丼"], no: ["吉野家"] },
+  ];
+  for (const { name, term, yes, no } of cases) {
+    test(`${name}: ${term}`, async () => {
+      expect(await found(term, [...yes, ...no])).toEqual(yes);
+    });
+  }
+
+  test("an unfinished word finds something, but only when the whole word does not", async () => {
+    expect(await found("rus", ["Rust 1.90", "trust"])).toEqual(["Rust 1.90"]);
+    expect(await found("rus", ["Rust 1.90", "Rus"])).toEqual(["Rus"]);
+  });
+
+  test("an unfinished word is not hidden by another that is whole", async () => {
+    const articles = ["Rust 1.90", "sourdough", "Rustic"];
+    expect(await found(["rust", "sourd"], articles)).toEqual(["Rust 1.90", "sourdough"]);
+    expect(await found(["sourd", "rust"], articles)).toEqual(["Rust 1.90", "sourdough"]);
+    expect(await found(["Rust", "RUST", "sourd", "SOURD"], articles)).toEqual([
+      "Rust 1.90",
+      "sourdough",
+    ]);
+  });
+
+  test("a second attempt is only made for a word that could go on", async () => {
+    const searches = async (term: string) => {
+      let count = 0;
+      const counted = createDatabase({ url: DATABASE_URL as string, max: 1 });
+      counted.sql.options.debug = (_connection, query) => {
+        if (query.includes("text_arm AS")) count += 1;
+      };
+      await hybridSearch(counted.sql, { terms: [term], limit: 5, userId: DEFAULT_USER_ID });
+      await counted.close();
+      return count;
+    };
+    expect(await searches("存在しない語")).toBe(1);
+    expect(await searches("nonexistent")).toBe(2);
+  });
+
+  test("a pasted page is one term, looked for to its last character", async () => {
+    const { sql } = handle;
+    await sql`DELETE FROM items`;
+    // No spaces and no words, so every character would begin a gram.
+    const page = Array.from({ length: 60_000 }, (_, i) =>
+      String.fromCodePoint(0x4e00 + ((i * 7) % 20_000)),
+    ).join("");
+    await sql`
+      INSERT INTO items (id, url, canonical_url, published_at, search_text)
+      VALUES ('whole', 'whole', 'whole', now(), ${`${page}。`}),
+             ('cut', 'cut', 'cut', now(), ${`${page.slice(0, -1)}。`})
+    `;
+    expect(await textScores(sql, [page])).toEqual([{ id: "whole", score: 1 }]);
+  });
+
+  test.each([
+    // 80,000 characters, and their key has 120,000.
+    ["many short words", "a ".repeat(40_000)],
+    // One character that NFKC writes out as 18: the key has 540,000.
+    ["characters that stand for many", "\u{fdfa}".repeat(30_000)],
+  ])("the end of an article of %s is found", async (_, text) => {
+    const { sql } = handle;
+    await sql`DELETE FROM items`;
+    await sql`
+      INSERT INTO items (id, url, canonical_url, published_at, search_text)
+      VALUES ('long', 'long', 'long', now(), ${`${text}猫`})
+    `;
+    expect(await textScores(sql, ["猫"])).toEqual([{ id: "long", score: 1 }]);
+  });
+
+  test("case does not depend on the locale of the database", async () => {
+    const [row] = await handle.sql`
+      SELECT search_key(${"МОСКВА İstanbul ÉTÉ"}::text COLLATE "C") AS key
+    `;
+    expect(row?.key).toBe("\x1fмосква\x1f\x1fistanbul\x1f\x1fété\x1f");
+  });
+
+  test("piles of marks from before are cut down before the index is made", async () => {
+    const { sql } = handle;
+    await sql`DELETE FROM items`;
+    // Back to the day before the migration.
+    await sql.unsafe(`
+      DROP INDEX items_search_grams;
+      DROP FUNCTION search_key, search_vector, search_query, search_lexeme;
+      DELETE FROM schema_migrations WHERE name = '0011_search_bigrams.sql';
+    `);
+    const written = "ガ é ภาษาไทย ｶﾞ हिन्दी".normalize("NFD");
+    const pile = (marks: string, times: number) => `a${marks.repeat(times)}b`;
+    const piles = [
+      "\u0301\u0316",
+      "\u093c\u0951",
+      "\u0653\u0655",
+      "\uff9e\uff9f",
+      "\u{1d165}\u{1d16e}",
+    ];
+    await sql`
+      INSERT INTO items (id, url, canonical_url, published_at, search_text) VALUES
+        ('written', 'written', 'written', now(), ${written})
+    `;
+    for (const [i, marks] of piles.entries()) {
+      const id = `pile-${i}`;
+      await sql`
+        INSERT INTO items (id, url, canonical_url, published_at, search_text)
+        VALUES (${id}, ${id}, ${id}, now(), ${pile(marks, 50_000)})
+      `;
+    }
+    await migrate(sql);
+    expect(await sql`SELECT search_text AS text FROM items ORDER BY id`).toMatchObject([
+      ...piles.map((marks) => ({ text: pile(marks, 15) })),
+      { text: written },
+    ]);
+  });
+
+  test("a text too long for the index is still stored, and found by its beginning", async () => {
+    // Every pair is a different one of 8 bytes, the worst case for a tsvector's 1 MB.
+    let text = "はじめに";
+    const pairs = new Set<string>();
+    for (let i = 0, last = ""; i < 150_000; i++) {
+      const next = String.fromCodePoint(0x20000 + ((i >> 1) % (i % 2 ? 39_989 : 40_009)));
+      text += next;
+      pairs.add(last + next);
+      last = next;
+    }
+    expect(pairs.size).toBe(150_000);
+    await handle.sql`DELETE FROM items`;
+    await handle.sql`
+      INSERT INTO items (id, url, canonical_url, published_at, search_text)
+      VALUES ('long', 'long', 'long', now(), ${`${text} ${"w".repeat(5000)}`})
+    `;
+    const { hits } = await hybridSearch(handle.sql, {
+      terms: ["はじめに"],
+      limit: 1,
+      userId: DEFAULT_USER_ID,
+    });
+    expect(hits.map((hit) => hit.id)).toEqual(["long"]);
   });
 });

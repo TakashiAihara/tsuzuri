@@ -4,8 +4,7 @@ import type postgres from "postgres";
 
 import { createDatabase } from "./client.ts";
 import {
-  approvedTags,
-  attachTags,
+  attachModelTags,
   clearEnrichmentFailure,
   currentEnrichments,
   type EnrichmentTarget,
@@ -15,15 +14,17 @@ import {
   enrichmentInputs,
   inBackoff,
   pruneEnrichments,
+  readModelVocabulary,
   recordEnrichmentFailure,
-  setTagStatus,
+  rejectSuggestion,
+  suggestionExists,
+  suggestionsForReview,
   suggestTag,
-  tagsForReview,
-  tagsOfItems,
   writeEnrichment,
 } from "./enrichments.ts";
 import { migrate } from "./migrate.ts";
 import { DEFAULT_USER_ID, enrichments, itemTags, tagVocabulary } from "./schema.ts";
+import { writeTags } from "./testing.ts";
 
 /**
  * The enrichments key is the whole of the replay story -- a prompt change has
@@ -60,13 +61,6 @@ function at(value: unknown): Date {
   return new Date(value as string);
 }
 
-async function tagIds(handle: ReturnType<typeof createDatabase>): Promise<Map<string, string>> {
-  const stored = await rows<{ id: string; slug: string }>(handle.sql`
-    SELECT id, slug FROM tag_vocabulary ORDER BY slug
-  `);
-  return new Map(stored.map((row) => [row.slug, row.id]));
-}
-
 describeIfDb("enrichments", () => {
   let handle: ReturnType<typeof createDatabase>;
 
@@ -97,7 +91,7 @@ describeIfDb("enrichments", () => {
   });
 
   beforeEach(async () => {
-    await handle.sql`TRUNCATE items, item_state, enrichments, enrichment_failures, item_tags, tag_vocabulary CASCADE`;
+    await handle.sql`TRUNCATE items, item_state, enrichments, enrichment_failures, item_tags, tag_vocabulary, tags CASCADE`;
   });
 
   describe("the enrichments key", () => {
@@ -600,26 +594,10 @@ describeIfDb("enrichments", () => {
       ]);
     });
 
-    test("an approved tag is not dragged back into candidacy by a later suggestion", async () => {
+    test("a rejected suggestion is not revived by a later one", async () => {
       await suggestedBy("a");
       await suggestTag(handle.sql, "query-planners", "Query planners", MODEL, TAGS_VERSION);
-      await suggestedBy("b");
-      await suggestTag(handle.sql, "query-planners", "Query planners", MODEL, TAGS_VERSION);
-      expect(await setTagStatus(handle.sql, "query-planners", "approved")).toBe(true);
-
-      await suggestedBy("b");
-      await suggestTag(handle.sql, "query-planners", "Query planners", MODEL, TAGS_VERSION);
-
-      const [row] = await rows<{ status: string; observations: number }>(handle.sql`
-        SELECT status, observations FROM tag_vocabulary WHERE slug = 'query-planners'
-      `);
-      expect(row).toEqual({ status: "approved", observations: 2 });
-    });
-
-    test("a rejected tag is not revived by a later suggestion either", async () => {
-      await suggestedBy("a");
-      await suggestTag(handle.sql, "query-planners", "Query planners", MODEL, TAGS_VERSION);
-      expect(await setTagStatus(handle.sql, "query-planners", "rejected")).toBe(true);
+      expect(await rejectSuggestion(handle.sql, "query-planners")).toBe(true);
 
       await suggestedBy("b");
       await suggestTag(handle.sql, "query-planners", "Query planners", MODEL, TAGS_VERSION);
@@ -630,235 +608,104 @@ describeIfDb("enrichments", () => {
       expect(row).toEqual({ status: "rejected", observations: 1 });
     });
 
-    test("approving stamps the moment, and rejecting clears it", async () => {
-      await suggestTag(handle.sql, "query-planners", "Query planners", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "query-planners", "approved");
-
-      const [approved] = await rows<{ approved_at: unknown }>(handle.sql`
-        SELECT approved_at FROM tag_vocabulary WHERE slug = 'query-planners'
-      `);
-      expect(approved?.approved_at).not.toBeNull();
-
-      await setTagStatus(handle.sql, "query-planners", "rejected");
-      const [rejected] = await rows<{ approved_at: unknown }>(handle.sql`
-        SELECT approved_at FROM tag_vocabulary WHERE slug = 'query-planners'
-      `);
-      expect(rejected?.approved_at).toBeNull();
-    });
-
-    test("setting a status for a tag nobody suggested changes nothing", async () => {
-      expect(await setTagStatus(handle.sql, "never-suggested", "approved")).toBe(false);
-      expect(await approvedTags(handle.sql)).toEqual([]);
-    });
-
-    test("only approved slugs are offered to the tagging prompt", async () => {
-      await suggestTag(handle.sql, "zanzibar", "Zanzibar", MODEL, TAGS_VERSION);
-      await suggestTag(handle.sql, "apparmor", "AppArmor", MODEL, TAGS_VERSION);
-      await suggestTag(handle.sql, "vulkan", "Vulkan", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "zanzibar", "approved");
-      await setTagStatus(handle.sql, "apparmor", "approved");
-
-      expect(await approvedTags(handle.sql)).toEqual(["apparmor", "zanzibar"]);
+    test("rejecting what nobody suggested changes nothing", async () => {
+      expect(await rejectSuggestion(handle.sql, "never-suggested")).toBe(false);
+      expect(await suggestionExists(handle.sql, "never-suggested")).toBe(false);
     });
 
     test("review lists the candidates at or above the threshold, most seen first", async () => {
       // Three articles naming different sets, so the counts differ by how many
       // articles named them rather than by how often.
-      await namedBy("a", ["vulkan", "zanzibar", "apparmor"]);
-      await namedBy("b", ["vulkan", "zanzibar"]);
+      await namedBy("a", ["vulkan", "zanzibar", "apparmor", "refused"]);
+      await namedBy("b", ["vulkan", "zanzibar", "apparmor", "refused"]);
       await namedBy("c", ["vulkan"]);
-      await setTagStatus(handle.sql, "apparmor", "approved");
+      await rejectSuggestion(handle.sql, "refused");
+      // Taken up, or made by hand before the model came to it: a tag either way.
+      await writeTags(handle.sql, [{ name: "AppArmor" }]);
 
-      expect((await tagsForReview(handle.sql, 2)).map((row) => row.slug)).toEqual([
-        "vulkan",
-        "zanzibar",
-      ]);
+      const words = async (threshold: number) =>
+        (await suggestionsForReview(handle.sql, threshold)).map((row) => row.slug);
+      // Made by hand and taken back, which says nothing about the suggestion.
+      await writeTags(handle.sql, [{ name: "zanzibar", deleted: { mergedInto: null } }]);
+      expect(await words(2)).toEqual(["vulkan", "zanzibar"]);
       // Only vulkan was named by three articles.
-      expect((await tagsForReview(handle.sql, 3)).map((row) => row.slug)).toEqual(["vulkan"]);
+      expect(await words(3)).toEqual(["vulkan"]);
+    });
+  });
+
+  describe("what a model may tag with", () => {
+    const vocabulary = async () => {
+      const { offered, words } = await readModelVocabulary(handle.sql);
+      return {
+        offered,
+        words: Object.fromEntries(words) as Record<string, string | null | undefined>,
+      };
+    };
+
+    test("tags it was given, by the word it uses for them", async () => {
+      const ids = await writeTags(handle.sql, [
+        { name: "Query  Planners", byModel: true },
+        { name: "AppArmor", byModel: true },
+      ]);
+      expect(await vocabulary()).toEqual({
+        offered: ["apparmor", "query-planners"],
+        words: { apparmor: ids.AppArmor, "query-planners": ids["Query  Planners"] },
+      });
     });
 
-    test("an approved tag is not waiting for review, however many articles named it", async () => {
-      await namedBy("a", ["vulkan"]);
-      await namedBy("b", ["vulkan"]);
-      await suggestTag(handle.sql, "vulkan", "vulkan", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "vulkan", "approved");
-
-      expect(await tagsForReview(handle.sql, 1)).toEqual([]);
+    test("not those a person keeps to themselves, nor those they deleted", async () => {
+      await writeTags(handle.sql, [
+        { name: "later" },
+        { name: "gone", byModel: true, deleted: { mergedInto: null } },
+      ]);
+      // Known, so that neither comes back as a suggestion.
+      expect(await vocabulary()).toEqual({ offered: [], words: { later: null, gone: null } });
     });
 
-    test("attaches an approved tag to an item", async () => {
-      await suggestTag(handle.sql, "vulkan", "Vulkan", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "vulkan", "approved");
-      const ids = await tagIds(handle);
-
-      expect(await attachTags(handle.sql, "a", [ids.get("vulkan") as string], "model")).toBe(1);
-
-      const attached = await rows<{ item: string; slug: string; source: string }>(handle.sql`
-        SELECT it.item_id AS item, t.slug, it.source FROM item_tags it
-        JOIN tag_vocabulary t ON t.id = it.tag_id
-      `);
-      expect(attached).toEqual([{ item: "a", slug: "vulkan", source: "model" }]);
+    test("a merged tag's word stands for the tag that took its place", async () => {
+      const last = crypto.randomUUID();
+      const between = crypto.randomUUID();
+      await writeTags(handle.sql, [
+        { id: last, name: "Rust", byModel: true },
+        { id: between, name: "rustlang", byModel: true, deleted: { mergedInto: last } },
+        { name: "rust-lang", byModel: true, deleted: { mergedInto: between } },
+      ]);
+      expect(await vocabulary()).toEqual({
+        offered: ["rust"],
+        words: { rust: last, rustlang: last, "rust-lang": last },
+      });
     });
 
-    test("refuses to attach a candidate, however confidently the model asked", async () => {
-      // Attaching one would let the model widen its own vocabulary by asking
-      // twice, which is what the closed vocabulary exists to prevent.
-      await suggestTag(handle.sql, "vulkan", "Vulkan", MODEL, TAGS_VERSION);
-      const ids = await tagIds(handle);
-
-      expect(await attachTags(handle.sql, "a", [ids.get("vulkan") as string], "model")).toBe(0);
-
-      const attached = await rows<{ count: number }>(handle.sql`
-        SELECT count(*)::int AS count FROM item_tags
-      `);
-      expect(attached).toEqual([{ count: 0 }]);
+    test("a name in use goes before the same name of a deleted tag", async () => {
+      const ids = await writeTags(handle.sql, [
+        { name: "Rust", byModel: true, at: "2026-11-02T00:00:00.000Z" },
+        {
+          name: "rust",
+          byModel: true,
+          deleted: { mergedInto: null },
+          at: "2026-11-03T00:00:00.000Z",
+        },
+      ]);
+      expect((await vocabulary()).words).toEqual({ rust: ids.Rust });
     });
 
-    test("attaches the approved half of a mixed request", async () => {
-      await suggestTag(handle.sql, "vulkan", "Vulkan", MODEL, TAGS_VERSION);
-      await suggestTag(handle.sql, "zanzibar", "Zanzibar", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "vulkan", "approved");
-      const ids = await tagIds(handle);
-
-      expect(
-        await attachTags(
-          handle.sql,
-          "a",
-          [ids.get("vulkan") as string, ids.get("zanzibar") as string],
-          "model",
-        ),
-      ).toBe(1);
-
-      const attached = await rows<{ item: string }>(handle.sql`
-        SELECT item_id AS item FROM item_tags
-      `);
-      expect(attached).toEqual([{ item: "a" }]);
-    });
-
-    test("a withdrawn approval detaches the tag from the articles it was on", async () => {
-      await suggestTag(handle.sql, "vulkan", "Vulkan", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "vulkan", "approved");
-      const ids = await tagIds(handle);
-      await attachTags(handle.sql, "a", [ids.get("vulkan") as string], "model");
-
-      await setTagStatus(handle.sql, "vulkan", "rejected");
-
-      // The filter somebody uses today must not keep the tag on the articles
-      // it was on: a rejection is an answer about the word, not about the past.
-      const attached = await rows<{ item: string }>(handle.sql`
-        SELECT item_id AS item FROM item_tags
-      `);
-      expect(attached).toEqual([]);
-      // And it attaches nowhere new either.
-      expect(await attachTags(handle.sql, "b", [ids.get("vulkan") as string], "model")).toBe(0);
-    });
-
-    test("returning an approved tag to candidate detaches it too", async () => {
-      await suggestTag(handle.sql, "vulkan", "Vulkan", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "vulkan", "approved");
-      const ids = await tagIds(handle);
-      await attachTags(handle.sql, "a", [ids.get("vulkan") as string], "model");
-
-      await setTagStatus(handle.sql, "vulkan", "candidate");
-
-      const attached = await rows<{ item: string }>(handle.sql`
-        SELECT item_id AS item FROM item_tags
-      `);
-      expect(attached).toEqual([]);
-    });
-
-    test("approving leaves the articles it was not on alone", async () => {
-      await suggestTag(handle.sql, "vulkan", "Vulkan", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "vulkan", "approved");
-      const ids = await tagIds(handle);
-      await attachTags(handle.sql, "a", [ids.get("vulkan") as string], "model");
+    test("attaching takes only tags a model may use, and once", async () => {
+      const ids = await writeTags(handle.sql, [
+        { name: "vulkan", byModel: true },
+        { name: "mine" },
+        { name: "gone", byModel: true, deleted: { mergedInto: null } },
+      ]);
       await handle.sql`
-        INSERT INTO enrichments (item_id, kind, model, prompt_version, content)
-        VALUES ('b', 'tags', ${MODEL}, 'tags.v1', '{"tags":["vulkan"],"candidates":[]}'::jsonb)
+        INSERT INTO items (id, url, canonical_url, published_at, search_text)
+        VALUES ('a', 'https://example.com/a', 'https://example.com/a', '2026-10-01', 'body a')
       `;
+      const all = ["vulkan", "mine", "gone", "new"];
+      await attachModelTags(handle.sql, "a", all);
+      await attachModelTags(handle.sql, "a", all);
+      await attachModelTags(handle.sql, "a", []);
 
-      // Approving makes it a tag from now on. It does not go and attach it to
-      // the article that already named it and never got it: that is
-      // `tsuzuri enrich --kind tags --force`, and doing it here would attach a
-      // tag on the strength of a row no pass wrote with an approved tag in it.
-      expect(await tagsOfItems(handle.sql, ["a", "b"])).toEqual(new Map([["a", ["vulkan"]]]));
-    });
-
-    test("attaching the same tag twice is not a second row", async () => {
-      await suggestTag(handle.sql, "vulkan", "Vulkan", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "vulkan", "approved");
-      const ids = await tagIds(handle);
-
-      await attachTags(handle.sql, "a", [ids.get("vulkan") as string], "model");
-      expect(await attachTags(handle.sql, "a", [ids.get("vulkan") as string], "model")).toBe(1);
-
-      const attached = await rows<{ count: number }>(handle.sql`
-        SELECT count(*)::int AS count FROM item_tags
-      `);
-      expect(attached).toEqual([{ count: 1 }]);
-    });
-
-    test("a manual tag and a model tag on one item are both kept", async () => {
-      await suggestTag(handle.sql, "vulkan", "Vulkan", MODEL, TAGS_VERSION);
-      await suggestTag(handle.sql, "zanzibar", "Zanzibar", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "vulkan", "approved");
-      await setTagStatus(handle.sql, "zanzibar", "approved");
-      const ids = await tagIds(handle);
-
-      await attachTags(handle.sql, "a", [ids.get("vulkan") as string], "model");
-      await attachTags(handle.sql, "a", [ids.get("zanzibar") as string], "manual");
-
-      const attached = await rows<{ source: string }>(handle.sql`
-        SELECT source FROM item_tags ORDER BY source
-      `);
-      expect(attached).toEqual([{ source: "manual" }, { source: "model" }]);
-    });
-
-    test("refuses an attachment that came from neither the model nor a person", async () => {
-      await suggestTag(handle.sql, "vulkan", "Vulkan", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "vulkan", "approved");
-      const ids = await tagIds(handle);
-
-      await expect(
-        attachTags(handle.sql, "a", [ids.get("vulkan") as string], "telepathy" as "model"),
-      ).rejects.toThrow();
-    });
-
-    test("attaching no tags touches nothing", async () => {
-      await suggestTag(handle.sql, "vulkan", "Vulkan", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "vulkan", "approved");
-
-      expect(await attachTags(handle.sql, "a", [], "model")).toBe(0);
-      const attached = await rows<{ count: number }>(handle.sql`
-        SELECT count(*)::int AS count FROM item_tags
-      `);
-      expect(attached).toEqual([{ count: 0 }]);
-    });
-
-    test("reads the tags of several articles at once, by slug", async () => {
-      await suggestTag(handle.sql, "vulkan", "Vulkan", MODEL, TAGS_VERSION);
-      await suggestTag(handle.sql, "zanzibar", "Zanzibar", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "vulkan", "approved");
-      await setTagStatus(handle.sql, "zanzibar", "approved");
-      const ids = await tagIds(handle);
-
-      await attachTags(handle.sql, "a", [ids.get("vulkan") as string], "model");
-      await attachTags(
-        handle.sql,
-        "b",
-        [ids.get("vulkan") as string, ids.get("zanzibar") as string],
-        "model",
-      );
-
-      // One map rather than one query per article: a listing would otherwise
-      // make fifty round trips to render fifty rows.
-      expect(await tagsOfItems(handle.sql, ["a", "b", "untagged"])).toEqual(
-        new Map([
-          ["a", ["vulkan"]],
-          ["b", ["vulkan", "zanzibar"]],
-        ]),
-      );
-      expect(await tagsOfItems(handle.sql, [])).toEqual(new Map());
+      const attached = await rows<{ tag_id: string }>(handle.sql`SELECT tag_id FROM item_tags`);
+      expect(attached).toEqual([{ tag_id: ids.vulkan as string }]);
     });
   });
 
@@ -1462,28 +1309,20 @@ describeIfDb("enrichments", () => {
       expect(current[0]?.content).toEqual({ summary: "written through Drizzle" });
     });
 
-    test("a tag the vocabulary approved is the row the mirror selects", async () => {
+    test("a suggestion is the row the mirror selects", async () => {
       await suggestTag(handle.sql, "vulkan", "Vulkan", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "vulkan", "approved");
 
       const selected = await handle.db.select().from(tagVocabulary);
       expect(selected).toHaveLength(1);
-      expect(selected[0]?.slug).toBe("vulkan");
-      expect(selected[0]?.label).toBe("Vulkan");
-      expect(selected[0]?.status).toBe("approved");
-      expect(selected[0]?.approvedAt).toBeInstanceOf(Date);
+      expect(selected[0]).toMatchObject({ slug: "vulkan", label: "Vulkan", status: "candidate" });
     });
 
     test("an attached tag is the row the mirror selects for that item", async () => {
-      await suggestTag(handle.sql, "vulkan", "Vulkan", MODEL, TAGS_VERSION);
-      await setTagStatus(handle.sql, "vulkan", "approved");
-      const ids = await tagIds(handle);
-      await attachTags(handle.sql, "a", [ids.get("vulkan") as string], "manual");
+      const ids = await writeTags(handle.sql, [{ name: "vulkan", byModel: true }]);
+      await attachModelTags(handle.sql, "a", ["vulkan"]);
 
       const selected = await handle.db.select().from(itemTags).where(eq(itemTags.itemId, "a"));
-      expect(selected).toHaveLength(1);
-      expect(selected[0]?.tagId).toBe(ids.get("vulkan"));
-      expect(selected[0]?.source).toBe("manual");
+      expect(selected.map((row) => row.tagId)).toEqual([ids.vulkan as string]);
     });
   });
 });

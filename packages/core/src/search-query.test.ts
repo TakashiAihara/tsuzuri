@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { RRF_K, reciprocalRankFusion, searchTerms } from "./search-query.ts";
+import { capMarks, RRF_K, reciprocalRankFusion, searchTerms } from "./search-query.ts";
 
 describe("searchTerms", () => {
   test("splits on whitespace", () => {
@@ -12,9 +12,8 @@ describe("searchTerms", () => {
   });
 
   test("keeps an unspaced Japanese phrase as one term", () => {
-    // PGroonga segments this internally into a phrase match, which is what a
-    // Japanese substring query wants. Splitting it here would mean shipping a
-    // tokeniser to second-guess the database.
+    // It is looked for as it stands, which is what a Japanese substring query
+    // wants. Splitting it here would take a tokeniser.
     expect(searchTerms("機械学習の論文")).toEqual(["機械学習の論文"]);
   });
 
@@ -63,5 +62,28 @@ describe("reciprocalRankFusion", () => {
     // k = 60 exists so rank 1 does not dominate rank 2 outright.
     const gap = reciprocalRankFusion([1, null]) - reciprocalRankFusion([2, null]);
     expect(gap).toBeLessThan(reciprocalRankFusion([1, null]) / 10);
+  });
+});
+
+describe("capMarks", () => {
+  test("leaves writing alone and cuts what is none", () => {
+    const written = "ガ é ภาษาไทย नमस्ते".normalize("NFD");
+    expect(capMarks(written)).toBe(written);
+    expect(capMarks(`a${"\u0301".repeat(100_000)}b`)).toBe(`a${"\u0301".repeat(30)}b`);
+  });
+
+  test("counts what becomes a mark only when the text is folded", () => {
+    expect(capMarks("ﾊﾞｯｸｱｯﾌﾟ")).toBe("ﾊﾞｯｸｱｯﾌﾟ");
+    const capped = capMarks(`a${"\u0301\uFF9E\u0E33".repeat(30_000)}b`);
+    expect(capped).toHaveLength(32);
+    // Every other character that NFKC turns into one with a mark in front.
+    for (let code = 0; code < 0x110000; code += 1) {
+      if (code >= 0xd800 && code < 0xe000) continue;
+      const character = String.fromCodePoint(code);
+      if (!/^\p{M}/u.test(character.normalize("NFKC"))) continue;
+      if (capMarks(character.repeat(31)) !== character.repeat(30)) {
+        throw new Error(`U+${code.toString(16)} is not counted`);
+      }
+    }
   });
 });

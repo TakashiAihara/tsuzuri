@@ -2,15 +2,18 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ItemStateEvent, Subscription, SubscriptionEvent } from "@tsuzuri/core";
+import type { ItemStateEvent, Subscription, SubscriptionEvent, TagEvent } from "@tsuzuri/core";
 
 import {
   appendItemStateEvents,
   appendSubscriptionEvents,
+  appendTagEvents,
   EVENT_SCHEMA,
   hasItemStateEvents,
+  hasTagEvents,
   readItemStateEvents,
   readSubscriptionEvents,
+  readTagEvents,
 } from "./events.ts";
 import { readParquet, writeParquet } from "./parquet.ts";
 import { fileStorage, type Storage } from "./storage.ts";
@@ -281,4 +284,67 @@ describe("item-state events in storage", () => {
       await expect(readItemStateEvents(storage)).rejects.toThrow(/x-item-state\.parquet/);
     });
   }
+});
+
+describe("tag events in storage", () => {
+  let dir: string;
+  let storage: Storage;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "tsuzuri-tag-events-"));
+    storage = fileStorage(dir);
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const TAG = "22222222-2222-4222-8222-222222222222";
+  const common = { at: AT, userId: USER, op: "op-1", tagId: TAG };
+  const tag = { name: "生成 AI", byModel: false, createdAt: new Date("2026-11-01T00:00:00.001Z") };
+  const events: [TagEvent, ...TagEvent[]] = [
+    { ...common, eventId: "e1", kind: "create_tag", tag },
+    { ...common, eventId: "e2", kind: "tag", itemId: "a".repeat(64) },
+    { ...common, eventId: "e3", kind: "untag", itemId: "b".repeat(64) },
+    { ...common, eventId: "e4", kind: "clear_tag", itemId: "c".repeat(64) },
+    { ...common, eventId: "e5", kind: "update_tag", tag: { ...tag, byModel: true } },
+    { ...common, eventId: "e6", kind: "delete_tag", mergedInto: null },
+    { ...common, eventId: "e7", kind: "delete_tag", mergedInto: ID },
+  ];
+
+  test("come back as they were written, from an object of their own", async () => {
+    expect(await hasTagEvents(storage)).toBe(false);
+    const key = await appendTagEvents(storage, events, new Date("2026-11-21T00:00:00Z"));
+    expect(key).toMatch(/^events\/dt=2026-11-21\/20261121T000000Z-[0-9a-f]{8}-tags\.parquet$/);
+    expect(await hasTagEvents(storage)).toBe(true);
+    expect(await readTagEvents(storage)).toEqual(events);
+  });
+
+  test("the columns are the published ones", async () => {
+    const key = await appendTagEvents(storage, events, AT);
+    const rows = await readParquet((await storage.get(key)) as Uint8Array);
+    expect(Object.keys(rows[0] as object).sort()).toEqual(Object.keys(EVENT_SCHEMA).sort());
+    expect(rows[0]).toMatchObject({ kind: "create_tag", tag: TAG, item_id: null, user_id: USER });
+    expect(JSON.parse(rows[0]?.payload as string)).toEqual({
+      op: "op-1",
+      name: "生成 AI",
+      by_model: false,
+      created_at: "2026-11-01T00:00:00.001Z",
+    });
+    expect(rows[1]).toMatchObject({ kind: "tag", tag: TAG, item_id: "a".repeat(64) });
+    expect(JSON.parse(rows[1]?.payload as string)).toEqual({ op: "op-1" });
+    expect(JSON.parse(rows[6]?.payload as string)).toEqual({ op: "op-1", merged_into: ID });
+  });
+
+  test("neither of the other readers opens the object", async () => {
+    await storage.put("events/dt=2026-11-20/x-tags.parquet", "not parquet");
+    expect(await readSubscriptionEvents(storage)).toEqual([]);
+    expect(await readItemStateEvents(storage)).toEqual([]);
+    await expect(readTagEvents(storage)).rejects.toThrow(/x-tags\.parquet/);
+  });
+
+  test("one that no reader would take is not written", async () => {
+    const bad = { ...common, eventId: "e", kind: "tag", itemId: "short" } as TagEvent;
+    await expect(appendTagEvents(storage, [bad], AT)).rejects.toThrow();
+    expect(await storage.list("events/")).toEqual([]);
+  });
 });

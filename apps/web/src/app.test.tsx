@@ -22,6 +22,7 @@ const item = (n: number, feed: string): ItemSummary => ({
   starredAt: null,
   sourceIds: [feed],
   imageUrl: null,
+  tags: [],
   clusterSize: 1,
 });
 

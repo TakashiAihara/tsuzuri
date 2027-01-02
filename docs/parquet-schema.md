@@ -48,20 +48,20 @@ Every key is `/`-separated segments. Each segment matches `^[A-Za-z0-9_=-][A-Za-
 
 ## Events
 
-`schema_version` 1. Only the daemon writes events, one daemon per storage; the table is published so that it can be read. One table holds every kind. The kinds written today are `subscribe`, `update_subscription` and `unsubscribe`, about a subscription, and `read`, `unread`, `star`, `unstar`, `skip` and `unskip`, about an item.
+`schema_version` 1. Only the daemon writes events, one daemon per storage; the table is published so that it can be read. One table holds every kind. The kinds written today are `subscribe`, `update_subscription` and `unsubscribe`, about a subscription, `read`, `unread`, `star`, `unstar`, `skip` and `unskip`, about an item, and `create_tag`, `update_tag`, `delete_tag`, `tag`, `untag` and `clear_tag`, about a tag.
 
-A file whose name ends in `-item-state.parquet` holds events about items and nothing else, and they are in no other file. A reader that wants only one of the two need not open the other's files.
+A file whose name ends in `-item-state.parquet` holds events about items and nothing else, and they are in no other file. The same goes for events about tags and `-tags.parquet`. A reader that wants only one of the three need not open the others' files.
 
 | Column | Parquet type | Meaning |
 |---|---|---|
 | `event_id` | BYTE_ARRAY (UTF8) | Unique id. Breaks ties between events with the same `at` |
 | `kind` | BYTE_ARRAY (UTF8) | What was done |
 | `user_id` | BYTE_ARRAY (UTF8) | Who did it |
-| `at` | INT64 (TIMESTAMP_MILLIS, UTC) | When. Later than every event recorded before it about the same subscription or item |
-| `item_id` | BYTE_ARRAY (UTF8) | The item, for events about one. The same id as `id` in `items/` |
+| `at` | INT64 (TIMESTAMP_MILLIS, UTC) | When. Later than every event recorded before it about the same subscription or item, or the same tag or tag on an item |
+| `item_id` | BYTE_ARRAY (UTF8) | The item, for events about one, and for `tag`, `untag` and `clear_tag`. The same id as `id` in `items/` |
 | `source_id` | BYTE_ARRAY (UTF8) | The subscription, for events about one. The same id as `source_id` in `items/` |
-| `tag` | BYTE_ARRAY (UTF8) | The tag, for events about one (none yet) |
-| `payload` | BYTE_ARRAY (UTF8) | JSON text; see below. Null for `unsubscribe` and for events about an item |
+| `tag` | BYTE_ARRAY (UTF8) | The tag's id, for events about one: a UUID, given when it is made and never changed |
+| `payload` | BYTE_ARRAY (UTF8) | JSON text; see below. Null for `unsubscribe` and for events about an item alone |
 | `schema_version` | INT32 | `1` |
 
 `payload` of `subscribe` and `update_subscription` is the whole subscription after the change:
@@ -78,8 +78,20 @@ A file whose name ends in `-item-state.parquet` holds events about items and not
 | `labels` | array of strings | The labels it is filed under, each once, sorted by code unit |
 | `created_at` | string | ISO 8601, UTC. When it was subscribed to |
 
+`payload` of the events about a tag:
+
+| Field | Type | In | Meaning |
+|---|---|---|---|
+| `op` | string | all six | What was done in one go has the same one, however many events it took |
+| `name` | string | `create_tag`, `update_tag` | As it was typed |
+| `by_model` | boolean | `create_tag`, `update_tag` | Whether a model may attach it |
+| `created_at` | string | `create_tag`, `update_tag` | ISO 8601, UTC. When it was made first |
+| `merged_into` | string or null | `delete_tag` | The id of the tag that took its place, for one that was merged |
+
 - The current list is the last event per `source_id`, by `at` and then `event_id`, without the ones whose last event is `unsubscribe`. Should two of the rest have the same `user_id` and `url`, the one with the latest `created_at` counts, then the one with the larger `source_id`.
 - An item has three marks: read, starred and skipped. Each is decided by the last event of its own pair (`read`/`unread`, `star`/`unstar`, `skip`/`unskip`), by `at` and then `event_id`; when it is set, that event's `at` is when. Reading one article of a story writes one `read` for each article it marks.
+- A tag is what the last of `create_tag`, `update_tag` and `delete_tag` with its id says, by `at` and then `event_id`. `create_tag` also brings back one that was deleted, under the id it had.
+- Whether a person put a tag on an item is decided by the last of `tag`, `untag` and `clear_tag` with both ids. `untag` says that the item does not carry it, whatever a model says. `clear_tag` says nothing either way, as if nobody had decided. A merge is one `tag`, with the id of the other tag, for each item that carried the one that is deleted, so a reader need not follow `merged_into`.
 - The same event may be in two files, with the same `event_id` and `at`, for example when a write that was reported as failed had arrived. It counts once.
 - An event may be about an item that is in no file of `items/`.
 - A file or an event that does not follow this schema stops the reader. None is skipped.

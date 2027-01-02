@@ -261,8 +261,9 @@ export function s3Storage(bucket: string, env: Env = process.env, client?: S3Lik
 /**
  * Pick the storage backend from TSUZURI_STORAGE: file://<dir> or s3://<bucket>.
  * The default file://./data keeps a first run working with no configuration;
- * requireExplicit exists for the standalone collector, where silently writing
- * to a local directory nobody reads would lose data.
+ * requireExplicit exists for the standalone collector and for a daemon without a
+ * disk of its own, where silently writing to a local directory nobody reads
+ * would lose data.
  */
 export function storageFromEnv(
   env: Env = process.env,

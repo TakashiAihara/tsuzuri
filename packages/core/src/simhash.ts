@@ -4,9 +4,9 @@ import { sha256 } from "./hash.ts";
  * SimHash over character 3-grams, for spotting near-verbatim copies of a story.
  *
  * Character n-grams rather than words, uniformly across scripts: whitespace
- * does not segment Japanese, which is the reason PGroonga is a hard
- * dependency, and running a word tokeniser for one script and something else
- * for another would be two behaviours to tune where one works (D22).
+ * does not segment Japanese, and running a word tokeniser for one script and
+ * something else for another would be two behaviours to tune where one works
+ * (D22).
  *
  * Returned as a 64-character string of 0 and 1 so it can be written straight
  * into a `bit(64)` column, where Hamming distance is `bit_count(a # b)`.

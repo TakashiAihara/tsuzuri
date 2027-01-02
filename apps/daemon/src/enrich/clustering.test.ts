@@ -12,6 +12,7 @@ import { createItemStates } from "../item-state.ts";
 import { createLoader } from "../load/loader.ts";
 import { createLoadRunner } from "../load/runner.ts";
 import { createSubscriptions } from "../subscriptions.ts";
+import { createTagging } from "../tagging.ts";
 import { createClusteringService } from "./clustering.ts";
 import { createEmbeddingService } from "./embeddings.ts";
 import { createEnrichmentService } from "./enrichment.ts";
@@ -135,6 +136,12 @@ describeIfDb("clustering", () => {
       enrichment,
       subscriptions: createSubscriptions({ sql: handle.sql, storage, log: () => {} }),
       itemStates: createItemStates({
+        sql: handle.sql,
+        storage,
+        spoolDir: join(storageDir, ".spool"),
+        log: () => {},
+      }),
+      tagging: createTagging({
         sql: handle.sql,
         storage,
         spoolDir: join(storageDir, ".spool"),

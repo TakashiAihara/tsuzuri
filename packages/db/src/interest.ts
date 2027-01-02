@@ -201,7 +201,8 @@ export async function writeInterestProfile(
     (cluster) =>
       cluster.positiveWeight > 0 &&
       cluster.members > 0 &&
-      cluster.centroid.some((value) => value !== 0) &&
+      // As the halfvec that it is compared as, in which the smallest are zero.
+      cluster.centroid.some((value) => Math.f16round(value) !== 0) &&
       cluster.centroid.every((value) => Number.isFinite(value)),
   );
 
@@ -405,7 +406,7 @@ export async function scoreItems(
                -- item ages, which would order the least relevant items
                -- backwards. Flooring at zero collapses them into one tie that
                -- published_at breaks.
-               GREATEST(0, 1 - (e.embedding <=> c.centroid))
+               GREATEST(0, 1 - (e.embedding <=> c.centroid::halfvec))
                * (c.positive_weight / (c.positive_weight + c.skipped_weight))
              ) AS affinity_similarity
       FROM items i
@@ -415,8 +416,9 @@ export async function scoreItems(
         -- A usable centroid is at zero distance from itself; a zero-length one
         -- is at NaN from itself, and NaN = 0 is false. Tests the property that
         -- actually matters rather than a proxy for it, and needs no literal of
-        -- the right dimension to compare against.
-        AND (c.centroid <=> c.centroid) = 0
+        -- the right dimension to compare against. As halfvec, like the distance
+        -- above: numbers under 3e-8 become zero in it.
+        AND (c.centroid::halfvec <=> c.centroid::halfvec) = 0
         AND i.published_at > ${instant(now)}::timestamptz
                              - make_interval(days => ${windowDays}::int)
       GROUP BY i.id

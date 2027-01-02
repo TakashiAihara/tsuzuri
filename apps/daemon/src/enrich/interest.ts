@@ -23,6 +23,7 @@ import {
 import type postgres from "postgres";
 
 import type { Config } from "../config.ts";
+import { whenFree } from "../lock.ts";
 import type { EmbeddingService } from "./embeddings.ts";
 
 /**
@@ -65,6 +66,8 @@ export type InterestService = {
   start: () => Promise<void>;
   stop: () => Promise<void>;
   status: () => Promise<InterestStatus>;
+  /** Rebuild when the last one is INTEREST_REBUILD_INTERVAL_MINUTES old. What the loop does. */
+  rebuildIfDue: (aheadMs?: number) => Promise<void>;
   /** Rebuild now. Throws when scoring is not in a state that can build one. */
   rebuild: () => Promise<{ clusters: number; signals: number }>;
   /** A ranked page, or null when scoring cannot run and the caller should fall back. */
@@ -101,6 +104,8 @@ export function createInterestService(deps: {
    * while two wholesale profile replacements raced.
    */
   let running: Promise<{ clusters: number; signals: number }> | null = null;
+  /** Ends the waiting for a rebuild in another process. */
+  const giveUp = new AbortController();
 
   /**
    * Why a ranked list cannot be produced right now, or null when it can.
@@ -260,7 +265,7 @@ export function createInterestService(deps: {
   /** Start a rebuild, or join the one already running. */
   function rebuildOnce(): Promise<{ clusters: number; signals: number }> {
     if (running) return running;
-    const started = buildProfile().finally(() => {
+    const started = whenFree(sql, "interest", buildProfile, giveUp.signal).finally(() => {
       if (running === started) running = null;
     });
     running = started;
@@ -278,7 +283,7 @@ export function createInterestService(deps: {
       wake = finish;
     });
 
-  async function tick(): Promise<void> {
+  async function tick(aheadMs = 0): Promise<void> {
     if (!config.INTEREST_SCORING_ENABLED) return;
     if (!embeddings.activeProvider()) return;
 
@@ -287,7 +292,8 @@ export function createInterestService(deps: {
 
     const due =
       lastBuiltAt === null ||
-      Date.now() - lastBuiltAt.getTime() >= config.INTEREST_REBUILD_INTERVAL_MINUTES * 60_000;
+      Date.now() + aheadMs - lastBuiltAt.getTime() >=
+        config.INTEREST_REBUILD_INTERVAL_MINUTES * 60_000;
     if (!due) return;
 
     await rebuildOnce();
@@ -298,6 +304,7 @@ export function createInterestService(deps: {
       if (!config.INTEREST_SCORING_ENABLED) return;
       const profile = await readProfileSummary(sql, userId);
       lastBuiltAt = profile.builtAt;
+      if (!config.LOOPS_ENABLED) return;
 
       loop = (async () => {
         while (!stopping) {
@@ -317,6 +324,7 @@ export function createInterestService(deps: {
     async stop() {
       stopping = true;
       wake?.();
+      giveUp.abort();
       await running?.catch(() => {});
       await loop;
     },
@@ -336,6 +344,8 @@ export function createInterestService(deps: {
         }),
       };
     },
+
+    rebuildIfDue: tick,
 
     async rebuild() {
       if (!config.INTEREST_SCORING_ENABLED) {
