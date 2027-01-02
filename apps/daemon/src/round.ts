@@ -118,6 +118,8 @@ const round = ifFree(locks.sql, "round", async () => {
     }
   });
   await step("interest", async () => {
+    // It may be waiting for a rebuild that somebody asked the daemon for.
+    over.addEventListener("abort", () => void parts.interest.stop(), { once: true });
     await parts.interest.rebuildIfDue(aheadMs);
     return config.INTEREST_SCORING_ENABLED ? "up to date" : "off";
   });
