@@ -16,9 +16,9 @@ export function undoable(back: () => Promise<void>) {
   const before = last;
   last = back;
   return {
-    /** It is done: say so, and offer to take it back. */
+    /** It is done: say so, and offer to take it back unless something came after it. */
     done: (text: string) => {
-      if (last === back) say(text, { label: t.undo, run: undo });
+      say(text, last === back ? { label: t.undo, run: undo } : undefined);
     },
     /** Nothing came of it, so what could be taken back before still can. */
     nothing: () => {
