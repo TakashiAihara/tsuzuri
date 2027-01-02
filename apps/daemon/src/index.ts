@@ -104,6 +104,8 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       // holding stop().
       const stopped = server.stop();
       shutdown.abort();
+      // Likewise an /enrich, which may be waiting for a round to end its own.
+      void enrichment.stop();
       await stopped;
       // First, because what follows can take long and a supervisor may cut it
       // short. Nothing is lost when this fails. With a spool the marks stay in
