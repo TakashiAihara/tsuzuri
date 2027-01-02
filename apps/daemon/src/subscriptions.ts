@@ -255,8 +255,8 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
    * Record changes, then show them.
    *
    * Storage first, so a client is never shown a change that a rebuild would
-   * undo. Nothing is open in PostgreSQL while it is written: a slow storage
-   * must not hold up loads.
+   * undo. While it is written only the lock is held in PostgreSQL, with one
+   * connection and no row, so a slow storage does not hold up loads.
    *
    * Called with no changes as well: an answer that things are so already is
    * only true if a write still on its way cannot make them different.
