@@ -405,7 +405,7 @@ The pass also checks `stopping` before each article and passes one `AbortSignal`
 
 ### Translation
 
-Removed on 2027-01-02, together with its settings, endpoint and command: tsuzuri is for reading, and it was not needed for that. What follows is how it was. Translations written before stay in `enrichments`, where nothing reads them, until `tsuzuri enrich prune --keep-current`.
+Removed on 2027-01-02, together with its settings, endpoint and command: tsuzuri is for reading, and it was not needed for that. What follows is how it was. Translations written before stay in `enrichments`, where nothing shows them, until `tsuzuri enrich prune --keep-current`.
 
 Off unless `ENRICH_TRANSLATE_TO` names a language. It translates the title and the summary, not the body. A body translation is a large call on text you may not read, and the point of a translated summary is deciding whether to read the body at all. `tsuzuri translate <id>` translates one body on request, which is the deliberate act the cost deserves. See D30.
 
@@ -417,7 +417,7 @@ Listings currently return `items.summary`, which is whatever the feed supplied. 
 
 Without that field the two are indistinguishable, and "is enrichment doing anything" becomes unanswerable from a response — the same failure `mode` and `reason` were added to `/search` to prevent in P2. `itemSummarySchema` and `searchHitSchema` gain the field, and `api.contract.test.ts` covers it. See D35.
 
-Corrected while implementing (2026-10-10, review of PR #41): translations and item tags were written and nothing read them. `GET /items/:id` returns the current enrichment beside the article — the model summary with its source, the translated title and summary with the language they are in, and the slugs of the tags attached — and `tsuzuri show <id>` prints all three. Writing an answer nobody can reach is not enrichment, it is cost.
+Corrected while implementing (2026-10-10, review of PR #41): translations and item tags were written and nothing read them. `GET /items/:id` returns the current enrichment beside the article — the model summary with its source, the translated title and summary with the language they are in, and the slugs of the tags attached — and `tsuzuri show <id>` prints all three. Writing an answer nobody can reach is not enrichment, it is cost. Without translation since 2027-01-02: what comes back is the summary and the tags.
 
 The provider configuration also loses `anthropicVersion`. It was described as configurable and nothing set it, so the value sent in the `anthropic-version` header is now a constant of the request this module sends rather than an option that suggests an endpoint might need a different one.
 
@@ -514,7 +514,6 @@ This is also why no request-templating syntax appears anywhere in this document.
 | `CHAT_REQUEST_TIMEOUT_MS` | `120000` | Per-request deadline |
 | `ENRICH_SUMMARY` | `true` | Summarise, once a provider is set |
 | `ENRICH_TAGS` | `true` | Tag, once a provider is set |
-| `ENRICH_TRANSLATE_TO` | — | Target language; unset means no translation |
 | `ENRICH_TOP_N` | `20` | Ranked items enriched per pass |
 | `ENRICH_WINDOW_HOURS` | `48` | How far back enrichment looks |
 | `ENRICH_MAX_ITEMS_PER_HOUR` | `60` | Spend bound |
@@ -529,7 +528,7 @@ This is also why no request-templating syntax appears anywhere in this document.
 
 ### `doctor`
 
-`features.llm` stops being `not implemented until P3` and reports `{ enabled, provider, model, promptVersions, counts: { summarised, tagged, translated, failed }, lastError }`. Two more appear: `features.scoring` with `{ active, reason, signals, required, clusters, builtAt }`, and `features.clustering` with `{ enabled, clusters, clusteredItems, pending }`.
+`features.llm` stops being `not implemented until P3` and reports `{ enabled, provider, model, promptVersions, counts: { summarised, tagged, failed }, lastError }`. Two more appear: `features.scoring` with `{ active, reason, signals, required, clusters, builtAt }`, and `features.clustering` with `{ enabled, clusters, clusteredItems, pending }`.
 
 Corrected while implementing (2026-10-10, review of PR #41): `lastError` was not in the draft. The failures that are true of every article equally are recorded nowhere, because recording them against an item would park the whole corpus behind a backoff for a variable that takes a second to change — so `doctor` is the only place an operator can see that a stop was the configuration rather than the corpus.
 
