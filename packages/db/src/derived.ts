@@ -319,16 +319,25 @@ export async function hasSuggestions(sql: postgres.Sql): Promise<boolean> {
 export async function recountSuggestions(sql: postgres.Sql): Promise<void> {
   await sql`
     WITH named AS (
-      SELECT e.item_id, e.model, e.prompt_version, e.created_at, tag_key(candidate) AS word
+      SELECT e.item_id, e.model, e.prompt_version, e.created_at,
+             tag_key(name) AS word, list = 'candidates' AS suggested
       FROM enrichments e
-      CROSS JOIN LATERAL jsonb_array_elements_text(e.content->'candidates') AS candidate
-      WHERE e.kind = 'tags' AND jsonb_typeof(e.content->'candidates') = 'array'
+      CROSS JOIN LATERAL (VALUES ('candidates'), ('tags')) AS lists (list)
+      CROSS JOIN LATERAL jsonb_array_elements_text(
+        CASE jsonb_typeof(e.content->list) WHEN 'array' THEN e.content->list ELSE '[]' END
+      ) AS name
+      WHERE e.kind = 'tags'
     ),
     counted AS (
       SELECT word, count(DISTINCT item_id)::int AS observations,
              min(created_at) AS first, max(created_at) AS last
       FROM named
       GROUP BY word, model, prompt_version
+      HAVING word IN (SELECT word FROM named WHERE suggested)
+    ),
+    -- Named by nothing but answers that were pruned.
+    unnamed AS (
+      DELETE FROM tag_vocabulary WHERE slug NOT IN (SELECT word FROM counted)
     )
     INSERT INTO tag_vocabulary (slug, label, observations, created_at)
     SELECT DISTINCT ON (word) word, word, observations, first

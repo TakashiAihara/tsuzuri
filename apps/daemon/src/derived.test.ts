@@ -234,14 +234,17 @@ describeIfDb("what the models made", () => {
   });
 
   test("suggestions are counted also when a load got no further than the answers", async () => {
+    await writeItems("2", "c");
     const first = start();
     await first.loads.load();
     // Like an answer from when words were kept as the model wrote them.
     await suggest(A, [], ["Ｗasm"]);
+    // A word is counted also where it was a tag, but a tag is no suggestion.
+    await suggest(C, ["wasm", "rust"], []);
     await first.loads.rebuild();
     await handle.sql`DELETE FROM tag_vocabulary`;
     await start().loads.load();
-    expect((await everything()).suggestions).toEqual([["wasm", 1]]);
+    expect((await everything()).suggestions).toEqual([["wasm", 2]]);
   });
 
   test("what gathered in three quarters of an hour is one object of each kind", async () => {

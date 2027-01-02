@@ -751,6 +751,14 @@ export function createEnrichmentService(deps: {
    */
   let queue: Promise<unknown> = Promise.resolve();
 
+  /** A daemon without loops does not load by itself and would never be ready. */
+  function refuseWhileLoading(): void {
+    if (!config.LOOPS_ENABLED || derived.isCaughtUp()) return;
+    throw new EnrichmentPreconditionError(
+      "what the models made before is still being loaded from storage; try again in a moment",
+    );
+  }
+
   function exclusive<T>(work: () => Promise<T>): Promise<T> {
     const started = queue.then(work, work);
     queue = started.catch(() => {});
@@ -904,12 +912,7 @@ export function createEnrichmentService(deps: {
         );
       }
 
-      // A daemon without loops does not load by itself and would never be ready.
-      if (config.LOOPS_ENABLED && !derived.isCaughtUp()) {
-        throw new EnrichmentPreconditionError(
-          "what the models made before is still being loaded from storage; try again in a moment",
-        );
-      }
+      refuseWhileLoading();
 
       const rerun = async () => {
         const now = new Date();
@@ -963,6 +966,8 @@ export function createEnrichmentService(deps: {
           "there is no current combination to keep: set CHAT_PROVIDER first",
         );
       }
+      // What to delete is found among the answers that are here.
+      refuseWhileLoading();
       const keep = Object.values(PROMPT_VERSIONS).map((promptVersion) => ({
         model: chat.model,
         promptVersion,
