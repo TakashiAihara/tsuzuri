@@ -71,6 +71,12 @@ export type TickResult = {
 export type TickOptions = {
   /** Ignore nextFetchAt and any backoff. A disabled subscription is still skipped. */
   force?: boolean;
+  /**
+   * Also fetch what falls due within this time. For ticks that are far apart:
+   * a feed that is due a minute after one would otherwise wait for a whole
+   * other gap.
+   */
+  aheadMs?: number;
 };
 
 /** The _runs/<runId>.json record of one flush. */
@@ -213,14 +219,20 @@ function parseEntry(value: unknown): SubscriptionFetchState | null {
  * Writes _state/collector.json from per-subscription fetch state, only when it
  * is absent. Returns whether it wrote. recentIds starts empty, so each feed's
  * first fetch writes the items it already has once more.
+ *
+ * Where several processes may fetch, `exclusive` runs the writing while none of
+ * them does, or returns false: what another one has fetched must not be lost.
  */
 export async function seedState(
   storage: Storage,
   entries: Record<string, Omit<SubscriptionFetchState, "recentIds">>,
+  exclusive?: (write: () => Promise<boolean>) => Promise<boolean>,
 ): Promise<boolean> {
   // With nothing to seed, the first flush writes the state anyway.
   if (Object.keys(entries).length === 0) return false;
   if ((await storage.get(STATE_KEY)) !== null) return false;
+  // Looks again, now that nobody else writes.
+  if (exclusive) return exclusive(() => seedState(storage, entries));
   const subscriptions: Record<string, SubscriptionFetchState> = {};
   for (const [id, entry] of Object.entries(entries)) {
     subscriptions[id] = { ...entry, recentIds: [] };
@@ -330,7 +342,7 @@ export function createCollector(deps: CollectorDeps) {
     sub: CollectorSubscription,
     state: CollectorState,
     tickStart: Date,
-    force: boolean,
+    { force = false, aheadMs = 0 }: TickOptions,
   ): Promise<FetchOutcome> => {
     const stored = state.subscriptions[sub.id];
     const configHash = hashConfig(sub.config);
@@ -355,7 +367,7 @@ export function createCollector(deps: CollectorDeps) {
       !force &&
       !changed &&
       saved &&
-      new Date(saved.nextFetchAt).getTime() > tickStart.getTime()
+      new Date(saved.nextFetchAt).getTime() > tickStart.getTime() + aheadMs
     ) {
       return { kind: "skip" };
     }
@@ -559,7 +571,7 @@ export function createCollector(deps: CollectorDeps) {
 
   const tickInner = async (
     subscriptions: CollectorSubscription[],
-    force: boolean,
+    options: TickOptions,
   ): Promise<TickResult> => {
     const state = await loadState();
     const tickStart = now();
@@ -590,7 +602,7 @@ export function createCollector(deps: CollectorDeps) {
         cursor += 1;
         const sub = unique[index];
         if (sub === undefined) continue;
-        outcomes[index] = await runSubscription(sub, state, tickStart, force);
+        outcomes[index] = await runSubscription(sub, state, tickStart, options);
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, unique.length) }, () => worker()));
@@ -680,7 +692,7 @@ export function createCollector(deps: CollectorDeps) {
       tickActive = true;
       return enqueue(async () => {
         try {
-          return await tickInner(subscriptions, options?.force ?? false);
+          return await tickInner(subscriptions, options ?? {});
         } finally {
           tickActive = false;
         }

@@ -100,6 +100,14 @@ describeIfDb("embeddings", () => {
     expect(await itemEmbeddingsDimension(handle.sql)).toBe(4);
   });
 
+  test("several processes may create it at once", async () => {
+    for (let i = 0; i < 5; i++) {
+      await handle.sql`DROP TABLE IF EXISTS item_embeddings, interest_clusters`;
+      await Promise.all(Array.from({ length: 4 }, () => ensureItemEmbeddings(handle.sql, 4)));
+    }
+    expect(await itemEmbeddingsDimension(handle.sql)).toBe(4);
+  });
+
   test("refuses an implausible dimension rather than building a column from it", async () => {
     // The dimension reaches DDL as text, so it is the one value that must not
     // be trusted from a caller.

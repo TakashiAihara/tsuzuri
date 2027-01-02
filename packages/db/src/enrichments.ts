@@ -693,11 +693,10 @@ export async function enrichmentCounts(
 /**
  * How many calls this store already spent since an instant.
  *
- * The seed for the hourly spend bound rather than the bound itself: the service
- * counts the calls it makes itself, and asks this once at startup so that a
- * restart does not hand it a fresh allowance. A counter that starts empty on
- * every restart lets a daemon restarted inside the hour spend
- * ENRICH_MAX_ITEMS_PER_HOUR again on each restart.
+ * One half of the hourly spend bound: the service also counts the calls it makes
+ * itself, asks this before every run, and goes by the larger number. So neither
+ * a restart nor a round in another process hands out a fresh allowance. The
+ * answer is not one to keep, because others spend from the same hour.
  *
  * Rows and attempts rather than items, because the bound is about calls: one
  * item can be two calls when the first answer does not parse, and an item

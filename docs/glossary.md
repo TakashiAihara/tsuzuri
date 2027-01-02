@@ -68,6 +68,7 @@ These are the ones to be careful with. Each pair is two genuinely different thin
 - secret is a key or password a rule needs and only names. The value is in the environment of whoever fetches, bound to one origin, and is in no event, state or item.
 - event is one recorded action of a person, appended to storage: subscribing, changing a subscription, unsubscribing, or setting or taking back a mark on an item. Not a log line. What is subscribed to and what is marked is the fold of these events, and the `sources` and `item_state` tables are derived from it.
 - mark is what a person says about an item: read, starred, skipped. Each is on or off, independently of the others, and when it is on it has the time it was set. Columns `read_at`, `starred_at` and `skipped_at` of `item_state`. "Mark" is not used for a tag or a label.
+- round is one run of everything the daemon otherwise does in loops: fetch, load, embed, cluster, score, enrich. `apps/daemon/src/round.ts`.
 - item state is all the marks of one person on one item. Table `item_state`.
 - spool is the local file where item-state events wait until they are written to storage. An event is in the spool before the request that made it is answered. Directory `SPOOL_DIR`. With `SPOOL_ENABLED=false` there is none, and an event is in storage before the request is answered.
 

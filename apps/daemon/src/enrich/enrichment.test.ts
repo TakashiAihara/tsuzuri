@@ -13,6 +13,7 @@ import {
 import type postgres from "postgres";
 
 import { loadConfig } from "../config.ts";
+import { whenFree } from "../lock.ts";
 import { createEmbeddingService } from "./embeddings.ts";
 import {
   createEnrichmentService,
@@ -706,6 +707,42 @@ describeIfDb("createEnrichmentService", () => {
     expect((await storedSummaries()).map((row) => row.itemId)).toEqual(["b3"]);
   });
 
+  test("a pass and a rerun in two processes spend from one hour", async () => {
+    for (const id of ["a", "b", "c", "d"]) await seedItem(id);
+    const { chat, asked } = stubChat(async (request) => {
+      await Bun.sleep(50);
+      return answerEachPrompt()(request);
+    });
+    const bound = { ENRICH_MAX_ITEMS_PER_HOUR: "3", ENRICH_CONCURRENCY: "1" };
+    const round = service(chat, bound).runPass();
+    while (asked.length === 0) await Bun.sleep(5);
+
+    // A pass does not wait, somebody's request does.
+    expect(await service(chat, bound).runPass()).toMatchObject({ items: 0, idle: true });
+    const since = new Date(Date.now() - 24 * 60 * 60_000);
+    const rerun = await service(chat, bound).runOver({ since, kind: "summary", force: false });
+
+    expect((await round).items).toBe(3);
+    expect(rerun.items).toBe(0);
+    expect(asked).toHaveLength(3);
+  });
+
+  test("a daemon that has enriched before counts what a round spent since", async () => {
+    for (const id of ["a", "b", "c", "d"]) await seedItem(id);
+    const { chat, asked } = stubChat(answerEachPrompt());
+    const since = new Date(Date.now() - 24 * 60 * 60_000);
+    const daemon = service(chat, { ENRICH_MAX_ITEMS_PER_HOUR: "3" });
+    // Has looked at the hour, and spent nothing of it.
+    await daemon.runOver({ since: new Date(), kind: "summary", force: false });
+
+    await service(chat, { ENRICH_MAX_ITEMS_PER_HOUR: "3" }).runPass();
+    expect(asked).toHaveLength(3);
+
+    const rerun = await daemon.runOver({ since, kind: "summary", force: false });
+    expect(rerun).toMatchObject({ items: 0, bounded: true });
+    expect(asked).toHaveLength(3);
+  });
+
   test("a pass with nothing left of the hourly bound is idle, not busy", async () => {
     // Otherwise the loop asks again every BUSY_INTERVAL_MS for the rest of the
     // hour, and each ask is two queries plus a ranking.
@@ -1279,6 +1316,52 @@ describeIfDb("createEnrichmentService", () => {
     expect(interrupted).toBe(true);
     expect(await failures()).toEqual([]);
     expect(await storedSummaries()).toEqual([]);
+  });
+
+  test("a request that stop() cut short says so", async () => {
+    await seedItem("a");
+    const chat: ChatProvider = {
+      id: "openai-compatible",
+      model: MODEL,
+      complete(_request, signal) {
+        return new Promise<string>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            reject(new Error("The operation was aborted"));
+          });
+        });
+      },
+    };
+    const enrichment = service(chat);
+
+    const request = enrichment.runOver({ since: new Date(0), kind: null, force: false });
+    await Bun.sleep(50);
+    await enrichment.stop();
+
+    // The answer does not say that this was all there was to do.
+    expect((await request).error).toContain("shut down");
+    expect(await failures()).toEqual([]);
+    expect(await storedSummaries()).toEqual([]);
+  });
+
+  test("stop does not wait for the round that a request waits for", async () => {
+    const round = createDatabase({ url: DATABASE_URL as string, max: 1 });
+    try {
+      await seedItem("a");
+      const { chat, asked } = stubChat(answerEachPrompt());
+      const enrichment = service(chat);
+      await whenFree(round.sql, "enrichment", async () => {
+        const request = enrichment.runOver({ since: new Date(0), kind: null, force: false }).then(
+          () => null,
+          (error: Error) => error,
+        );
+        await Bun.sleep(50);
+        await enrichment.stop();
+        expect(await request).toBeInstanceOf(Error);
+      });
+      expect(asked).toHaveLength(0);
+    } finally {
+      await round.close();
+    }
   });
 
   test("a stopped service can be started again", async () => {

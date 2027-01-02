@@ -49,6 +49,7 @@ import PQueue from "p-queue";
 import type postgres from "postgres";
 
 import type { Config } from "../config.ts";
+import { ifFree, whenFree } from "../lock.ts";
 import type { InterestService } from "./interest.ts";
 
 /**
@@ -151,7 +152,7 @@ export type EnrichmentRun = {
    */
   bounded: boolean;
   /**
-   * The configuration error that ended this run, or null.
+   * The configuration error or the shutdown that ended this run, or null.
    *
    * Everything written before it is written, so a run that stopped this way
    * answers with what it managed rather than as a failure: a 500 would say
@@ -332,7 +333,7 @@ export function createEnrichmentService(deps: {
    * refusal spends one without writing anything an article count could see.
    */
   const callTimes: number[] = [];
-  /** What the store already says this hour was spent, read once at startup. */
+  /** What the store said was spent of this hour before the first call from here. */
   let seededCalls: number | null = null;
   let seededAt = 0;
   /** The run currently spending, so a call knows which allowance to take from. */
@@ -653,11 +654,17 @@ export function createEnrichmentService(deps: {
    * over this service's own count rather than the store's alone: a restart must
    * not hand the pass a fresh hour, but neither must the store's rows be the
    * only evidence -- a call that wrote nothing is a call that was made.
+   *
+   * The store is asked every time, because a round spends from the same hour in
+   * a process of its own. It knows of that one's calls and of this one's, as far
+   * as they wrote something, so the larger of the two counts holds rather than
+   * their sum. A retry made elsewhere that wrote nothing is not known here.
    */
   async function callsLeft(now: Date): Promise<number> {
     const hourAgo = now.getTime() - MS_PER_HOUR;
+    const stored = await enrichmentCallsSince(sql, new Date(hourAgo));
     if (seededCalls === null) {
-      seededCalls = await enrichmentCallsSince(sql, new Date(hourAgo));
+      seededCalls = stored;
       seededAt = Date.now();
     }
 
@@ -665,7 +672,8 @@ export function createEnrichmentService(deps: {
     // The seed stands in for calls made before this process started, so it is
     // dropped an hour after it was taken rather than living forever.
     const seed = seededAt >= hourAgo ? seededCalls : 0;
-    return Math.max(0, config.ENRICH_MAX_ITEMS_PER_HOUR - seed - callTimes.length);
+    const spent = Math.max(stored, seed + callTimes.length);
+    return Math.max(0, config.ENRICH_MAX_ITEMS_PER_HOUR - spent);
   }
 
   /**
@@ -863,6 +871,9 @@ export function createEnrichmentService(deps: {
    * Chained rather than guarded by a flag: three callers have to queue in the
    * order they arrived, and a flag with a release step gets that wrong as soon
    * as two are waiting at once.
+   *
+   * Across processes the lock does the same: a round spends from the same hour
+   * as somebody's `tsuzuri enrich`.
    */
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -872,8 +883,12 @@ export function createEnrichmentService(deps: {
     return started;
   }
 
+  /** Left out while another process is at it. What waits is waiting for the next pass too. */
   function runOnce(): Promise<PassResult> {
-    return exclusive(pass);
+    return exclusive(async () => {
+      const run = await ifFree(sql, "enrichment", pass);
+      return run.done ? run.result : { ...emptyRun(), idle: true };
+    });
   }
 
   const sleep = (ms: number) =>
@@ -953,6 +968,7 @@ export function createEnrichmentService(deps: {
       // would make a second start do nothing at all.
       inFlight = new AbortController();
       stopping = false;
+      if (!config.LOOPS_ENABLED) return;
       loop = (async () => {
         while (!stopping) {
           let idle = true;
@@ -1037,7 +1053,7 @@ export function createEnrichmentService(deps: {
         );
       }
 
-      return exclusive(async () => {
+      const rerun = async () => {
         const now = new Date();
         // The request's own instant unless the caller named one, so that the
         // cutoff in the answer is a value a later call can pass back unchanged.
@@ -1064,9 +1080,13 @@ export function createEnrichmentService(deps: {
         return {
           ...total,
           bounded: hourRanOut(total, allowance, selection.matched),
+          // Otherwise what was cut short would read as all there was to do.
+          error: total.error ?? (stopping ? "the daemon was shut down before it was done" : null),
           forceBefore: cutoff ? cutoff.toISOString() : null,
         };
-      });
+      };
+      // A round may be at it for minutes. Shutting down does not wait for that.
+      return exclusive(() => whenFree(sql, "enrichment", rerun, inFlight.signal));
     },
 
     /**

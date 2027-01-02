@@ -470,9 +470,10 @@ export type TagStatusResponse = z.infer<typeof tagStatusResponseSchema>;
  * on the next call is what makes a rerun continue rather than repeat: a row
  * written from that instant on is an answer, one written before it is not.
  *
- * `error` is the configuration error that cut the run short, if one did. The
- * counts beside it are what was written before it, so this is an answer rather
- * than a failure the caller has to make sense of.
+ * `error` is what cut the run short, if something did: a configuration error or
+ * the daemon shutting down. The counts beside it are what was written before
+ * it, so this is an answer rather than a failure the caller has to make sense
+ * of.
  */
 export const enrichRunSchema = z.strictObject({
   items: z.number(),

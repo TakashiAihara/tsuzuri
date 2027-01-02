@@ -91,7 +91,7 @@ All settings are environment variables. Only `DATABASE_URL` is required.
 | `HOST_MIN_INTERVAL_MS` | `1000` | Minimum gap between requests to the same host |
 | `FETCH_CONCURRENCY` | `20` | Feeds fetched at once |
 | `DEFAULT_FETCH_INTERVAL_SECONDS` | `3600` | Polling interval for new subscriptions |
-| `COLLECTOR_ENABLED` | `true` | Whether the daemon fetches. Set to `false` when `tsuzuri collect` does it instead |
+| `COLLECTOR_ENABLED` | `true` | Whether the daemon fetches. Set to `false`, for rounds too, when `tsuzuri collect` does it instead |
 | `DEGRADE_AFTER_FAILURES` | `5` | Consecutive failures before a source is marked degraded |
 | `FETCH_ALLOW_PRIVATE_TARGETS` | `false` | Allow subscriptions on your own network (loopback and private ranges). Link-local stays blocked |
 | `FETCH_SECRET_<NAME>`, `FETCH_SECRET_<NAME>_ORIGIN` | — | A key that rules can name, and the only site it is sent to. See [docs/rules.md](docs/rules.md#keys-and-passwords) |
@@ -117,6 +117,22 @@ Run it every few minutes rather than once an hour. `--due` keeps every feed to i
 It exits with an error when the storage holds no subscriptions at all, since that is usually the wrong path. A feed that fails is reported and does not make the run fail. Interrupted, it writes what it has fetched and leaves the rest due.
 
 Only one collector may write to a storage at a time. Two overwrite each other's fetch state and fetch the same articles again, so do not leave the daemon's on, and do not let one cron run start while the last is still going (`flock` does it).
+
+### Rounds instead of a daemon that is always up
+
+With `LOOPS_ENABLED=false` the daemon only answers requests, so it can be started on demand and stopped when nobody asks. A round, run from a schedule, does what its loops did and ends:
+
+```bash
+bun run apps/daemon/src/round.ts
+```
+
+It fetches what is due, loads it, embeds, clusters, rebuilds the interest profile and asks the chat model, with the same settings as the daemon. A step that fails does not keep the others from running, and makes the exit code 1. A round that is started while another one runs ends at once. After `ROUND_MAX_SECONDS` (300) it stops, or after twice that when there is much to load, and the next one goes on from there.
+
+Do not run rounds beside a daemon that has its loops on. Like two such daemons, they would fetch, embed and pay for the same articles twice.
+
+Set `ROUND_INTERVAL_SECONDS` (3600) to how far apart the schedule starts them. A round also fetches what falls due in the first half of that time, which would otherwise come a round late.
+
+The daemon needs `SPOOL_ENABLED=false` where no disk outlives it. On a new database, articles show as unread until it has started once, because a round leaves reads and stars to it.
 
 ### Search
 

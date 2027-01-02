@@ -49,6 +49,17 @@ describeIfDb("schema", () => {
     expect(second.skipped.length).toBeGreaterThan(0);
   });
 
+  test("two processes that start at once migrate once", async () => {
+    await handle.sql.unsafe("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
+    const results = await Promise.all([migrate(handle.sql), migrate(handle.sql)]);
+    const applied = results.flatMap((result) => result.applied);
+    expect(new Set(applied).size).toBe(applied.length);
+    expect(results.map((result) => result.applied.length + result.skipped.length)).toEqual([
+      applied.length,
+      applied.length,
+    ]);
+  });
+
   test("required extensions are installed", async () => {
     const rows = await handle.sql<{ extname: string }[]>`
       SELECT extname FROM pg_extension WHERE extname <> 'plpgsql'
