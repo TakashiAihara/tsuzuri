@@ -1,5 +1,7 @@
 import { fillSecrets, type RequestAdditions, secretReferences } from "@tsuzuri/core";
 
+import { signS3Get } from "./s3-signature.ts";
+
 /** A value from the environment of whoever fetches, and the one site it is for. */
 export type FetchSecret = { value: string; origin: string };
 export type FetchSecrets = ReadonlyMap<string, FetchSecret>;
@@ -57,17 +59,19 @@ export type FilledRequest = {
   secretHeaders: Headers;
   /** The rest, which a redirect may take elsewhere. */
   plainHeaders: Headers;
+  /** The headers that sign a request to an address on its own site. */
+  sign: (target: string) => Record<string, string>;
   redactor: Redactor;
 };
 
 export function fillRequest(
   url: string,
-  { headers = {}, query = {} }: RequestAdditions,
+  { headers = {}, query = {}, signature }: RequestAdditions,
   secrets: FetchSecrets,
 ): FilledRequest {
   const { origin } = new URL(url);
   const used = new Set<string>();
-  const lookUp = (name: string): string => {
+  const secretOf = (name: string): string => {
     const secret = secrets.get(name);
     if (!secret) {
       throw new Error(`the rule needs ${PREFIX}${name}, which is not set where this is fetched`);
@@ -75,8 +79,18 @@ export function fillRequest(
     if (secret.origin !== origin) {
       throw new Error(`${PREFIX}${name} is for ${secret.origin} and is not sent to ${origin}`);
     }
-    used.add(secret.value);
     return secret.value;
+  };
+  const lookUp = (name: string): string => {
+    const value = secretOf(name);
+    used.add(value);
+    return value;
+  };
+  // Not among the used ones: what signs a request is not sent, so no answer can
+  // repeat it, and a file that is not text could not be searched for it.
+  const credentials = signature && {
+    ...signature,
+    secretAccessKey: fillSecrets(signature.secretAccessKey, secretOf),
   };
 
   const secretHeaders = new Headers();
@@ -90,6 +104,7 @@ export function fillRequest(
     shownUrl: withQuery(url, query, () => HIDDEN),
     secretHeaders,
     plainHeaders,
+    sign: (target) => (credentials ? signS3Get(target, credentials, new Date()) : {}),
     redactor: createRedactor([...used]),
   };
 }
@@ -301,7 +316,9 @@ export function createRedactor(secrets: readonly string[]): Redactor {
             }
             // Two bytes to a letter, where a secret would go by unseen.
             if (value.includes(0)) {
-              throw new Error("an answer in UTF-16 is not read when a secret was sent for it");
+              throw new Error(
+                "an answer that is not text, or in UTF-16, is not read when a secret was sent for it",
+              );
             }
             rest += Buffer.from(value).toString("latin1");
             const length = beforeTheLast(held, rest);

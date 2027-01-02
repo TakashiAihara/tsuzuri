@@ -121,6 +121,10 @@ const RESERVED_HEADERS: ReadonlySet<string> = new Set([
   "accept-encoding",
 ]);
 
+const BADLY_WRITTEN_SECRET =
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: how a rule writes it
+  "a secret is written ${NAME}, in capitals, digits and underscores";
+
 /** Names and values to send along, where a value can name secrets as `${NAME}`. */
 function additionsSchema(where: "header" | "parameter") {
   return z.record(z.string().min(1), z.string()).superRefine((additions, context) => {
@@ -133,8 +137,7 @@ function additionsSchema(where: "header" | "parameter") {
         if (RESERVED_HEADERS.has(name.toLowerCase())) issue("is not a rule's to set");
       }
       if (!secretsWellWritten(value)) {
-        // biome-ignore lint/suspicious/noTemplateCurlyInString: how a rule writes it
-        issue("a secret is written ${NAME}, in capitals, digits and underscores");
+        issue(BADLY_WRITTEN_SECRET);
       } else if (namesCredential(name) && writesCredential(value)) {
         // Rules are recorded in the storage and shown by the API.
         issue(
@@ -147,21 +150,74 @@ function additionsSchema(where: "header" | "parameter") {
   });
 }
 
-/** How the content is had. More ways than HTTP come here, told apart by `type`. */
+/** How the content is had over HTTP, which is the only way for a feed. */
 const httpShape = {
   type: z.literal("http").default("http"),
   headers: additionsSchema("header").optional(),
   /** Parameters added to the URL's own. */
   query: additionsSchema("parameter").optional(),
 };
-const fetchSchema = z.strictObject({
-  ...httpShape,
-  /**
-   * `ignore` fetches a page although the site's robots.txt asks crawlers not
-   * to. A person's decision about one subscription, and recorded with it.
-   */
-  robots: z.enum(["obey", "ignore"]).optional(),
-});
+
+/** Most objects of a bucket one fetch reads, and how many it does unasked. */
+const MAX_OBJECTS = 100;
+const DEFAULT_OBJECTS = 10;
+
+/**
+ * Objects in a bucket of S3, or of whatever speaks its protocol. Which, the
+ * subscription's URL says: `https://<endpoint>/<bucket>/<key>`.
+ */
+const s3Schema = z
+  .strictObject({
+    type: z.literal("s3"),
+    /**
+     * Written out: it is no secret, and is sent as it is. A secret named here
+     * would be as well.
+     */
+    accessKeyId: z
+      .string()
+      .regex(/^[\w+/=.-]+$/, "not an access key id, which is written out")
+      .optional(),
+    secretAccessKey: z
+      .string()
+      .refine(
+        (value) => /^\$\{[^{}]*\}$/.test(value) && secretsWellWritten(value),
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: how a rule writes it
+        "a rule is no place for a key: name it as ${NAME} and set FETCH_SECRET_NAME where the " +
+          "fetching is done (see docs/rules.md)",
+      )
+      .optional(),
+    /** R2 knows only `auto`, and most others do not look at it. AWS does. */
+    region: z
+      .string()
+      .regex(/^[\w-]+$/, "not a region")
+      .default("auto"),
+    /** Of the objects a `*` in the URL finds, how many of the last changed ones are read. */
+    newest: z.int().min(1).max(MAX_OBJECTS).default(DEFAULT_OBJECTS),
+  })
+  .refine((rule) => (rule.accessKeyId === undefined) === (rule.secretAccessKey === undefined), {
+    message: "accessKeyId and secretAccessKey go together; a public bucket needs neither",
+  });
+export type S3Fetch = z.infer<typeof s3Schema>;
+
+/** HTTP is what is meant when nothing is said. */
+const fetchSchema = z.preprocess(
+  (value) =>
+    typeof value === "object" && value !== null && !Array.isArray(value) && !("type" in value)
+      ? { type: "http", ...value }
+      : value,
+  z.discriminatedUnion("type", [
+    z.strictObject({
+      ...httpShape,
+      type: z.literal("http"),
+      /**
+       * `ignore` fetches a page although the site's robots.txt asks crawlers not
+       * to. A person's decision about one subscription, and recorded with it.
+       */
+      robots: z.enum(["obey", "ignore"]).optional(),
+    }),
+    s3Schema,
+  ]),
+);
 
 const rowsShape = {
   /**
@@ -185,6 +241,8 @@ const rowsSchema = z.discriminatedUnion("type", [
     each: selectorSchema,
     ...rowsShape,
   }),
+  // A table, whose rows are the articles.
+  z.strictObject({ type: z.literal("parquet"), ...rowsShape }),
 ]);
 
 /** The rule of a subscription whose URL is not a feed, which has to say it all. */

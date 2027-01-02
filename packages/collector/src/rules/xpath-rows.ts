@@ -4,7 +4,7 @@ import type { DefaultTreeAdapterTypes } from "parse5";
 import { decodePage } from "../decode.ts";
 import { escapeText, htmlOf, meaningOf, outerHtml, parsePage } from "../html.ts";
 import { RuleError, type SelectorLanguage } from "./fields.ts";
-import { compileRowReader, type RowReader } from "./rows.ts";
+import { compileRowReader, type RowReader, splitEach } from "./rows.ts";
 import { compileXPath, pathFromTop, selectsFromTop, XNode, type XPathResult } from "./xpath.ts";
 
 /** An element of a page, and what the addresses in it are relative to. */
@@ -61,7 +61,7 @@ export function compileXPathRows(rule: XPathRows, fields: FieldRules): RowReader
     allowEmpty: rule.allowEmpty ?? false,
     fields,
     language: selectors,
-    split({ body, contentType, url }) {
+    split: splitEach(({ body, contentType, url }) => {
       const page = parsePage(decodePage(body, contentType).text, url);
       const result = each.evaluate(page.tree);
       const nodes = "nodes" in result ? result.nodes : [];
@@ -73,7 +73,7 @@ export function compileXPathRows(rule: XPathRows, fields: FieldRules): RowReader
           `rows.each (${rule.each}) found nothing on the page` +
           (page.title ? `, whose title is "${page.title.slice(0, 80)}"` : ""),
       };
-    },
+    }),
     deliver: ({ node }) => ({ html: outerHtml(node) }),
   });
 }

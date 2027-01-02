@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type FeedRule,
@@ -15,10 +16,9 @@ export type ReadableDocument = Pick<FetchedDocument, "body" | "contentType" | "u
 /** The articles in a document, or why there are none to be had. */
 export type ReadResult = { items: FetchedItem[] } | { error: string };
 
-export type ReadJob = { document: ReadableDocument } & (
-  | { kind: "feed"; rule: FeedRule }
-  | { kind: "rule"; rule: PageRule }
-);
+export type ReadJob =
+  | { kind: "feed"; rule: FeedRule; document: ReadableDocument }
+  | { kind: "rule"; rule: PageRule; documents: ReadableDocument[] };
 
 export const readable = ({ body, contentType, url }: FetchedDocument): ReadableDocument => ({
   body,
@@ -51,6 +51,8 @@ export function openable(
 
 /** Far more than a rule that is written well takes on the largest page. */
 const LIMIT_MS = 10_000;
+/** Far more than what is read has in it, and less than what a host would miss. */
+const LIMIT_MB = 1_000;
 /** Each takes a processor and some fifty megabytes while it runs. */
 const MAX_AT_ONCE = 4;
 
@@ -112,6 +114,7 @@ function readInProcess(job: ReadJob, signal: AbortSignal, limitMs: number): Prom
   return new Promise((resolve, reject) => {
     const settle = (finish: () => void) => {
       clearTimeout(timer);
+      clearInterval(watch);
       signal.removeEventListener("abort", stop);
       // Not asked to stop: it could be past listening.
       child.kill("SIGKILL");
@@ -140,7 +143,21 @@ function readInProcess(job: ReadJob, signal: AbortSignal, limitMs: number): Prom
         ),
       limitMs,
     );
+    // A file of a kilobyte can say that it is a list of a billion zeros.
+    const watch = setInterval(async () => {
+      if ((await memoryOf(child.pid)) > LIMIT_MB) {
+        settle(() =>
+          resolve({ error: `reading the document took more than ${LIMIT_MB} MB of memory` }),
+        );
+      }
+    }, 50);
     signal.addEventListener("abort", stop);
     child.send(job);
   });
+}
+
+/** The megabytes a process has, or 0 where the system does not say it this way, as only Linux does. */
+async function memoryOf(pid: number): Promise<number> {
+  const status = await readFile(`/proc/${pid}/status`, "utf8").catch(() => "");
+  return Number(/^VmRSS:\s*(\d+) kB/m.exec(status)?.[1] ?? 0) / 1024;
 }

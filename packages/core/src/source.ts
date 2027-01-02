@@ -21,6 +21,11 @@ export type SourceRequestInit = RequestInit & {
    */
   robots?: boolean;
   /**
+   * Whether the request waits until the host has had its rest, as every one
+   * does unless this is `false`. For what follows a request that did wait.
+   */
+  inTurn?: boolean;
+  /**
    * What the subscription's rule adds to the request. Apart from `headers`,
    * because only here `${NAME}` stands for a secret.
    */
@@ -30,7 +35,11 @@ export type SourceRequestInit = RequestInit & {
 export type RequestAdditions = {
   headers?: Record<string, string> | undefined;
   query?: Record<string, string> | undefined;
+  /** Sign the request the way S3 wants it, with these. */
+  signature?: S3Credentials | undefined;
 };
+
+export type S3Credentials = { accessKeyId: string; secretAccessKey: string; region: string };
 
 /** Everything a source implementation is allowed to reach for. */
 export type SourceContext = {

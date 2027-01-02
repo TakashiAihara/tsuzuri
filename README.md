@@ -2,7 +2,7 @@
 
 A self-hosted feed reader built for a CLI and for AI agents, with first-class support for sites that do not publish a feed at all.
 
-> Status: early. Ingest from feeds, from pages without one and from JSON APIs, the CLI, hybrid search, the MCP server, interest scoring, article duplicate clustering and LLM enrichment work end to end, and there is a first web UI. Digests and TypeScript plugins are not built yet — see [Roadmap](#roadmap).
+> Status: early. Ingest from feeds, from pages without one, from JSON APIs and from files in a bucket, the CLI, hybrid search, the MCP server, interest scoring, article duplicate clustering and LLM enrichment work end to end, and there is a first web UI. Digests and TypeScript plugins are not built yet — see [Roadmap](#roadmap).
 
 ## Why another reader
 
@@ -458,7 +458,7 @@ tsuzuri fetches on behalf of one person, but it is software other people run, so
 
 This narrows the exposure rather than eliminating it. The address is checked by resolving the host, but the request itself resolves again independently, so a name that answers differently between the two can still be reached. Closing that needs the connection pinned to the address that was checked, which the runtime's `fetch` does not offer.
 
-`robots.txt` is kept to for everything but feeds, `Crawl-delay` included (up to 30 seconds). Feeds are fetched without asking, because they are published to be polled. A rule can say to ignore it for one subscription; see [docs/rules.md](docs/rules.md).
+`robots.txt` is kept to for everything but feeds and buckets, `Crawl-delay` included (up to 30 seconds). Feeds are fetched without asking, because they are published to be polled. A rule can say to ignore it for one subscription; see [docs/rules.md](docs/rules.md).
 
 ## Roadmap
 
@@ -468,7 +468,7 @@ This narrows the exposure rather than eliminating it. The address is checked by 
 | P2 | Embeddings, hybrid search (full text + pgvector), MCP server | done |
 | P3 | Interest scoring, summarisation, translation, tagging, article duplicate clustering, digests | in progress |
 | P4 | Web UI (React + TanStack + shadcn/ui), packaging | in progress |
-| P5 | Source plugins: declarative YAML rules, TypeScript plugins, external generators | rules with XPath and JSON paths done |
+| P5 | Source plugins: declarative YAML rules, TypeScript plugins, external generators | rules for pages, JSON, Parquet and S3-compatible buckets done |
 | P6 | Headless rendering, LLM-based extraction and rule repair | |
 
 [docs/target-features.md](docs/target-features.md) lists the eight features that decide whether tsuzuri is good enough, and where each one stands.
