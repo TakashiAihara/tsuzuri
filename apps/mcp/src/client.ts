@@ -54,13 +54,10 @@ export function createClient(options: ClientOptions) {
 
   async function send(
     path: string,
-    init: (RequestInit & { signal?: AbortSignal }) | undefined,
+    init: RequestInit | undefined,
+    signal: AbortSignal,
     refused?: Authorization,
   ): Promise<{ response: Response; authorization: Authorization }> {
-    // The caller's deadline, when it has one, on top of the per-request
-    // timeout -- a batch of updates has a budget of its own.
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
     let authorization: Authorization;
     try {
       // Only the wait ends with it: the token may be on its way to others too.
@@ -96,13 +93,17 @@ export function createClient(options: ClientOptions) {
   }
 
   async function call<T>(path: string, init?: RequestInit & { signal?: AbortSignal }): Promise<T> {
-    let { response, authorization } = await send(path, init);
+    // The caller's deadline, when it has one, on top of the per-request
+    // timeout -- a batch of updates has a budget of its own.
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    let { response, authorization } = await send(path, init, signal);
     // The token may have run out. A refusal reached nobody, so asking again is
     // safe for a change as well.
     if (response.status === 401 && options.authorize) {
       // Unread, it would hold on to its connection.
       await response.body?.cancel();
-      ({ response } = await send(path, init, authorization));
+      ({ response } = await send(path, init, signal, authorization));
     }
 
     const text = await response.text();

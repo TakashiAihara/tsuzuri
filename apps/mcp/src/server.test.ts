@@ -514,6 +514,22 @@ describe("daemon unavailable", () => {
     );
   });
 
+  test("asking once more takes no more time than is left", async () => {
+    routes["/items/x"] = async () => {
+      await Bun.sleep(300);
+      return Response.json({ error: "who are you" }, { status: 401 });
+    };
+    const client = createClient({
+      endpoint: `http://127.0.0.1:${daemon.port}`,
+      authorize: async ({ refused } = {}) =>
+        refused ? new Promise(() => {}) : { authorization: "Bearer 1" },
+      timeoutMs: 500,
+    });
+    const started = performance.now();
+    await expect(client.getItem("x")).rejects.toThrow("gave up waiting for a token");
+    expect(performance.now() - started).toBeLessThan(700);
+  });
+
   test("says the daemon is unreachable rather than failing opaquely", async () => {
     const server = createMcpServer(createClient({ endpoint: "http://127.0.0.1:1" }));
     const client = new Client({ name: "test", version: "0" });
