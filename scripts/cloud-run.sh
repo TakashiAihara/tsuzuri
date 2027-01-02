@@ -102,7 +102,14 @@ echo 'LOOPS_ENABLED: "false"' >> "$work/settings.yaml"
 # A round may take its time once to fetch and twice to load, and then a moment.
 round_seconds=$(setting ROUND_MAX_SECONDS)
 round_seconds=${round_seconds:-300}
-case "$round_seconds" in *[!0-9]*) fail "ROUND_MAX_SECONDS is a number of seconds" ;; esac
+case "$round_seconds" in *[!0-9]* | 0*) fail "ROUND_MAX_SECONDS is a number of seconds" ;; esac
+
+for model in EMBEDDING CHAT; do
+  ! is_on "${model}_PROVIDER" && continue
+  for name in "${model}_BASE_URL" "${model}_MODEL"; do
+    [ -n "$(setting "$name")" ] || fail "${model}_PROVIDER needs $name as well, in $settings"
+  done
+done
 
 keys=(DATABASE_URL AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY)
 ! is_on EMBEDDING_PROVIDER || keys+=(EMBEDDING_API_KEY)
@@ -140,10 +147,11 @@ patiently() {
   fail "gave up after $try tries: ${*:1:5} ..."
 }
 # Two installations on one bucket would undo each other's work, so a region that
-# was chosen once stays.
+# was chosen once stays. Until the first round is over there is only the job.
 patiently gcloud run services list
-installed=$(gcloud run services list --format='value(metadata.name,region)' |
-  awk '$1 == "tsuzuri" { print $2; exit }')
+found() { gcloud run "$1" list --format='value(metadata.name,region)' | awk -v name="$2" '$1 == name { print $2; exit }'; }
+service_in=$(found services tsuzuri)
+installed=${service_in:-$(found jobs tsuzuri-round)}
 region=${region:-${installed:-us-west1}}
 [ -z "$installed" ] || [ "$installed" = "$region" ] || fail "tsuzuri is in $installed already"
 say "Region $region"
@@ -245,16 +253,17 @@ build || { sleep "${RETRY_SECONDS:-60}"; build; }
 
 # ---- The rounds ------------------------------------------------------------
 
-say "Job"
-gcloud run jobs deploy tsuzuri-round --region="$region" --image="$image" \
-  --command=bun --args=run,apps/daemon/src/round.ts \
-  --env-vars-file="$work/settings.yaml" --set-secrets="$secrets" \
-  --service-account="$runner" --cpu=1 --memory=512Mi --max-retries=0 \
-  --task-timeout="$((round_seconds * 2 + 300))s"
+deploy_job() {
+  say "Job"
+  gcloud run jobs deploy tsuzuri-round --region="$region" --image="$image" \
+    --command=bun --args=run,apps/daemon/src/round.ts \
+    --env-vars-file="$work/settings.yaml" --set-secrets="$secrets" \
+    --service-account="$runner" --cpu=1 --memory=512Mi --max-retries=0 \
+    --task-timeout="$((round_seconds * 2 + 300))s"
+}
 
-first=false
-gcloud run services describe tsuzuri --region="$region" >/dev/null 2>&1 || first=true
-if [ "$first" = true ]; then
+if [ -z "$service_in" ]; then
+  deploy_job
   cat >&2 <<'TEXT'
 
 The first round fills the database from the storage and starts fetching. Only one
@@ -266,8 +275,11 @@ TEXT
   [ "$answer" = y ] || fail "nothing has been started; run this again when it is stopped"
   # One that is still at it, because this was stopped while it waited, goes on by
   # itself. A second would end at once and look like a first round that is done.
-  while gcloud run jobs executions list --job=tsuzuri-round --region="$region" \
-    --format='value(status.runningCount)' | grep -q '[1-9]'; do
+  while
+    running=$(gcloud run jobs executions list --job=tsuzuri-round --region="$region" \
+      --format='value(status.runningCount)') || fail "whether a round is running could not be found out"
+    case "$running" in *[1-9]*) ;; *) false ;; esac
+  do
     echo 'A round is running. Waiting for it to end.' >&2
     sleep "${RETRY_SECONDS:-60}"
   done
@@ -330,6 +342,9 @@ gcloud run deploy tsuzuri --region="$region" --image="$image" --port=8787 \
   --service-account="$runner" --cpu=1 --memory=512Mi --min-instances=0 --max-instances=1 \
   --timeout=15m \
   --no-allow-unauthenticated --iap
+# After the service, which does not take a version or settings that it cannot
+# start with. The rounds then go on as they were.
+[ -z "$service_in" ] || deploy_job
 # deploy does this as well, but gives up when the project is new to IAP.
 patiently gcloud run services add-iam-policy-binding tsuzuri --region="$region" \
   --member="serviceAccount:service-$number@gcp-sa-iap.iam.gserviceaccount.com" --role=roles/run.invoker

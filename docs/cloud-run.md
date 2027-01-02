@@ -87,13 +87,13 @@ It makes what is missing and can be started again at any point, so if something 
 
 At the end it prints the address, and the two lines that make the CLI and the MCP server use it.
 
-To go back to the old daemon, pause the schedule (`gcloud scheduler jobs pause tsuzuri-round --location=us-west1`) and start it again. Everything you read in between is in the bucket, and `tsuzuri rebuild` on the old daemon brings it back. If you had to copy a directory, point `TSUZURI_STORAGE` at the bucket from then on.
+To go back to the old daemon, pause the schedule (`gcloud scheduler jobs pause tsuzuri-round --location=us-west1`), wait until `gcloud run jobs executions list --job=tsuzuri-round --region=us-west1` shows nothing running, and start it again. Everything you read in between is in the bucket, and `tsuzuri rebuild` on the old daemon brings it back. If you had to copy a directory, point `TSUZURI_STORAGE` at the bucket from then on.
 
 ## Afterwards
 
 | To | Do |
 | --- | --- |
-| Update | `git pull`, then the same command. It asks for nothing |
+| Update | `git pull`, then the same command. It asks for nothing. Leave labels and subscriptions alone meanwhile: for a moment the old and the new version both answer, and each has its own copy of the list |
 | Change a setting | Edit `cloud-run.env`, then the same command |
 | Change a key | The same command with `--replace-secret <NAME>`, more than once for keys that belong together, like the two of an R2 token. The old version is destroyed |
 | Mend a sign-in page that Google calls invalid | The same command with `--new-sign-in` |
@@ -101,7 +101,7 @@ To go back to the old daemon, pause the schedule (`gcloud scheduler jobs pause t
 | See what a round did | `gcloud run jobs executions list --job=tsuzuri-round --region=us-west1`, and its log in the console |
 | Let somebody else in | `gcloud iap web add-iam-policy-binding --resource-type=cloud-run --service=tsuzuri --region=us-west1 --role=roles/iap.httpsResourceAccessor --member=user:<address>`. They see and change the same as you |
 
-The commands above have the default region in them. The script finds the region by itself after the first time.
+The `gcloud` commands on this page have the default region in them, and mean the project that gcloud is set to: `gcloud config set project <project id>`. The script finds the region by itself after the first time.
 
 To take everything off Google Cloud, delete the project. The articles stay in the bucket.
 

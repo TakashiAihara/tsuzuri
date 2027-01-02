@@ -22,7 +22,9 @@ case "$*" in
   "iap settings set"*) cat "$4" > "$DIR/iap" ;;
   "iap settings get"*) echo "$SIGN_IN" ;;
   "run services list"*) [ -z "$EXISTS" ] || printf 'other\tus-east1\ntsuzuri\t%s\n' "$EXISTS" ;;
-  "run jobs executions list"*) [ -e "$DIR/asked" ] || echo "$RUNNING"; touch "$DIR/asked" ;;
+  "run jobs list"*) [ -z "$JOB" ] || printf 'tsuzuri-round\t%s\n' "$JOB" ;;
+  "run deploy"*) [ -z "$SERVICE_FAILS" ] ;;
+  "run jobs executions list"*) [ -z "$LIST_FAILS" ] || exit 1; [ -e "$DIR/asked" ] || echo "$RUNNING"; touch "$DIR/asked" ;;
   "builds submit ."*) pwd > "$DIR/built" ;;
   "auth print-access-token") echo access-token ;;
   "secrets versions list"*state=ENABLED*) [ -z "$EXISTS" ] || echo 2 ;;
@@ -45,6 +47,8 @@ const SETTINGS = [
   "TSUZURI_STORAGE=s3://news",
   "export AWS_ENDPOINT_URL_S3 = 'https://account.example.com'  ",
   '  EMBEDDING_PROVIDER="openai-compatible" # on Workers AI\r',
+  "EMBEDDING_BASE_URL=https://ai.example.com/v1",
+  "EMBEDDING_MODEL=@cf/baai/bge-m3",
   "CHAT_PROVIDER=none # later",
   "CHAT_MODEL=",
   'USER_AGENT=me "the reader" \\o/',
@@ -83,6 +87,9 @@ async function run(
         EXISTS: "",
         ORGANIZATION: "",
         ROUND_FAILS: "",
+        SERVICE_FAILS: "",
+        LIST_FAILS: "",
+        JOB: "",
         RUNNING: "",
         SIGN_IN: "",
         RETRY_SECONDS: "0",
@@ -125,6 +132,8 @@ test("sets up an empty project without showing a key to anyone", async () => {
     TSUZURI_STORAGE: "s3://news",
     AWS_ENDPOINT_URL_S3: "https://account.example.com",
     EMBEDDING_PROVIDER: "openai-compatible",
+    EMBEDDING_BASE_URL: "https://ai.example.com/v1",
+    EMBEDDING_MODEL: "@cf/baai/bge-m3",
     CHAT_PROVIDER: "none",
     USER_AGENT: 'me "the reader" \\o/',
     FETCH_SECRET_SHOP_ORIGIN: "https://api.example.com/#x",
@@ -184,6 +193,27 @@ test("an update stays in the region that was chosen", async () => {
   expect(moved.output).toContain("in europe-west4 already");
 });
 
+test("a setup that stopped before the service goes on in the same region", async () => {
+  const env = { JOB: "europe-west4", ORGANIZATION: "organization" };
+  const result = await run([...KEYS, "y", ""].join("\n"), { env });
+  expect(result.code).toBe(0);
+  expect(result.calls).not.toContain("us-west1");
+});
+
+test("the rounds stay as they were when the service does not start", async () => {
+  const env = { EXISTS: "us-west1", SERVICE_FAILS: "1", ORGANIZATION: "organization" };
+  const result = await run("", { env });
+  expect(result.code).not.toBe(0);
+  expect(result.calls).not.toContain("run jobs deploy");
+});
+
+test("does not take a question that failed for a no", async () => {
+  const env = { LIST_FAILS: "1", ORGANIZATION: "organization" };
+  const result = await run([...KEYS, "y", ""].join("\n"), { env });
+  expect(result.code).toBe(1);
+  expect(result.calls).not.toContain("jobs execute ");
+});
+
 test("waits for a first round that is still running", async () => {
   const env = { RUNNING: "1", ORGANIZATION: "organization" };
   const result = await run([...KEYS, "y", ""].join("\n"), { env });
@@ -236,9 +266,15 @@ test.each([
   ["a key nothing uses yet", `${SETTINGS}CHAT_API_KEY=hidden\n`, "take CHAT_API_KEY out"],
   ["a key for no site", `${SETTINGS}FETCH_SECRET_X=hidden\n`, "take FETCH_SECRET_X out"],
   ["a setting that is fixed here", `${SETTINGS}LOOPS_ENABLED=true\n`, "take LOOPS_ENABLED out"],
-  ["a line that says nothing", `${SETTINGS}hidden\n`, "line 9 of"],
+  ["a line that says nothing", `${SETTINGS}hidden\n`, "line 11 of"],
   ["the same setting twice", `${SETTINGS}TSUZURI_STORAGE=s3://b\n`, "twice"],
   ["a name for a key that the daemon refuses", "FETCH_SECRET_shop_ORIGIN=https://x\n", "capitals"],
+  [
+    "a provider without a model",
+    `${SETTINGS}CHAT_MODEL=x\n`.replace("=none", "=openai-compatible").replace("CHAT_MODEL=\n", ""),
+    "CHAT_BASE_URL",
+  ],
+  ["an octal number", `${SETTINGS}ROUND_MAX_SECONDS=0300\n`, "ROUND_MAX_SECONDS"],
   ["a path in the bucket", "TSUZURI_STORAGE=s3://news/feeds\n", "nothing behind it"],
   ["a directory for storage", "TSUZURI_STORAGE=file://./data\n", "TSUZURI_STORAGE=s3://"],
 ])("refuses a file with %s before it touches the project", async (_, settings, message) => {
