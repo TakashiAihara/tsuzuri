@@ -52,13 +52,16 @@ $$;
 --
 -- A tsvector holds at most 1 MB and refuses more, which would keep the article
 -- from being stored at all. 100,000 characters stay below that whatever they
--- are, because each begins one gram of at most 8 bytes; the cut is made again here because a key can be longer than its text.
+-- are, because each begins one gram of at most 8 bytes. Their key is up to three
+-- times as long with its marks. Only the few characters that NFKC writes out as
+-- many can make it longer, and those give few different grams; the cut is there
+-- for the time they would take.
 -- Words are cut at 64 characters for the same reason: a lexeme has a limit too.
 CREATE FUNCTION search_vector(key text) RETURNS tsvector
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
 AS $$
 DECLARE
-  body text := left(key, 100000);
+  body text := left(key, 300000);
 BEGIN
   RETURN array_to_tsvector(ARRAY(
     SELECT DISTINCT gram
