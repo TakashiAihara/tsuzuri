@@ -3,13 +3,13 @@ import { describe, expect, test } from "bun:test";
 import { snippetToText } from "./snippet.ts";
 
 describe("snippetToText", () => {
-  test("strips the highlight markup pgroonga adds", () => {
+  test("strips the highlight markup", () => {
     expect(snippetToText('Rust <span class="keyword">1.90</span> released')).toBe(
       "Rust 1.90 released",
     );
   });
 
-  test("decodes the escaping pgroonga applied first", () => {
+  test("decodes the escaping applied before it", () => {
     // Stripping tags alone left these on screen: a title with an ampersand
     // reached the terminal as "&amp;".
     expect(snippetToText("Tom &amp; Jerry")).toBe("Tom & Jerry");

@@ -16,7 +16,7 @@ import {
  * Drizzle mirror of packages/db/migrations/*.sql.
  *
  * The SQL files are the source of truth — they carry the extensions, the
- * pgroonga index and the CHECK constraints that this mirror cannot express.
+ * search functions and the CHECK constraints that this mirror cannot express.
  * schema.test.ts runs the migrations and then queries every table through
  * these definitions, so the two cannot drift silently.
  */
@@ -84,6 +84,7 @@ export const items = pgTable(
 
     contentHtml: text("content_html"),
     summary: text("summary"),
+    imageUrl: text("image_url"),
     searchText: text("search_text").notNull().default(""),
     rawHtmlKey: text("raw_html_key"),
 

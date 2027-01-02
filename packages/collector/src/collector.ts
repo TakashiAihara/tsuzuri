@@ -1,9 +1,9 @@
 import {
   type FetchResult,
-  normalizeItem,
   type Source,
   type SourceKind,
   type SourceStatus,
+  sha256,
 } from "@tsuzuri/core";
 import {
   ITEM_SCHEMA,
@@ -15,7 +15,8 @@ import {
 
 import { createDeadline } from "./deadline.ts";
 import type { Fetcher } from "./fetcher.ts";
-import { registry } from "./registry.ts";
+import { normalizeFetched } from "./normalize-fetched.ts";
+import { registry, sourceFetch } from "./registry.ts";
 
 /** A subscription as the caller passes it in: what fetching it takes. */
 export type CollectorSubscription = {
@@ -39,6 +40,11 @@ export type SubscriptionFetchState = {
   lastError: string | null;
   status: SourceStatus;
   recentIds: string[];
+  /**
+   * Which configuration all of this was found with. Absent for a subscription
+   * that has none, and so for everything saved before there were any.
+   */
+  configHash?: string;
 };
 
 export type CollectorState = {
@@ -65,6 +71,12 @@ export type TickResult = {
 export type TickOptions = {
   /** Ignore nextFetchAt and any backoff. A disabled subscription is still skipped. */
   force?: boolean;
+  /**
+   * Also fetch what falls due within this time. For ticks that are far apart:
+   * a feed that is due a minute after one would otherwise wait for a whole
+   * other gap.
+   */
+  aheadMs?: number;
 };
 
 /** The _runs/<runId>.json record of one flush. */
@@ -143,6 +155,37 @@ function newRunId(at: Date, random: () => number, nonce = 0): string {
   return `${stamp}-${suffix.toString(16).padStart(8, "0")}`;
 }
 
+/** Undefined for no configuration, which is what most subscriptions have. */
+function hashConfig(config: Record<string, unknown>): string | undefined {
+  const text = JSON.stringify(config);
+  return text === "{}" ? undefined : sha256(text).slice(0, 16);
+}
+
+/**
+ * The saved state as it counts under another configuration.
+ *
+ * What the site last sent says nothing any more: with the ETag or the hash of
+ * a body that was read by the old rule, the new one would not be tried until
+ * the site changes. Nor do the failures, which are often why the rule was
+ * changed. The recent ids still do, because those items are stored.
+ */
+function reconfigured(
+  saved: SubscriptionFetchState,
+  configHash: string | undefined,
+): SubscriptionFetchState {
+  const { configHash: _old, ...rest } = saved;
+  return {
+    ...rest,
+    etag: null,
+    lastModified: null,
+    contentHash: null,
+    consecutiveFailures: 0,
+    lastError: null,
+    status: "active",
+    ...(configHash === undefined ? {} : { configHash }),
+  };
+}
+
 function invalidState(): Error {
   return new Error(`invalid ${STATE_KEY}: expected {"version":1,"subscriptions":{...}}`);
 }
@@ -176,14 +219,20 @@ function parseEntry(value: unknown): SubscriptionFetchState | null {
  * Writes _state/collector.json from per-subscription fetch state, only when it
  * is absent. Returns whether it wrote. recentIds starts empty, so each feed's
  * first fetch writes the items it already has once more.
+ *
+ * Where several processes may fetch, `exclusive` runs the writing while none of
+ * them does, or returns false: what another one has fetched must not be lost.
  */
 export async function seedState(
   storage: Storage,
   entries: Record<string, Omit<SubscriptionFetchState, "recentIds">>,
+  exclusive?: (write: () => Promise<boolean>) => Promise<boolean>,
 ): Promise<boolean> {
   // With nothing to seed, the first flush writes the state anyway.
   if (Object.keys(entries).length === 0) return false;
   if ((await storage.get(STATE_KEY)) !== null) return false;
+  // Looks again, now that nobody else writes.
+  if (exclusive) return exclusive(() => seedState(storage, entries));
   const subscriptions: Record<string, SubscriptionFetchState> = {};
   for (const [id, entry] of Object.entries(entries)) {
     subscriptions[id] = { ...entry, recentIds: [] };
@@ -293,9 +342,12 @@ export function createCollector(deps: CollectorDeps) {
     sub: CollectorSubscription,
     state: CollectorState,
     tickStart: Date,
-    force: boolean,
+    { force = false, aheadMs = 0 }: TickOptions,
   ): Promise<FetchOutcome> => {
-    const saved = state.subscriptions[sub.id];
+    const stored = state.subscriptions[sub.id];
+    const configHash = hashConfig(sub.config);
+    const changed = stored !== undefined && stored.configHash !== configHash;
+    const saved = changed ? reconfigured(stored, configHash) : stored;
     const effective = saved?.status ?? sub.status;
 
     // `disabled` is the user's choice and lives on the subscription; the
@@ -310,7 +362,13 @@ export function createCollector(deps: CollectorDeps) {
       effective === "degraded" ||
       (effective === "unsupported" && implementation !== undefined);
     if (!eligible) return { kind: "skip" };
-    if (!force && saved && new Date(saved.nextFetchAt).getTime() > tickStart.getTime()) {
+    // A changed configuration is due at once: somebody is waiting to see it work.
+    if (
+      !force &&
+      !changed &&
+      saved &&
+      new Date(saved.nextFetchAt).getTime() > tickStart.getTime() + aheadMs
+    ) {
       return { kind: "skip" };
     }
 
@@ -325,6 +383,7 @@ export function createCollector(deps: CollectorDeps) {
       lastError: null,
       status: effective,
       recentIds: [],
+      ...(configHash === undefined ? {} : { configHash }),
     };
     // A revived "unsupported" is processed exactly like an active one.
     const base: SubscriptionFetchState =
@@ -351,7 +410,7 @@ export function createCollector(deps: CollectorDeps) {
             lastModified: prev.lastModified,
             contentHash: prev.contentHash,
           },
-          fetch: (url, init) => deps.fetcher(url, { ...init, deadline }),
+          fetch: sourceFetch(sub.kind, deps.fetcher, deadline),
           signal,
         });
         return { kind: "done", result };
@@ -453,15 +512,7 @@ export function createCollector(deps: CollectorDeps) {
 
     // One item that cannot be normalised or serialised is skipped on its own;
     // it stays out of recentIds, so the next fetch tries it again.
-    const normalized = result.items.flatMap((rawItem) => {
-      try {
-        const item = normalizeItem(rawItem, { baseUrl: sub.url, fetchedAt: at });
-        return item === null ? [] : [{ raw: JSON.stringify(rawItem), item }];
-      } catch (error) {
-        console.error(`collect skipped an item from ${sub.url}:`, error);
-        return [];
-      }
-    });
+    const normalized = normalizeFetched(result.items, { baseUrl: sub.url, fetchedAt: at });
 
     // recentIds is rebuilt from the latest fetch alone, so an item still in
     // the feed stays skipped and an item that left it is written again if it
@@ -495,6 +546,7 @@ export function createCollector(deps: CollectorDeps) {
         source_id: sub.id,
         schema_version: ITEM_SCHEMA_VERSION,
         raw: rawItem,
+        image_url: item.imageUrl,
       });
       written += 1;
     }
@@ -519,7 +571,7 @@ export function createCollector(deps: CollectorDeps) {
 
   const tickInner = async (
     subscriptions: CollectorSubscription[],
-    force: boolean,
+    options: TickOptions,
   ): Promise<TickResult> => {
     const state = await loadState();
     const tickStart = now();
@@ -550,7 +602,7 @@ export function createCollector(deps: CollectorDeps) {
         cursor += 1;
         const sub = unique[index];
         if (sub === undefined) continue;
-        outcomes[index] = await runSubscription(sub, state, tickStart, force);
+        outcomes[index] = await runSubscription(sub, state, tickStart, options);
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, unique.length) }, () => worker()));
@@ -640,7 +692,7 @@ export function createCollector(deps: CollectorDeps) {
       tickActive = true;
       return enqueue(async () => {
         try {
-          return await tickInner(subscriptions, options?.force ?? false);
+          return await tickInner(subscriptions, options ?? {});
         } finally {
           tickActive = false;
         }

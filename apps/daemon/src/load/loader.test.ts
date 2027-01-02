@@ -111,6 +111,41 @@ describeIfDb("loader", () => {
       expect(await count("loaded_objects")).toBe(2);
     });
 
+    test("an image_url nothing should open is left out, and the item stays", async () => {
+      await put(KEY_1, [
+        itemRow(ID_A, { image_url: "javascript:alert(1)" }),
+        itemRow(ID_B, { image_url: "https://e\u0000.com/a.png" }),
+      ]);
+      expect(await loader().loadPending()).toMatchObject({ inserted: 2, rejected: 0 });
+      const rows = await handle.sql`SELECT image_url FROM items`;
+      expect(rows.map((row) => row.image_url)).toEqual([null, null]);
+    });
+
+    test("a U+0000 in an image_url does not cost the item either", async () => {
+      await put(KEY_1, [
+        itemRow(ID_A, { image_url: "https://e.com/a\u0000.png" }),
+        itemRow(ID_B, { image_url: "/relative.png" }),
+      ]);
+      expect(await loader().loadPending()).toMatchObject({ inserted: 2, rejected: 0 });
+      const rows = await handle.sql`SELECT image_url FROM items ORDER BY image_url`;
+      expect(rows.map((row) => row.image_url)).toEqual(["https://e.com/a%00.png", null]);
+    });
+
+    test("reads an object written before image_url was a column beside one that has it", async () => {
+      const { image_url: _added, ...before } = ITEM_SCHEMA;
+      await storage.put(KEY_1, writeParquet([itemRow(ID_A)], before));
+      await put(KEY_2, [itemRow(ID_B, { image_url: "https://e.com/b.png" })]);
+
+      const result = await loader().loadPending();
+
+      expect(result).toMatchObject({ inserted: 2, rejected: 0, stoppedAt: null });
+      const rows = await handle.sql`SELECT id, image_url FROM items`;
+      expect(Object.fromEntries(rows.map((r) => [r.id, r.image_url]))).toEqual({
+        [ID_A]: null,
+        [ID_B]: "https://e.com/b.png",
+      });
+    });
+
     test("with nothing in storage it does nothing", async () => {
       expect(await loader().loadPending()).toEqual({
         objects: 0,
@@ -131,6 +166,28 @@ describeIfDb("loader", () => {
 
       expect(result.objects).toBe(1);
       expect(Object.keys(await titles())).toEqual([ID_A].sort());
+    });
+
+    test("out of time, it finishes the object it is at and leaves the rest pending", async () => {
+      await put(KEY_1, [itemRow(ID_A)]);
+      await put(KEY_2, [itemRow(ID_B)]);
+      const time = new AbortController();
+      const cut = createLoader({
+        sql: handle.sql,
+        storage: {
+          ...storage,
+          get: (key) => {
+            time.abort();
+            return storage.get(key);
+          },
+        },
+        log: (m) => logs.push(m),
+        signal: time.signal,
+      });
+
+      expect(await cut.loadPending()).toMatchObject({ objects: 1, stoppedAt: null });
+      expect(logs).toEqual(["out of time; 1 objects wait for the next run"]);
+      expect((await loader().loadPending()).objects).toBe(1);
     });
 
     test("a second run applies nothing", async () => {

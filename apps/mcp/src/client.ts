@@ -1,4 +1,5 @@
 import type { Item, ItemStatePatch, ItemSummary, SearchResponse, Source } from "@tsuzuri/api";
+import type { Authorization, Authorize } from "@tsuzuri/api/authorization";
 
 /**
  * HTTP client for the daemon.
@@ -10,6 +11,8 @@ import type { Item, ItemStatePatch, ItemSummary, SearchResponse, Source } from "
 
 export type ClientOptions = {
   endpoint: string;
+  /** Headers for whatever stands in front of the daemon. */
+  authorize?: Authorize | undefined;
   /** Applied to every request. Agents retry; a hung tool call helps nobody. */
   timeoutMs?: number;
 };
@@ -30,31 +33,77 @@ export type { Item, SearchResponse as SearchResult, Source } from "@tsuzuri/api"
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+async function unlessAborted<T>(signal: AbortSignal, work: Promise<T> | undefined) {
+  if (!work) return undefined;
+  let giveUp: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    giveUp = () => reject(signal.reason);
+    if (signal.aborted) giveUp();
+    else signal.addEventListener("abort", giveUp);
+  });
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    if (giveUp) signal.removeEventListener("abort", giveUp);
+  }
+}
+
 export function createClient(options: ClientOptions) {
   const endpoint = options.endpoint.replace(/\/+$/, "");
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-  async function call<T>(path: string, init?: RequestInit & { signal?: AbortSignal }): Promise<T> {
-    let response: Response;
+  async function send(
+    path: string,
+    init: RequestInit | undefined,
+    signal: AbortSignal,
+    refused?: Authorization,
+  ): Promise<{ response: Response; authorization: Authorization }> {
+    let authorization: Authorization;
     try {
-      response = await fetch(`${endpoint}${path}`, {
+      // Only the wait ends with it: the token may be on its way to others too.
+      authorization = (await unlessAborted(signal, options.authorize?.({ refused }))) ?? {};
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // With the reason, which need not be the command: the caller's time may
+      // have been nearly over before it.
+      throw new DaemonError(
+        signal.aborted
+          ? `gave up waiting for a token from TSUZURI_TOKEN_COMMAND: ${message}`
+          : message,
+      );
+    }
+    try {
+      const response = await fetch(`${endpoint}${path}`, {
         ...init,
         headers: {
           ...(init?.body ? { "content-type": "application/json" } : {}),
+          ...authorization,
           ...init?.headers,
         },
-        // The caller's deadline, when it has one, on top of the per-request
-        // timeout -- a batch of updates has a budget of its own.
-        signal: init?.signal
-          ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
-          : AbortSignal.timeout(timeoutMs),
+        signal,
       });
+      return { response, authorization };
     } catch (error) {
       throw new DaemonError(
         `cannot reach the tsuzuri daemon at ${endpoint}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
+    }
+  }
+
+  async function call<T>(path: string, init?: RequestInit & { signal?: AbortSignal }): Promise<T> {
+    // The caller's deadline, when it has one, on top of the per-request
+    // timeout -- a batch of updates has a budget of its own.
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    let { response, authorization } = await send(path, init, signal);
+    // The token may have run out. A refusal reached nobody, so asking again is
+    // safe for a change as well.
+    if (response.status === 401 && options.authorize) {
+      // Unread, it would hold on to its connection.
+      await response.body?.cancel();
+      ({ response } = await send(path, init, signal, authorization));
     }
 
     const text = await response.text();

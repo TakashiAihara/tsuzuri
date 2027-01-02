@@ -60,6 +60,8 @@ export type Source = z.infer<typeof sourceSchema>;
  * stays as it is.
  */
 export type SourcePatch = {
+  /** The whole rule, not a difference. `{}` takes it away. */
+  config?: Record<string, unknown>;
   /** true stops fetching it and keeps its items; false starts it again. */
   disabled?: boolean;
   /**
@@ -68,6 +70,37 @@ export type SourcePatch = {
    */
   labels?: { add?: string[]; remove?: string[] };
 };
+
+/** What POST /sources takes. */
+export type AddSourceRequest = {
+  url: string;
+  /** `feed` when left out. */
+  kind?: Source["kind"];
+  /** The subscription's rule; see docs/rules.md. */
+  config?: Record<string, unknown>;
+  title?: string;
+  labels?: string[];
+  fetchIntervalSeconds?: number;
+};
+
+/** What POST /sources/preview takes: a subscription as far as it is about fetching. */
+export type PreviewRequest = Pick<AddSourceRequest, "url" | "kind" | "config">;
+
+/** An article as a subscription would deliver it. It is not stored and has no id. */
+export const previewItemSchema = z.strictObject({
+  url: z.string(),
+  title: z.string().nullable(),
+  author: z.string().nullable(),
+  publishedAt: z.string(),
+  /** True when the source gave no date that could be read. */
+  publishedAtEstimated: z.boolean(),
+  summary: z.string().nullable(),
+  imageUrl: z.string().nullable(),
+  contentHtml: z.string().nullable(),
+});
+export type PreviewItem = z.infer<typeof previewItemSchema>;
+export const previewResponseSchema = z.strictObject({ items: z.array(previewItemSchema) });
+export type PreviewResponse = z.infer<typeof previewResponseSchema>;
 
 /**
  * A tag on an article. `by` says whose doing it is: the person's, or a model's
@@ -89,7 +122,7 @@ const listedFields = {
   starredAt: z.string().nullable(),
   /** The subscriptions that carry it, the one it came from first. */
   sourceIds: z.array(z.string()),
-  /** The first picture in the body, for a list that shows one. */
+  /** The picture its subscription names, or else the first one in the body. */
   imageUrl: z.string().nullable(),
   /** By name. */
   tags: z.array(tagOnItemSchema),
@@ -136,6 +169,8 @@ export const itemSchema = z.strictObject({
   publishedAtEstimated: z.boolean(),
   contentHtml: z.string().nullable(),
   summary: z.string().nullable(),
+  /** The picture its subscription names. What a list shows is in `listedFields`. */
+  imageUrl: z.string().nullable(),
   searchText: z.string(),
   rawHtmlKey: z.string().nullable(),
   fetchedAt: z.string(),
@@ -227,7 +262,6 @@ export const embeddingStatusSchema = z.strictObject({
   model: z.string().nullable(),
   dimensions: z.number().nullable(),
   message: z.string().optional(),
-  indexBuilt: z.boolean(),
   reindexing: z.boolean(),
   lastReindexError: z.string().nullable(),
   counts: embeddingCountsSchema,
@@ -534,9 +568,10 @@ export type SuggestionAnswered = z.infer<typeof suggestionAnsweredSchema>;
  * on the next call is what makes a rerun continue rather than repeat: a row
  * written from that instant on is an answer, one written before it is not.
  *
- * `error` is the configuration error that cut the run short, if one did. The
- * counts beside it are what was written before it, so this is an answer rather
- * than a failure the caller has to make sense of.
+ * `error` is what cut the run short, if something did: a configuration error or
+ * the daemon shutting down. The counts beside it are what was written before
+ * it, so this is an answer rather than a failure the caller has to make sense
+ * of.
  */
 export const enrichRunSchema = z.strictObject({
   items: z.number(),

@@ -1,4 +1,6 @@
-/** Strip markup down to the text pgroonga will index. */
+import { capMarks } from "@tsuzuri/core";
+
+/** Strip markup down to the text that is searched. */
 export function toSearchText(
   title: string | null,
   html: string | null,
@@ -10,5 +12,7 @@ export function toSearchText(
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
     .replace(/<[^>]+>/g, " ")
     .replace(/&(?:nbsp|amp|lt|gt|quot|#\d+);/g, " ");
-  return [title ?? "", stripped].join(" ").replace(/\s+/g, " ").trim();
+  return capMarks([title ?? "", stripped].join(" "))
+    .replace(/\s+/g, " ")
+    .trim();
 }

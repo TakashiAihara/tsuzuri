@@ -8,6 +8,7 @@ import {
 } from "@tsuzuri/db";
 
 import { loadConfig } from "../config.ts";
+import { whenFree } from "../lock.ts";
 import { createEmbeddingService } from "./embeddings.ts";
 import { createInterestService, InterestPreconditionError } from "./interest.ts";
 
@@ -99,6 +100,19 @@ describeIfDb("createInterestService", () => {
     }
   });
 
+  test("stop() does not wait for the rebuild of another process", async () => {
+    const { interest } = await ready();
+    await whenFree(handle.sql, "interest", async () => {
+      const rebuild = interest.rebuild().then(
+        () => null,
+        (error: Error) => error,
+      );
+      await Bun.sleep(50);
+      await interest.stop();
+      expect(await rebuild).toBeInstanceOf(Error);
+    });
+  });
+
   /** Bring embeddings up and load the controlled vectors. */
   async function ready(overrides: Record<string, string> = {}) {
     const cfg = config(overrides);
@@ -136,6 +150,16 @@ describeIfDb("createInterestService", () => {
     const status = await interest.status();
     expect(status.active).toBe(true);
     expect(status.builtAt).not.toBeNull();
+  });
+
+  test("two processes that rebuild at once do not get in each other's way", async () => {
+    const { interest } = await ready();
+    const { interest: other } = await ready();
+    for (const id of ["rust-a", "rust-b", "rust-c", "cooking-a"]) await signal(id, "read");
+    for (let i = 0; i < 20; i += 1) {
+      const [one, two] = await Promise.all([interest.rebuild(), other.rebuild()]);
+      expect(one).toEqual(two);
+    }
   });
 
   test("ranks what matches the history above what does not", async () => {

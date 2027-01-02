@@ -1,6 +1,8 @@
 #!/usr/bin/env bun
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
+import { authorizeWith } from "@tsuzuri/api/authorization";
+
 import { createClient } from "./client.ts";
 import { createMcpServer } from "./server.ts";
 
@@ -18,7 +20,9 @@ import { createMcpServer } from "./server.ts";
 
 const endpoint = process.env.TSUZURI_ENDPOINT ?? "http://127.0.0.1:8787";
 
-const server = createMcpServer(createClient({ endpoint }));
+const server = createMcpServer(
+  createClient({ endpoint, authorize: authorizeWith(process.env.TSUZURI_TOKEN_COMMAND) }),
+);
 await server.connect(new StdioServerTransport());
 
 console.error(`tsuzuri MCP server ready, talking to ${endpoint}`);

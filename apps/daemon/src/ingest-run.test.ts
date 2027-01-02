@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { doctorStorageSchema } from "@tsuzuri/api";
+import { doctorStorageSchema, type PreviewResponse, previewResponseSchema } from "@tsuzuri/api";
 import { collectOnce, collectorConfigSchema, type Fetcher } from "@tsuzuri/collector";
 import { sha256 } from "@tsuzuri/core";
 import { createDatabase, migrate } from "@tsuzuri/db";
@@ -29,11 +29,17 @@ const describeIfDb = DATABASE_URL ? describe : describe.skip;
 
 const FEED = "http://127.0.0.1/feeds/animals.xml";
 const BROKEN_FEED = "http://127.0.0.1/feeds/broken.xml";
+const PAGE = "http://127.0.0.1/news/";
 
-type Entry = { slug: string; title: string; pubDate: string };
+type Entry = { slug: string; title: string; pubDate: string; image?: string };
 
 const ENTRIES: Entry[] = [
-  { slug: "alpha", title: "Ferrets of the Andes", pubDate: "Sat, 07 Nov 2026 09:00:00 GMT" },
+  {
+    slug: "alpha",
+    title: "Ferrets of the Andes",
+    pubDate: "Sat, 07 Nov 2026 09:00:00 GMT",
+    image: "/ferret.jpg",
+  },
   { slug: "beta", title: "Numbat migration", pubDate: "Fri, 06 Nov 2026 09:00:00 GMT" },
   { slug: "gamma", title: "Okapi sighting", pubDate: "Thu, 05 Nov 2026 09:00:00 GMT" },
 ];
@@ -44,7 +50,9 @@ function rss(entries: Entry[]): string {
   const items = entries
     .map(
       (e) =>
-        `<item><title>${e.title}</title><link>${postUrl(e.slug)}</link><pubDate>${e.pubDate}</pubDate></item>`,
+        `<item><title>${e.title}</title><link>${postUrl(e.slug)}</link><pubDate>${e.pubDate}</pubDate>${
+          e.image ? `<media:thumbnail url="${e.image}"/>` : ""
+        }</item>`,
     )
     .join("");
   return `<?xml version="1.0"?><rss version="2.0"><channel><title>Animals</title>${items}</channel></rss>`;
@@ -108,6 +116,8 @@ describeIfDb("ingest through the collector and the loader", () => {
   let itemStates: ReturnType<typeof createIngestion>["itemStates"];
   /** Every URL the fake fetcher was asked for, in order. */
   let fetched: string[];
+  /** The HTML at PAGE. */
+  let page: string;
   /** While set, every fetch waits for it before answering. */
   let hold: Promise<void> | null;
 
@@ -115,6 +125,9 @@ describeIfDb("ingest through the collector and the loader", () => {
     fetched.push(String(url));
     if (hold) await hold;
     if (String(url) === BROKEN_FEED) return new Response("down", { status: 500 });
+    if (String(url) === PAGE) {
+      return new Response(page, { headers: { "content-type": "text/html" } });
+    }
     return new Response(rss(ENTRIES), {
       status: 200,
       headers: { "content-type": "application/rss+xml" },
@@ -181,6 +194,7 @@ describeIfDb("ingest through the collector and the loader", () => {
       tagging: ingestion.tagging,
       collector: ingestion.collector,
       loads: ingestion.loads,
+      preview: ingestion.preview,
     });
   }
 
@@ -260,6 +274,29 @@ describeIfDb("ingest through the collector and the loader", () => {
         "Numbat migration",
         "Okapi sighting",
       ]);
+    });
+
+    test("the picture an entry names is on the listing, the article and after a rebuild", async () => {
+      await subscribe(FEED);
+      await ingest();
+      const images = async () => {
+        const { items } = await json<{ items: { id: string; imageUrl: string | null }[] }>(
+          await get("/items?unread=false"),
+        );
+        return items.map((item) => item.imageUrl);
+      };
+      const expected = ["http://127.0.0.1/ferret.jpg", null, null];
+      expect(await images()).toEqual(expected);
+
+      const [first] = await listed();
+      const { item } = await json<{ item: { imageUrl: string | null } }>(
+        await get(`/items/${first?.id}`),
+      );
+      expect(item.imageUrl).toBe("http://127.0.0.1/ferret.jpg");
+
+      await handle.sql`TRUNCATE items, sources, loaded_objects CASCADE`;
+      await post("/rebuild");
+      expect(await images()).toEqual(expected);
     });
 
     test("inserted includes the items a flush inside the tick loaded, not only the request's own flush", async () => {
@@ -902,6 +939,9 @@ describeIfDb("ingest through the collector and the loader", () => {
       ["a label that cannot be stored", { labels: { add: ["a\u0000"] } }],
       ["half a character in a label", { labels: { add: ["\ud800"] } }],
       ["disabled as a string", { disabled: "true" }],
+      ["a rule for a field there is not", { config: { fields: { titel: "x" } } }],
+      ["a rule that is not XPath", { config: { fields: { title: "a[" } } }],
+      ["a rule that cannot be stored", { config: { fields: { author: { template: "\u0000" } } } }],
     ] as const) {
       test(`PATCH with ${name} is a 400 and records nothing`, async () => {
         const id = await subscribe(FEED);
@@ -917,6 +957,9 @@ describeIfDb("ingest through the collector and the loader", () => {
         { url: FEED, labels: [" "] },
         { url: `${FEED}?${"x".repeat(3000)}` },
         { url: `${FEED}?\ud800` },
+        { url: FEED, config: { fields: { title: "a[" } } },
+        { url: FEED, config: [] },
+        { url: FEED, kind: "plugin", config: { a: 1 } },
       ]) {
         expect((await post("/sources", body)).status).toBe(400);
       }
@@ -1019,6 +1062,146 @@ describeIfDb("ingest through the collector and the loader", () => {
       app = build();
       expect((await post("/sources", { url: FEED })).status).toBe(503);
       expect((await get("/sources/export-opml")).status).toBe(503);
+    });
+  });
+
+  describe("a subscription with a rule", () => {
+    const shorter = (pattern: string) => ({
+      fields: { title: { replace: [{ pattern, with: "" }] } },
+    });
+    const titles = async () => (await listed()).map((item) => item.title);
+
+    test("its articles are what the rule makes of them, and a rebuild keeps the rule", async () => {
+      const response = await post("/sources", { url: FEED, config: shorter(" (of|mig|si).*$") });
+      expect(response.status).toBe(201);
+      await ingest();
+      const expected = ["Ferrets", "Numbat", "Okapi"];
+      expect(await titles()).toEqual(expected);
+
+      const sourcesBefore = await json<{ sources: { config: unknown }[] }>(await get("/sources"));
+      expect(sourcesBefore.sources[0]?.config).toEqual(shorter(" (of|mig|si).*$"));
+      await handle.sql`TRUNCATE items, sources, loaded_objects CASCADE`;
+      app = build();
+      await post("/rebuild");
+      expect(await titles()).toEqual(expected);
+      const { sources } = await json<{ sources: { config: unknown }[] }>(await get("/sources"));
+      expect(sources[0]?.config).toEqual(sourcesBefore.sources[0]?.config);
+    });
+
+    test("a page without a feed is read the same way, and one that changed keeps its articles", async () => {
+      page = `<ul>${["a", "b"].map((n) => `<li><a href="${n}">Item ${n}</a><img src="${n}.png">`).join("")}</ul>`;
+      const config = {
+        rows: { type: "xpath", each: "//li" },
+        fields: { url: "a", title: "a", image: "img" },
+      };
+      expect((await post("/sources", { url: PAGE, kind: "rule", config })).status).toBe(201);
+      await ingest();
+      const shown = async () => {
+        const { items } = await json<{
+          items: { url: string; title: string; imageUrl: string }[];
+        }>(await get("/items?unread=false"));
+        return items.map((item) => [item.url, item.title, item.imageUrl]).sort();
+      };
+      const expected = [
+        [`${PAGE}a`, "Item a", `${PAGE}a.png`],
+        [`${PAGE}b`, "Item b", `${PAGE}b.png`],
+      ];
+      expect(await shown()).toEqual(expected);
+
+      page = "<title>New design</title><ol><li>moved</ol>".replaceAll("li", "dd");
+      for (let i = 0; i < 3; i += 1) await ingest();
+      const { sources } = await json<{ sources: Record<string, unknown>[] }>(await get("/sources"));
+      expect(sources).toMatchObject([
+        {
+          kind: "rule",
+          status: "degraded",
+          lastError: 'rows.each (//li) found nothing on the page, whose title is "New design"',
+        },
+      ]);
+      await handle.sql`TRUNCATE items, sources, loaded_objects CASCADE`;
+      app = build();
+      await post("/rebuild");
+      expect(await shown()).toEqual(expected);
+    });
+
+    test("a rule given later is used at the next look, though the feed is not due and the same", async () => {
+      const id = await subscribe(FEED);
+      await ingest();
+      expect((await ingest("")).polled).toBe(0);
+
+      const patched = await send("PATCH", `/sources/${id}`, { config: { fields: { title: "x" } } });
+      expect(patched.status).toBe(200);
+      const body = await ingest("");
+      expect(body.outcomes).toMatchObject([
+        { id, status: "failed", error: "fields.title (x) found nothing in any of 3 rows" },
+      ]);
+      // What is stored stays.
+      expect((await titles()).length).toBe(3);
+
+      const events = await storage.list("events/");
+      await send("PATCH", `/sources/${id}`, { config: { fields: { title: { from: "x" } } } });
+      expect(await storage.list("events/")).toEqual(events);
+      await send("PATCH", `/sources/${id}`, { config: {} });
+      expect((await ingest("")).outcomes).toMatchObject([{ id, status: "fetched" }]);
+    });
+  });
+
+  describe("POST /sources/preview", () => {
+    test("answers with the articles a rule makes, and records nothing", async () => {
+      const response = await post("/sources/preview", {
+        url: FEED,
+        config: { fields: { author: { template: "Zoo" } } },
+      });
+      expect(response.status).toBe(200);
+      const { items } = previewResponseSchema.parse(await json<PreviewResponse>(response));
+      expect(items[0]).toEqual({
+        url: postUrl("alpha"),
+        title: "Ferrets of the Andes",
+        author: "Zoo",
+        publishedAt: "2026-11-07T09:00:00.000Z",
+        publishedAtEstimated: false,
+        summary: null,
+        imageUrl: "http://127.0.0.1/ferret.jpg",
+        contentHtml: null,
+      });
+      expect(items).toHaveLength(3);
+      expect(await storage.list("")).toEqual([]);
+      expect(await count("items")).toBe(0);
+    });
+
+    test("a rule nested without an end is a 400 and no overflow", async () => {
+      const config = `{"a":${"[".repeat(50_000)}${"]".repeat(50_000)}}`;
+      const response = await app.request("/sources/preview", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: `{"url":"${FEED}","config":${config}}`,
+      });
+      expect(response.status).toBe(400);
+      expect(await response.text()).toContain("nested too deep");
+    });
+
+    test("says what is wrong: with the request, with the rule, with the site", async () => {
+      const answer = async (body: unknown) => {
+        const response = await post("/sources/preview", body);
+        return [response.status, (await json<{ error: unknown }>(response)).error];
+      };
+      expect((await answer({ url: "nonsense" }))[0]).toBe(400);
+      expect(await answer({ url: "http://169.254.169.254/" })).toEqual([
+        400,
+        "refusing to fetch: 169.254.169.254 is not a permitted address",
+      ]);
+      expect(await answer({ url: FEED, config: { fields: { title: "a[" } } })).toEqual([
+        400,
+        expect.stringMatching(/fields\.title.*not XPath/),
+      ]);
+      expect(await answer({ url: BROKEN_FEED })).toEqual([422, "HTTP 500"]);
+      expect(fetched).toEqual([BROKEN_FEED]);
+    });
+
+    test("a daemon that does not fetch does not fetch for this either", async () => {
+      app = build(undefined, { COLLECTOR_ENABLED: false });
+      expect((await post("/sources/preview", { url: FEED })).status).toBe(409);
+      expect(fetched).toEqual([]);
     });
   });
 

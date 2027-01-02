@@ -26,11 +26,38 @@ const configSchema = z.object({
   COLLECTOR_ENABLED: z.stringbool().default(true),
 
   /**
+   * Whether this daemon does anything without being asked.
+   *
+   * Off for one that is started on demand and stopped when nobody asks: it
+   * only answers requests, and round.ts, run from a schedule, does the rest.
+   */
+  LOOPS_ENABLED: z.stringbool().default(true),
+
+  /**
+   * How long one round may take. What is left then is done by the next one, so
+   * a large backlog is spread over several instead of costing hours at once.
+   */
+  ROUND_MAX_SECONDS: z.coerce.number().int().positive().default(300),
+
+  /**
+   * How far apart the schedule starts rounds. What falls due in the first half
+   * of the time until the next one is done now rather than a round late.
+   */
+  ROUND_INTERVAL_SECONDS: z.coerce.number().int().positive().default(3600),
+
+  /**
    * Where reads, stars and skips wait until they are written to storage, which
    * is at most once a minute. Local disk, and one that outlives the process:
    * what is in here is not in storage yet.
    */
   SPOOL_DIR: z.string().min(1).default("./spool"),
+
+  /**
+   * Off for a daemon whose disk goes when it does, as in a container that is
+   * started on demand. Reads, stars and skips are then written to storage
+   * before the request is answered, each as an object of its own.
+   */
+  SPOOL_ENABLED: z.stringbool().default(true),
 
   /** Default polling interval for a new subscription. */
   DEFAULT_FETCH_INTERVAL_SECONDS: z.coerce.number().int().min(60).default(3600),

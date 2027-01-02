@@ -27,7 +27,7 @@ These are the ones to be careful with. Each pair is two genuinely different thin
 ### score
 
 - search score is the RRF value a `/search` result carries. It orders one result set and means nothing across queries.
-- text score is PGroonga's per-row relevance, normalised by document length. It exists only as an input to the text arm's rank.
+- text score is how often the terms occur in an article, normalised by its length. It exists only as an input to the text arm's rank.
 - vector distance is cosine distance from pgvector. Lower is closer, which is the opposite direction from every other number here.
 - interest score is how much a given item matches your reading history, independent of any query. Phase P3.
 - Anywhere all four could be meant, use the qualified name.
@@ -61,31 +61,38 @@ These are the ones to be careful with. Each pair is two genuinely different thin
 - canonical URL is the identity form of a URL: scheme forced to https, host lowercased, tracking parameters removed, parameters sorted, trailing slash and fragment dropped. Used only for deduplication.
 - resolved URL is the form actually fetched and linked. It keeps its original scheme, because http-only sites exist and "upgrading" them breaks the fetch. Never use one where the other is meant.
 - content hash is the SHA-256 of a fetched response body, and it is the real change-detection gate. Conditional GET is sent as well, but many servers ignore it and CDNs rewrite ETags.
-- search text is the plain text derived from an article's title and body, and the only column PGroonga indexes. Column `items.search_text`.
+- search text is the plain text derived from an article's title and body, and the only column full-text search looks at. Column `items.search_text`.
 - estimated date marks an item whose `published_at` is the fetch time because the source gave no usable date. Ranking must not treat a guess as breaking news. Column `items.published_at_estimated`.
 - source kind is which implementation handles a subscription: `feed`, `external`, `rule` or `plugin`. Adding one must not require changes outside the source layer.
 - source status is whether a subscription is producing items: `active`, `degraded`, `unsupported`, `disabled`. `unsupported` specifically means nothing is broken and a component the subscription needs is not installed, which is why it is not a failure. `disabled` is the one a person decides: not fetched, items kept. It is recorded with the subscription, while the other three are what the collector found and live in its state.
+- rule is what a person writes to say how a subscription turns what it fetches into items. It is the subscription's configuration, column `sources.config`, recorded with it as an event. The YAML file it is written in is only a way to hand it over. Defined in `packages/core/src/rule.ts`, written up in `docs/rules.md`.
+- row is one piece of what was fetched that becomes one item: an entry of a feed, an element of a page, or a value in the answer of an API. Not a row of a table; where both could be meant, that one is a database row.
+- selector is an expression in a rule that finds a value in a row.
+- secret is a key or password a rule needs and only names. The value is in the environment of whoever fetches, bound to one origin, and is in no event, state or item.
 - event is one recorded action of a person, appended to storage: subscribing, changing a subscription, unsubscribing, setting or taking back a mark on an item, or anything about tags. Not a log line. What is subscribed to, marked and tagged is the fold of these events, and the `sources`, `item_state`, `tags` and `tag_decisions` tables are derived from it.
 - mark is what a person says about an item: read, starred, skipped. Each is on or off, independently of the others, and when it is on it has the time it was set. Columns `read_at`, `starred_at` and `skipped_at` of `item_state`. "Mark" is not used for a tag or a label.
+- round is one run of everything the daemon otherwise does in loops: fetch, load, embed, cluster, score, enrich. `apps/daemon/src/round.ts`.
 - item state is all the marks of one person on one item. Table `item_state`.
 - journal is the part of the daemon that records one kind of action: into the spool, into PostgreSQL to be shown, and into storage. There is one for marks and one for tags.
-- spool is the local file where the events of a journal wait until they are written to storage. An event is in the spool before the request that made it is answered. Directory `SPOOL_DIR`.
+- spool is the local file where the events of a journal wait until they are written to storage. An event is in the spool before the request that made it is answered. Directory `SPOOL_DIR`. With `SPOOL_ENABLED=false` there is none, and an event is in storage before the request is answered.
 
 ## Embeddings
 
 - embedding is a fixed-length vector representing an article's meaning. Two articles about the same thing have vectors close together, which is what makes paraphrase searchable. Table `item_embeddings`.
-- dimension is the length of that vector: the model's native width, or the narrower width it was asked for. pgvector fixes it in the column definition, which is the root of every constraint below, and indexes at most 2,000 of them.
+- dimension is the length of that vector: the model's native width, or the narrower width it was asked for. pgvector fixes it in the column definition, which is the root of every constraint below.
 - active model is the one embedding model an instance is using. There is exactly one, recorded in `embedding_model`. Vectors from two models must never share a column, even when their dimensions happen to match, because the spaces are unrelated and distances between them are meaningless.
 - backfill is embedding items that have no vector yet. It is incremental, resumable, and destroys nothing. An item needs backfilling exactly when it has no row in `item_embeddings`, so newly ingested items are picked up without any queue.
-- reindex is switching the active model: drop the index, clear the vectors, change the dimension, backfill, rebuild. It destroys every existing vector by definition. `tsuzuri reindex --embedding-model <name>`.
+- reindex is switching the active model: clear the vectors, change the dimension, backfill. It destroys every existing vector by definition. `tsuzuri reindex --embedding-model <name>`.
 - The distinction matters at the command line. The daemon backfills on its own, continuously, so `tsuzuri reindex` with no flag only reports how far along it is; `tsuzuri reindex --embedding-model` rebuilds. One is safe to run at any time and the other destroys every vector.
 
 ## Search
 
 - hybrid search is one query answered by two independent retrievers whose results are fused. Neither is a fallback for the other.
-- text arm is the PGroonga side. It finds exact strings, which is what proper nouns and product names need.
+- text arm is the full-text side. It finds exact strings, which is what proper nouns and product names need.
+- search key is the form in which texts and terms are compared: NFKC, lower case, with a mark on both sides of every word. SQL function `search_key`.
+- gram is what the index stores of a key: a whole word, or two neighbouring characters where the script has no spaces. The index names candidates by their grams; whether an article matches is decided by looking for the term in its key.
 - vector arm is the pgvector side. It finds things that mean the same, which is what paraphrase needs.
-- RRF, Reciprocal Rank Fusion, combines the two arms by rank rather than by score, as `sum(1 / (k + rank))` with `k = 60`. Rank rather than score because PGroonga's numbers and pgvector's distances are not on comparable scales and never will be.
+- RRF, Reciprocal Rank Fusion, combines the two arms by rank rather than by score, as `sum(1 / (k + rank))` with `k = 60`. Rank rather than score because counts and pgvector's distances are not on comparable scales and never will be.
 - rank is an arm's ordinal position, one-based. score is that arm's raw number. RRF consumes ranks; scores only produce them.
 - candidate depth is how many rows each arm contributes to fusion before the final limit is applied. Larger than the requested limit, because an item ranked poorly by one arm and well by the other must still be reachable.
 - text-only mode is a search running with the vector arm withdrawn, because no model is configured, the configured model does not match the stored one, or the query could not be embedded. Responses say which.

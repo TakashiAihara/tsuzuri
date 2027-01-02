@@ -1,20 +1,11 @@
 /**
- * Turning what someone typed into something PGroonga will answer.
+ * Turning what someone typed into the terms to look for.
  *
- * Two measured facts about PGroonga shape everything here:
- *
- *   A space-separated query is an implicit AND. `Rust 機械学習` matches only
- *   documents containing both, so a natural-language question -- which is
- *   exactly how an agent phrases a search -- returns nothing once it has more
- *   than a couple of words.
- *
- *   The relevance score is term frequency. Not BM25: no length normalisation
- *   and no inverse document frequency, just how many times the term occurs.
- *
- * Taken together they decide the strategy. Terms are joined with OR so recall
- * survives, and the precision that AND would have given comes back through
- * ranking instead: a document matching three of the query's terms accumulates
- * more term frequency than one matching a single term, so it sorts higher
+ * Terms are joined with OR. Requiring all of them would leave a natural-language
+ * question -- which is exactly how an agent phrases a search -- without results
+ * once it has more than a couple of words. The precision that AND would have
+ * given comes back through ranking: an article with three of the query's terms
+ * counts more occurrences than one with a single term, so it sorts higher
  * without anything being excluded.
  */
 
@@ -30,21 +21,35 @@ export const MAX_SEARCH_TERMS = 32;
  * Split a query into the terms that will be OR'd together.
  *
  * Splitting on whitespace only. CJK gets no special treatment on purpose:
- * `機械学習の論文` stays one term, and PGroonga segments it internally into a
- * phrase match, which is the behaviour a Japanese substring query wants. Trying
- * to segment it here would mean shipping a tokeniser to second-guess the one in
- * the database.
+ * `機械学習の論文` stays one term and is looked for as it stands, which is the
+ * behaviour a Japanese substring query wants.
  *
- * The result is raw user text. It must be escaped before it reaches a query,
- * which happens in SQL via pgroonga_query_escape() -- the escaping rules belong
- * to PGroonga's version, not to a copy of them maintained here.
+ * The result is literal text. Folding it to the form articles are compared in
+ * is the database's work, search_key(), so that both sides get the same.
  */
 export function searchTerms(input: string): string[] {
-  return input
+  return capMarks(input)
     .trim()
     .split(/\s+/)
     .filter((term) => term.length > 0)
     .slice(0, MAX_SEARCH_TERMS);
+}
+
+/**
+ * Leave at most 30 combining marks on a character.
+ *
+ * No writing has more, but a page can: putting them in order, which comparing
+ * texts begins with, takes time by the square of how many there are. 40,000 on
+ * one character kept PostgreSQL busy for seven seconds.
+ *
+ * The four characters named here are no marks yet: NFKC, which search_key()
+ * applies, makes them begin with one.
+ */
+export function capMarks(text: string): string {
+  return text.replace(
+    /([\p{M}\u0E33\u0EB3\uFF9E\uFF9F]{30})[\p{M}\u0E33\u0EB3\uFF9E\uFF9F]+/gu,
+    "$1",
+  );
 }
 
 /**
@@ -65,7 +70,7 @@ export const RRF_K = 60;
  * the intended behaviour is worth more than a comment claiming it.
  *
  * By rank rather than by score, which is the whole point of RRF here:
- * PGroonga's term counts and pgvector's cosine distances are not on comparable
+ * term counts and pgvector's cosine distances are not on comparable
  * scales, and no amount of normalisation would make them so.
  */
 export function reciprocalRankFusion(

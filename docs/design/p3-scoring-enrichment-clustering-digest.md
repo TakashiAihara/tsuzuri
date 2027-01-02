@@ -30,7 +30,7 @@ Terms used here are defined in `docs/glossary.md`, which is the authority when a
 These are settled and not reopened here:
 
 - AI is opt-in. There is no default chat model, exactly as there is no default embedding model, and the reader works fully with neither configured.
-- PGroonga is a hard dependency; managed PostgreSQL is unsupported.
+- PGroonga is a hard dependency; managed PostgreSQL is unsupported. (No longer: see [serverless.md](serverless.md).)
 - One embedding model per instance. Everything in this phase that touches vectors inherits that, including the interest profile and the cluster join.
 - MCP list responses never carry article body text. The `digest` tool arriving here is a list response and obeys it.
 - MIT licence, English documentation.
