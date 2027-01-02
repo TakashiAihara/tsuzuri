@@ -33,6 +33,7 @@ export type LoadRow = {
   publishedAtEstimated: boolean;
   contentHtml: string | null;
   summary: string | null;
+  imageUrl: string | null;
   searchText: string;
   fetchedAt: Date;
   sourceId: string;
@@ -98,16 +99,17 @@ export async function applyItemObject(
         INSERT INTO items (
           id, url, canonical_url, title, author, guid,
           published_at, published_at_estimated, content_html, summary,
-          search_text, fetched_at
+          image_url, search_text, fetched_at
         )
         SELECT id, url, canonical_url, title, author, guid,
                published_at, published_at_estimated, content_html, summary,
-               search_text, fetched_at
+               image_url, search_text, fetched_at
         FROM jsonb_to_recordset(${jsonb(tx, itemRows.map(itemRecord))}::jsonb)
           AS t(
             id text, url text, canonical_url text, title text, author text,
             guid text, published_at timestamptz, published_at_estimated boolean,
-            content_html text, summary text, search_text text, fetched_at timestamptz
+            content_html text, summary text, image_url text, search_text text,
+            fetched_at timestamptz
           )
         ON CONFLICT (id) DO NOTHING
         RETURNING id
@@ -215,6 +217,7 @@ function itemRecord(row: LoadRow) {
     published_at_estimated: row.publishedAtEstimated,
     content_html: row.contentHtml,
     summary: row.summary,
+    image_url: row.imageUrl,
     search_text: row.searchText,
     fetched_at: row.fetchedAt.toISOString(),
   };

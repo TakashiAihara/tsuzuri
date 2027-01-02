@@ -20,6 +20,7 @@ describe("ITEM_SCHEMA", () => {
       ["source_id", "STRING"],
       ["schema_version", "INT32"],
       ["raw", "STRING"],
+      ["image_url", "STRING"],
     ]);
   });
 
@@ -45,6 +46,7 @@ describe("ItemRow", () => {
       source_id: "feed-a",
       schema_version: 1,
       raw: '{"url":"https://example.com/posts/a"}',
+      image_url: "https://example.com/a.png",
     };
     expect(await readParquet(writeParquet([row], ITEM_SCHEMA))).toEqual([row]);
   });
@@ -65,6 +67,7 @@ describe("ItemRow", () => {
       source_id: "feed-a",
       schema_version: 1,
       raw: null,
+      image_url: null,
     };
     expect(await readParquet(writeParquet([row], ITEM_SCHEMA))).toEqual([row]);
   });

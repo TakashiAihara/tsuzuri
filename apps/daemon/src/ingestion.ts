@@ -1,4 +1,10 @@
-import { createCollector, type Fetcher } from "@tsuzuri/collector";
+import {
+  createCollector,
+  type Fetcher,
+  type PreviewResult,
+  previewSubscription,
+} from "@tsuzuri/collector";
+import type { Subscription } from "@tsuzuri/core";
 import type { Storage } from "@tsuzuri/store";
 import type postgres from "postgres";
 
@@ -88,5 +94,15 @@ export function createIngestion(deps: IngestionDeps) {
     },
   });
 
-  return { subscriptions, itemStates, collector, loads };
+  /** What a subscription would deliver, fetched now and recorded nowhere. */
+  const preview = (
+    subscription: Pick<Subscription, "url" | "kind" | "config">,
+  ): Promise<PreviewResult> =>
+    previewSubscription(subscription, {
+      fetcher: deps.fetcher,
+      timeoutMs: deps.config.FETCH_TIMEOUT_MS,
+      signal: deps.signal,
+    });
+
+  return { subscriptions, itemStates, collector, loads, preview };
 }
