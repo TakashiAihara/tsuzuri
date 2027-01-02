@@ -1,4 +1,5 @@
 import type { ItemsTarget, TagOperation, TagRef } from "@tsuzuri/api";
+import { MAX_TAGGED_AT_ONCE } from "@tsuzuri/api/limits";
 
 import { t } from "../i18n.ts";
 import { api, Refusal } from "./client.ts";
@@ -29,9 +30,13 @@ async function lookAgain(): Promise<void> {
   const asked = now();
   for (const id of ids) looking.set(id, asked);
   // What is shown is a moment old if this fails, and right again with the next list.
-  const answer = await api.tagsOf([...new Set(ids)]).catch(() => null);
-  if (answer) showTags(ids, answer.tags, asked);
-  for (const id of ids) if (looking.get(id) === asked) looking.delete(id);
+  const each = [...new Set(ids)];
+  for (let from = 0; from < each.length; from += MAX_TAGGED_AT_ONCE) {
+    const some = each.slice(from, from + MAX_TAGGED_AT_ONCE);
+    const answer = await api.tagsOf(some).catch(() => null);
+    if (answer) showTags(some, answer.tags, asked);
+    for (const id of some) if (looking.get(id) === asked) looking.delete(id);
+  }
 }
 
 // A page of a list may have been on its way while the tags were changed.

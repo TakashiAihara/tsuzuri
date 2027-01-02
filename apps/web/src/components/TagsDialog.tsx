@@ -13,10 +13,18 @@ import { Dialog } from "../ui/dialog.tsx";
 
 /** Rename, merge and delete tags. Each can be taken back, so none asks first. */
 export function TagsDialog(props: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  return (
+    <Dialog {...props} title={t.manageTags} shows="tags">
+      <Lines />
+    </Dialog>
+  );
+}
+
+function Lines() {
   const { data: tags = [] } = useQuery(tagsQuery);
   const [editing, setEditing] = useState<{ id: string; what: "rename" | "merge" } | null>(null);
   return (
-    <Dialog {...props} title={t.manageTags} shows="tags">
+    <>
       {tags.length === 0 && (
         <p className="px-5 pb-5 text-muted-foreground text-sm">{t.noTagsToManage}</p>
       )}
@@ -31,7 +39,7 @@ export function TagsDialog(props: { open: boolean; onOpenChange: (open: boolean)
           ),
         )}
       </ul>
-    </Dialog>
+    </>
   );
 }
 

@@ -983,7 +983,8 @@ describe("tags", () => {
     await shows("Only a search of up to 32 words can be picked as a whole.");
   });
 
-  test("a name of which nothing is left is not offered", async () => {
+  test("a name of which nothing is left is neither offered nor any tag there is", async () => {
+    await tag("Rust", 5);
     visit("/ui/");
     await shows("Article 0");
     await press("n");

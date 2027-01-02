@@ -104,8 +104,9 @@ function Choices({ on }: { on: TagSubject }) {
 
 /** Those whose name has the text in it: first the one that is it, then those that begin with it. */
 function matching(tags: readonly Tag[], text: string): readonly Tag[] {
+  if (text === "") return tags;
   const key = tagKey(text);
-  if (key === null) return tags;
+  if (key === null) return [];
   const rank = (tag: Tag) => {
     const name = tagKey(tag.name) ?? "";
     return name === key ? 0 : name.startsWith(key) ? 1 : name.includes(key) ? 2 : 3;
