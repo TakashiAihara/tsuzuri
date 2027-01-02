@@ -32,12 +32,15 @@ class FakeObserver {
     watchers.add(this);
   }
   observe(element: Element): void {
+    // Also after disconnect(), as in a browser.
+    watchers.add(this);
     this.watched.add(element);
   }
   unobserve(element: Element): void {
     this.watched.delete(element);
   }
   disconnect(): void {
+    this.watched.clear();
     watchers.delete(this);
   }
 }

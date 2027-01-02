@@ -12,9 +12,9 @@ import {
 } from "react";
 
 import { cn } from "../cn.ts";
-import { glance, keepGlances, marks, stillGlanced, takeBackGlances } from "../data/marks.ts";
+import { countGlances, glance, keepGlances, marks, takeBackGlances } from "../data/marks.ts";
 import type { ReaderItem } from "../data/queries.ts";
-import { giveUp, isGuess, measure, shapes } from "../data/shapes.ts";
+import { giveUp, isGuess, measure, patienceFor, shapes } from "../data/shapes.ts";
 import { useStore } from "../data/store.ts";
 import { standBy } from "../data/undo.ts";
 import { locale, t } from "../i18n.ts";
@@ -62,7 +62,7 @@ export function PictureWall(props: {
   const holdUp = placed < wanted ? items[placed]?.imageUrl : null;
   useEffect(() => {
     if (!holdUp) return;
-    const timer = setTimeout(() => giveUp(holdUp), PATIENCE_MS);
+    const timer = setTimeout(() => giveUp(holdUp), patienceFor(holdUp));
     return () => clearTimeout(timer);
   }, [holdUp]);
 
@@ -103,14 +103,10 @@ export function PictureWall(props: {
     return () => observer.disconnect();
   }, [isWaiting, hasMore, wanted]);
 
-  const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
-  const onSeen = (ids: string[]) => {
-    setSeen((before) => new Set([...before, ...ids]));
-    glance(items.filter((item) => ids.includes(item.id)));
-  };
+  const onSeen = (ids: string[]) => glance(items.filter((item) => ids.includes(item.id)));
   const onShown = useSightings(onSeen, props.isCovered);
   useStore(marks);
-  const toTakeBack = stillGlanced(seen).length;
+  const toTakeBack = countGlances();
   const canTakeBack = toTakeBack > 0;
   useEffect(() => (canTakeBack ? standBy(takeBackGlances) : undefined), [canTakeBack]);
   useEffect(() => {
@@ -119,7 +115,9 @@ export function PictureWall(props: {
   }, []);
 
   return (
-    <div className="p-2 md:p-4">
+    // Always longer than the screen: with a scrollbar that comes and goes the
+    // columns would be of one width and then of another.
+    <div className="min-h-dvh p-2 md:p-4" inert={props.isCovered}>
       <ul ref={ref} className="relative [overflow-anchor:none]" style={{ height: wall.height }}>
         {items.slice(0, placed).flatMap((item, index) => {
           const box = wall.boxes[index];
@@ -172,8 +170,6 @@ export function PictureWall(props: {
 
 /** How many more are fetched at a time. */
 const AHEAD = 30;
-/** How long one picture may hold up the ones behind it. */
-const PATIENCE_MS = 3_000;
 /** For an article that has only words. */
 const TEXT_SHAPE = 0.8;
 const CAPTION_REM = 1.75;
@@ -300,17 +296,34 @@ function useWidth(ref: RefObject<HTMLElement | null>): number {
   return width;
 }
 
-/** When everything was laid out again, scroll to where the reader was. */
+/**
+ * When everything was laid out again, scroll to where the reader was. That is
+ * noted as the page scrolls: by the time the new wall is there, a shorter one
+ * has already moved it.
+ */
 function useSamePlace(ref: RefObject<HTMLElement | null>, wall: Wall, how: string): void {
   const last = useRef({ wall, how });
+  /** How much of the wall is above what can be seen of it. */
+  const above = useRef(0);
+  const measureAbove = useCallback(() => {
+    const bar = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+    return ref.current ? bar - ref.current.getBoundingClientRect().top : 0;
+  }, [ref]);
+  useEffect(() => {
+    const note = () => {
+      above.current = measureAbove();
+    };
+    note();
+    window.addEventListener("scroll", note, { passive: true });
+    return () => window.removeEventListener("scroll", note);
+  }, [measureAbove]);
   useLayoutEffect(() => {
     const before = last.current;
     last.current = { wall, how };
-    if (before.how === how || !ref.current) return;
-    const bar = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
-    const shift = shiftBetween(before.wall, wall, bar - ref.current.getBoundingClientRect().top);
-    if (shift !== 0) window.scrollBy({ top: shift });
-  }, [ref, wall, how]);
+    if (before.how === how || above.current <= 0) return;
+    const wanted = above.current + shiftBetween(before.wall, wall, above.current);
+    window.scrollBy({ top: wanted - measureAbove() });
+  }, [wall, how, measureAbove]);
 }
 
 /**
@@ -342,7 +355,11 @@ function useSightings(onSeen: (ids: string[]) => void, isPaused: boolean) {
     );
     for (const element of waiting.current.keys()) current.observe(element);
     observer.current = current;
-    return () => current.disconnect();
+    return () => {
+      current.disconnect();
+      // One that is told to watch again after this would do so.
+      observer.current = null;
+    };
   }, [isPaused]);
   return useCallback((element: Element, id: string) => {
     waiting.current.set(element, id);
@@ -350,5 +367,8 @@ function useSightings(onSeen: (ids: string[]) => void, isPaused: boolean) {
   }, []);
 }
 
-/** How much of a picture shows, each time it passes one of these. */
-const STEPS = Array.from({ length: 21 }, (_, n) => n / 20);
+/**
+ * How much of a picture shows, each time it passes one of these. The small ones
+ * are for pictures of which a whole screen is only a small part.
+ */
+const STEPS = [0.01, 0.02, 0.03, 0.04, ...Array.from({ length: 21 }, (_, n) => n / 20)];

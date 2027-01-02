@@ -119,6 +119,9 @@ export function ReadingList(props: {
    * address has followed, the article that is being left is still the open one.
    */
   const goal = useRef<Goal | null>(openId ? { id: openId, isOpen: true, hadFocus: false } : null);
+  /** The wall lies under the article, and is not to move for one that is in sight on it. */
+  const isUnderneath = (to: Goal, row: HTMLElement) =>
+    mode === "pictures" && !to.isStep && isInSight(row);
   const wasOpen = useRef(false);
   const wasAlone = useRef(false);
 
@@ -193,9 +196,15 @@ export function ReadingList(props: {
   const step = async (by: 1 | -1, arrive: (item: ReaderItem) => void) => {
     const isRepeat = isHeld();
     let list = items;
-    const { id } = where();
+    const { id, isOpen } = where();
     const from = list.findIndex((item) => item.id === id);
     let target = list[from < 0 ? (by === 1 ? 0 : -1) : from + by];
+    // A wall is scrolled through, and the keys go on from where it is by now.
+    if (mode === "pictures" && !isOpen && by === 1) {
+      const shown = [...document.querySelectorAll<HTMLElement>("li[data-item]")].filter(isInSight);
+      const first = list.find((item) => item.id === shown[0]?.dataset.item);
+      if (first && !shown.some((row) => row.dataset.item === id)) target = first;
+    }
     if (!target && by === 1 && hasMore) {
       // Keys come faster than pages.
       if (going.current) return;
@@ -216,7 +225,7 @@ export function ReadingList(props: {
     // Beside an open article the list moves on its own; within one it cannot.
     close();
     moveTo(item.id);
-    goal.current = { id: item.id, isOpen: false, hadFocus: false };
+    goal.current = { id: item.id, isOpen: false, isStep: true, hadFocus: false };
     toldEnd.current = 0;
   };
 
@@ -241,7 +250,9 @@ export function ReadingList(props: {
     );
     if (!row) return;
     goal.current = null;
-    row.scrollIntoView({ block: to.isOpen && !isApart ? "start" : "nearest" });
+    if (!isUnderneath(to, row)) {
+      row.scrollIntoView({ block: to.isOpen && !isApart ? "start" : "nearest" });
+    }
     if (to.isOpen && mode === "column") window.scrollTo({ top: 0 });
     // What had the focus is no longer there, and a screen reader would start
     // over from the top of the page.
@@ -308,6 +319,7 @@ export function ReadingList(props: {
     },
     pageDown: () => {
       const { id, isOpen } = where();
+      if (!isOpen && mode === "pictures" && items.length > 0) return pageBy(1);
       if (!isOpen) {
         const start = here() ?? items[0];
         return start ? open(start) : goOn();
@@ -466,9 +478,18 @@ type Goal = {
   id: string;
   /** Open, and to be read from its top; or a row, which only has to be in sight. */
   isOpen: boolean;
+  /** Stepped to without opening it, so it has to be in sight as a whole. */
+  isStep?: boolean;
   /** The keyboard's focus was in what this takes the place of. */
   hadFocus: boolean;
 };
+
+/** Whether any of it is on the screen, below the bar. */
+function isInSight(row: HTMLElement): boolean {
+  const { top, bottom } = row.getBoundingClientRect();
+  const bar = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+  return bottom > bar && top < window.innerHeight;
+}
 
 function isFocusWithin(...ids: (string | null)[]): boolean {
   const entry = document.activeElement?.closest("[data-item]")?.getAttribute("data-item");
@@ -503,8 +524,14 @@ function Over(props: {
   onClose: () => void;
 }) {
   const { item } = props;
+  const ref = useRef<HTMLDivElement>(null);
+  // Or the arrow keys would scroll the page under it.
+  useLayoutEffect(() => {
+    ref.current?.querySelector<HTMLElement>("[data-article]")?.focus({ preventScroll: true });
+  }, []);
   return (
     <div
+      ref={ref}
       data-over=""
       data-open=""
       data-item={item.id}

@@ -1263,6 +1263,62 @@ describe("a wall of pictures", () => {
     expect(isUnread(2)).toBe(false);
   });
 
+  test("one that loads under an open article was not seen, and is once that is closed", async () => {
+    visit("/ui/");
+    await arriveAll();
+    await press("j");
+    await shows("Body of Article 0");
+    await load(2);
+    await see(2);
+    expect(isUnread(2)).toBe(true);
+    await press("Escape");
+    await eventually(() => expect(Boolean(document.querySelector("[data-over]"))).toBe(false));
+    await see(2);
+    expect(isUnread(2)).toBe(false);
+  });
+
+  test("an open article has the focus, and what is under it cannot get it", async () => {
+    visit("/ui/");
+    await arriveAll();
+    await press("j");
+    await shows("Body of Article 0");
+    expect(document.activeElement?.hasAttribute("data-article")).toBe(true);
+    expect(Boolean(tile(1)?.closest("[inert]"))).toBe(true);
+    await press("Escape");
+    await eventually(() => expect(Boolean(tile(1)?.closest("[inert]"))).toBe(false));
+    expect(document.activeElement?.closest("li")?.dataset.item).toBe(daemon.items[0]?.id);
+  });
+
+  test("what can be taken back is what passed by since the wall was opened", async () => {
+    visit("/ui/");
+    await arriveAll();
+    for (const n of [0, 1]) await load(n);
+    await see(0);
+    await testing.screen.findByRole("button", { name: "Make 1 unread again" });
+    await press("1");
+    await press("6");
+    await eventually(() => expect(Boolean(tile(1))).toBe(true));
+    for (const n of [0, 1]) await load(n);
+    await see(0);
+    expect(Boolean(testing.screen.queryByRole("button", { name: /unread again/ }))).toBe(false);
+    await see(1);
+    const button = await testing.screen.findByRole("button", { name: "Make 1 unread again" });
+    await testing.act(async () => button.click());
+    await shows("Unread again.");
+    expect(readOnes()).toEqual([0]);
+  });
+
+  test("pictures that never come are given up together", async () => {
+    visit("/ui/");
+    await eventually(() => expect(screen.pictures.size).toBe(5));
+    screen.pictures.get(address(0))?.arrive();
+    await eventually(() => expect(Boolean(tile(0))).toBe(true));
+    expect(Boolean(tile(1))).toBe(false);
+    // The first after three seconds, and those behind it have had theirs by then.
+    await testing.act(() => Bun.sleep(3_200));
+    expect([1, 2, 3, 4, 5].map((n) => Boolean(tile(n)))).toEqual([true, true, true, true, true]);
+  });
+
   test("a refresh has only what was not seen", async () => {
     visit("/ui/");
     await arriveAll();

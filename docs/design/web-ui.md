@@ -61,9 +61,10 @@ What a tag is and what "all" means is in [tags.md](tags.md). Here is how it is d
 For a feed of pictures, such as the results of a picture search: what is new is looked through from top to bottom, and opening something is the exception.
 
 - Every picture has its own shape. They stand in columns of one width, two on a phone, and the next one always goes to the shortest column.
-- What is being looked at does not move. No feed says what shape a picture has, so a picture gets its place when its shape is known, in the order of the list, and keeps it (`src/reading/wall.ts`). They are fetched 30 at a time, ahead of the reader. One that takes longer than three seconds while others wait behind it gets a place of a usual shape and is fitted into that.
-- An article opens over the wall, its picture first. In between the pictures it would push them apart.
+- What is being looked at does not move. No feed says what shape a picture has, so a picture gets its place when its shape is known, in the order of the list, and keeps it (`src/reading/wall.ts`). They are fetched 30 at a time, ahead of the reader. When nothing has arrived for three seconds, those that hold up the others get places of a usual shape and are fitted into them.
+- An article opens over the wall, its picture first. In between the pictures it would push them apart. `Space` scrolls the wall when none is open, and `J` and `N` begin with what is in sight.
 - An article without a picture, or with one that cannot be shown, is a tile with its title and first words.
+- When the columns change, because the window or a setting did, the page scrolls to what was at the top of the screen.
 
 What counts as read:
 
@@ -71,7 +72,7 @@ What counts as read:
 - Nothing fades or vanishes while it is looked at. The next time the unread list is fetched it has only what is new.
 - It happens once per picture for as long as the list is on the page. What the reader makes unread again stays so, although it is still on the screen.
 - A button says how many were read this way since the list was opened and makes them unread again, without those that were opened. So does `Z`, while it has nothing else to take back: what goes on by itself must not get in the way of undoing what was done on purpose.
-- Such a read is recorded as a glance (`docs/glossary.md`). Interest scoring does not learn from glances. A hundred pictures go by for one that is opened, and the one says what the reader likes. Opening one that was glanced at makes it a read like any other.
+- Such a read is recorded as a glance (`docs/glossary.md`). The interest profile is not built from glances. A hundred pictures go by for one that is opened, and the one says what the reader likes. Only where a ranked list makes room for the subscriptions that are read least do glances count: one that is looked through is not being missed. Opening one that was glanced at makes it a read like any other.
 - Glances are sent together every five seconds, and before anything else that is sent or a list that is fetched. Each change would otherwise be an object in storage for an installation without a disk (`SPOOL_ENABLED=false` in [serverless.md](serverless.md)). A tab that is closed loses at most those five seconds, and then they are unread.
 
 ## Keys (target feature 5)

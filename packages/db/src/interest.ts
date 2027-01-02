@@ -502,6 +502,9 @@ export type ExplorationOptions = {
  * been reading rather than by score. Deterministic -- least-read subscription
  * first, then most recent -- because a randomised timeline reshuffles on every
  * refresh and cannot be tested.
+ *
+ * Glances count as reads here: a subscription whose pictures are looked through
+ * is not one that is being missed.
  */
 export async function explorationCandidates(
   sql: postgres.Sql,

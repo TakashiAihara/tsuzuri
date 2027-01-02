@@ -196,20 +196,24 @@ test("a wall of pictures is read by looking at it", async ({ page }) => {
   expect(after).toMatchObject(before);
   await picture(page, "pictures-scrolled");
 
-  // An article lies over the wall, which is where it was when it closes.
+  // An article lies over the wall, which is where it was when it closes, also
+  // when its picture is cut off by the edge of the screen.
   const at = await page.evaluate(() => window.scrollY);
   const middle = await page.evaluate(() => {
     const found = [...document.querySelectorAll<HTMLElement>("li[data-item]")].find((tile) => {
       const { top, bottom } = tile.getBoundingClientRect();
-      return top > 60 && bottom < window.innerHeight - 20;
+      return top > 60 && top < window.innerHeight - 120 && bottom > window.innerHeight + 20;
     });
     return found?.dataset.item;
   });
-  await page.locator(`li[data-item="${middle}"] img`).click();
+  await page.locator(`li[data-item="${middle}"] img`).click({ position: { x: 60, y: 40 } });
   const over = page.locator("[data-over]");
   await expect(over.locator("img")).toBeVisible();
   await expect(over.locator(".article-body")).toBeVisible();
   await picture(page, "pictures-open");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("End");
+  expect(await page.evaluate(() => window.scrollY)).toBe(at);
   await page.goBack();
   await expect(over).toHaveCount(0);
   expect(await page.evaluate(() => window.scrollY)).toBe(at);
@@ -225,7 +229,14 @@ test("a wall of pictures keeps its place when its columns change", async ({ page
   await expect(page.locator("li[data-item]").first()).toBeVisible();
   await page.keyboard.press("6");
   await expect.poll(() => page.locator("li[data-item]").count()).toBeGreaterThanOrEqual(30);
-  await page.evaluate(() => window.scrollTo(0, 900));
+  // Nearly to its end: in wider columns the wall is shorter than that.
+  await page.mouse.move(700, 500);
+  await expect(async () => {
+    await page.mouse.wheel(0, 1_200);
+    await expect(page.locator("li[data-item]")).toHaveCount(90, { timeout: 300 });
+  }).toPass();
+  await page.keyboard.press("End");
+  await page.evaluate(() => window.scrollBy(0, -2_500));
   const atTop = () =>
     page.evaluate(() => {
       const shown = [...document.querySelectorAll<HTMLElement>("li[data-item]")]
@@ -234,14 +245,18 @@ test("a wall of pictures keeps its place when its columns change", async ({ page
       const first = shown.toSorted((a, b) => a.box.top - b.box.top)[0];
       return { id: first?.id, top: first?.box.top ?? 0 };
     });
-  const { id, top: before } = await atTop();
-  await page.setViewportSize({ width: 800, height: 720 });
-  await expect
-    .poll(async () => {
-      const box = await page.locator(`li[data-item="${id}"]`).boundingBox();
-      return Math.abs((box?.y ?? 9_999) - before);
-    })
-    .toBeLessThan(2);
+  for (const width of [800, 1900]) {
+    // The page tells where it was scrolled to a moment later.
+    await page.waitForTimeout(200);
+    const { id, top: before } = await atTop();
+    await page.setViewportSize({ width, height: 720 });
+    await expect
+      .poll(async () => {
+        const box = await page.locator(`li[data-item="${id}"]`).boundingBox();
+        return Math.abs((box?.y ?? 9_999) - before);
+      }, `at the same picture in a window of ${width}`)
+      .toBeLessThan(2);
+  }
 });
 
 test("a label keeps its own display mode and order", async ({ page }) => {

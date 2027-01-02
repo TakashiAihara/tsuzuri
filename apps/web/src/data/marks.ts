@@ -196,8 +196,12 @@ export function mark(item: Markable, wanted: Mark): void {
 const GATHER_MS = 5_000;
 /** Shown as read, and not sent yet. */
 let glances: { ids: string[]; waiting: Value } | null = null;
-/** What the daemon marked read for glances that can still be taken back. */
-let glanced: string[] = [];
+/**
+ * The glances that can still be taken back: what passed by, and the other
+ * reports of its stories that the daemon marked along with it.
+ */
+type Passed = { seen: Set<string>; along: Set<string> };
+let passed: Passed = { seen: new Set(), along: new Set() };
 
 /**
  * Their pictures were on the screen in a list that is for looking through.
@@ -210,7 +214,10 @@ export function glance(items: readonly Markable[]): void {
   const ids = unread.map((item) => item.id);
   glances ??= { ids: [], waiting: { value: new Date().toISOString(), glanced: true } };
   const { waiting } = glances;
-  for (const id of ids) glances.ids.push(id);
+  for (const id of ids) {
+    glances.ids.push(id);
+    passed.seen.add(id);
+  }
   change(ids, "read", (local) => ({ ...local, waiting: [...local.waiting, waiting] }));
   gather(sendGlances, GATHER_MS);
 }
@@ -220,7 +227,7 @@ async function sendGlances(): Promise<void> {
   if (!gathered) return;
   glances = null;
   const { ids, waiting } = gathered;
-  const canBeTakenBack = glanced;
+  const { seen, along } = passed;
   const settle = (isSaved: boolean) => {
     const at = now();
     change(ids, "read", (local) => ({
@@ -231,10 +238,11 @@ async function sendGlances(): Promise<void> {
   try {
     const { changed } = await send(() => api.markMany({ read: true, glanced: true, ids }));
     settle(true);
-    const asked = new Set(ids);
-    const story = changed.filter((id) => !asked.has(id));
-    saveRead(story, true, true);
-    for (const id of changed) canBeTakenBack.push(id);
+    const marked = new Set(changed);
+    // Read already, in another tab say: not this glance's to take back.
+    for (const id of ids) if (!marked.delete(id)) seen.delete(id);
+    saveRead([...marked], true, true);
+    for (const id of marked) along.add(id);
     countAgain();
   } catch (error) {
     settle(false);
@@ -242,34 +250,31 @@ async function sendGlances(): Promise<void> {
   }
 }
 
-/** Whether an item is read by a glance and nothing more, as far as is known here. */
+/** Whether an item is read by a glance and nothing more: not opened since, nor made unread. */
 const isGlance = (id: string): boolean => {
   const read = marks.get().get(id)?.read;
   const { value, glanced } = read ? latest(read, { value: null }, 0) : { value: null };
   return value !== null && glanced === true;
 };
 
-/** Of these, the ones that taking back the glances would make unread again. */
-export const stillGlanced = (ids: Iterable<string>): string[] => [...ids].filter(isGlance);
+/** How many of what passed by taking it back would make unread again. */
+export const countGlances = (): number => [...passed.seen].filter(isGlance).length;
 
 /** From here on, what was glanced at before stays read. */
 export function keepGlances(): void {
   handOver();
-  glanced = [];
+  passed = { seen: new Set(), along: new Set() };
 }
 
 /** Make unread what only passed by since `keepGlances`. What was opened stays read. */
 export async function takeBackGlances(): Promise<void> {
   await gatheredSent();
-  const taken = glanced;
-  const ids = stillGlanced(taken);
+  const { seen, along } = passed;
+  const ids = [...seen, ...along].filter(isGlance);
   if (ids.length === 0) return say(t.nothingToUndo);
-  // More may pass by while this is on its way.
-  glanced = [];
   try {
     await markUnread(ids);
   } catch (error) {
-    for (const id of taken) glanced.push(id);
     return say(`${t.failedToUndo}: ${(error as Error).message}`);
   }
   countAgain();
