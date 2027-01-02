@@ -77,6 +77,12 @@ async function run(command: string, timeoutMs: number): Promise<Authorization> {
     }
     const code = await Promise.race([child.exited, late]);
     if (code !== 0) throw new Error(`TSUZURI_TOKEN_COMMAND ended with exit code ${code}`);
+    token = token.trim();
+    // Never the output itself: it may be most of a token.
+    if (!/^[\x21-\x7e]+$/.test(token)) {
+      throw new Error("TSUZURI_TOKEN_COMMAND did not print one token");
+    }
+    return { authorization: `Bearer ${token}` };
   } catch (error) {
     try {
       process.kill(-child.pid, "SIGKILL");
@@ -90,10 +96,4 @@ async function run(command: string, timeoutMs: number): Promise<Authorization> {
   } finally {
     clearTimeout(timer);
   }
-  token = token.trim();
-  // Never the output itself: it may be most of a token.
-  if (!/^[\x21-\x7e]+$/.test(token)) {
-    throw new Error("TSUZURI_TOKEN_COMMAND did not print one token");
-  }
-  return { authorization: `Bearer ${token}` };
 }

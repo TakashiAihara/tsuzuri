@@ -61,6 +61,8 @@ describe("authorizeWith", () => {
       await expect(withCommand(command, Date.now, 200)()).rejects.toThrow("took too long");
       const failed = `(sleep 0.6; echo x > ${log}) > /dev/null & exit 1`;
       await expect(withCommand(failed)()).rejects.toThrow("exit code 1");
+      const wrong = `(sleep 0.6; echo x > ${log}) > /dev/null & echo two words`;
+      await expect(withCommand(wrong)()).rejects.toThrow("did not print one token");
       await Bun.sleep(800);
       expect(await Bun.file(log).exists()).toBe(false);
     } finally {
