@@ -67,7 +67,7 @@ A file whose name ends in `-item-state.parquet` holds events about items and not
 | `item_id` | BYTE_ARRAY (UTF8) | The item, for events about one, and for `tag`, `untag` and `clear_tag`. The same id as `id` in `items/` |
 | `source_id` | BYTE_ARRAY (UTF8) | The subscription, for events about one. The same id as `source_id` in `items/` |
 | `tag` | BYTE_ARRAY (UTF8) | The tag's id, for events about one: a UUID, given when it is made and never changed. Null for `reject_tag`, which is about a word |
-| `payload` | BYTE_ARRAY (UTF8) | JSON text; see below. Null for `unsubscribe` and for events about an item alone |
+| `payload` | BYTE_ARRAY (UTF8) | JSON text; see below. Null for `unsubscribe` and for events about an item alone, a glance aside |
 | `schema_version` | INT32 | `1` |
 
 `payload` of `subscribe` and `update_subscription` is the whole subscription after the change:
@@ -83,6 +83,8 @@ A file whose name ends in `-item-state.parquet` holds events about items and not
 | `disabled` | boolean | The person turned it off: not fetched, items kept |
 | `labels` | array of strings | The labels it is filed under, each once, sorted by code unit |
 | `created_at` | string | ISO 8601, UTC. When it was subscribed to |
+
+`payload` of a `read` is `{"glanced": true}` when nobody opened the article and its picture was only on the screen. Otherwise it is null. Added 2027-01-02; the article is read either way, and a reader that does not look at the payload misses nothing else.
 
 `payload` of the events about a tag:
 

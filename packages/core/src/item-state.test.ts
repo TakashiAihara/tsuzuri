@@ -25,6 +25,7 @@ const state = (extra: Partial<ItemState> = {}): ItemState => ({
   userId: "u1",
   itemId: "i1",
   readAt: null,
+  glanced: false,
   starredAt: null,
   skippedAt: null,
   updatedAt: at(0),
@@ -65,6 +66,17 @@ describe("foldItemStates", () => {
     const unread = event(1, "unread", { eventId: "b" });
     expect(foldItemStates([unread, read])).toMatchObject([{ readAt: null }]);
     expect(foldItemStates([{ ...unread, eventId: "0" }, read])).toMatchObject([{ readAt: at(1) }]);
+  });
+
+  test("a glance is a read that opening the article makes a full one", () => {
+    const glance = event(1, "read", { glanced: true });
+    expect(foldItemStates([glance, event(2, "star")])).toEqual([
+      state({ readAt: at(1), glanced: true, starredAt: at(2), updatedAt: at(2) }),
+    ]);
+    expect(foldItemStates([glance, event(2, "read")])).toEqual([
+      state({ readAt: at(2), updatedAt: at(2) }),
+    ]);
+    expect(foldItemStates([glance, event(2, "unread")])).toEqual([state({ updatedAt: at(2) })]);
   });
 
   test("items and users are kept apart", () => {

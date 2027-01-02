@@ -154,6 +154,35 @@ describeIfDb("item states", () => {
       expect(await recorded()).toEqual(await shown());
     });
 
+    test("a glance stays one until the article is opened, also after a rebuild", async () => {
+      const glances = async () =>
+        Object.fromEntries(
+          (await readItemStates(handle.sql)).map((state) => [state.itemId[0], state.glanced]),
+        );
+      await states.mark(C, { read: true });
+      // Read before, so a glance at it says nothing new.
+      expect(await states.markRead([A, B, C], true, { glanced: true })).toEqual([A, B]);
+      clock = minutes(1);
+      await states.mark(B, { read: true });
+      await states.mark(A, { starred: true });
+      expect(await glances()).toEqual({ a: true, b: false, c: false });
+
+      await states.flush();
+      await handle.sql`TRUNCATE item_state`;
+      await start().open();
+      expect(await glances()).toEqual({ a: true, b: false, c: false });
+
+      // Storage without any events takes them from the table.
+      storage = fileStorage(join(dir, "another"));
+      await start().open();
+      expect(
+        foldItemStates(await readItemStateEvents(storage)).map(({ itemId, glanced }) => [
+          itemId[0],
+          glanced,
+        ]),
+      ).toContainEqual(["a", true]);
+    });
+
     test("a clock that stepped back does not put a change before the one it undoes", async () => {
       clock = minutes(30);
       await states.mark(A, { read: true });

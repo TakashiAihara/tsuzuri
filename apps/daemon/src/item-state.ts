@@ -28,6 +28,7 @@ export const itemStateLine: z.ZodType<ItemStateEvent> = z.object({
   kind: z.enum(ITEM_STATE_KINDS),
   userId: z.guid(),
   itemId: z.string().regex(/^[0-9a-f]{64}$/, "must be 64 lowercase hex characters"),
+  glanced: z.boolean().optional(),
 });
 
 const ITEM_STATE: JournalKind<ItemStateEvent> = {
@@ -77,10 +78,10 @@ export function createItemStates(deps: JournalDeps) {
       if (marks.length === 0) return { events: [], result: marks };
       const at = stampAfter(known.map((state) => state.updatedAt));
       const events = marks.map(
-        ({ itemId, kind }): ItemStateEvent => ({
+        ({ itemId, ...mark }): ItemStateEvent => ({
           eventId: crypto.randomUUID(),
           at,
-          kind,
+          ...mark,
           userId: DEFAULT_USER_ID,
           itemId,
         }),
@@ -123,14 +124,23 @@ export function createItemStates(deps: JournalDeps) {
     /**
      * Mark many items read, or unread again, and answer with the ones it
      * changed. Those that are already so keep the time they have, so marking
-     * the answer unread takes back this change and none before it.
+     * the answer unread takes back this change and none before it. So a glance
+     * at an article that was opened before changes nothing about it.
      */
-    markRead: async (itemIds: string[], read: boolean): Promise<string[]> => {
+    markRead: async (
+      itemIds: string[],
+      read: boolean,
+      { glanced = false }: { glanced?: boolean } = {},
+    ): Promise<string[]> => {
       const marks = await record(itemIds, (known) => {
         const already = readIds(known);
         return [...new Set(itemIds)]
           .filter((id) => already.has(id) !== read)
-          .map((itemId) => ({ itemId, kind: read ? "read" : "unread" }));
+          .map((itemId) => ({
+            itemId,
+            kind: read ? "read" : "unread",
+            ...(read && glanced ? { glanced } : {}),
+          }));
       });
       return marks.map((mark) => mark.itemId);
     },
@@ -138,7 +148,7 @@ export function createItemStates(deps: JournalDeps) {
 }
 
 /** What one event says about one item. */
-type Mark = { itemId: string; kind: ItemStateKind };
+type Mark = Pick<ItemStateEvent, "itemId" | "kind" | "glanced">;
 
 function readIds(states: ItemState[]): Set<string> {
   return new Set(states.filter((state) => state.readAt).map((state) => state.itemId));
@@ -160,7 +170,9 @@ function asEvents(state: ItemState): ItemStateEvent[] {
     ["star", state.starredAt],
     ["skip", state.skippedAt],
   ] as const;
-  return marks.flatMap(([kind, at]) =>
-    at ? [{ eventId: crypto.randomUUID(), at, kind, userId, itemId }] : [],
-  );
+  return marks.flatMap(([kind, at]) => {
+    if (!at) return [];
+    const glanced = kind === "read" && state.glanced ? { glanced: true } : {};
+    return [{ eventId: crypto.randomUUID(), at, kind, userId, itemId, ...glanced }];
+  });
 }

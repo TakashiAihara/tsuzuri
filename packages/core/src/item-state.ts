@@ -9,6 +9,11 @@ export type ItemStateEvent = EventStamp & {
   kind: ItemStateKind;
   userId: string;
   itemId: string;
+  /**
+   * On a `read`: nobody opened the article. Its picture was on the screen, in a
+   * list that is looked through and not read.
+   */
+  glanced?: boolean;
 };
 
 /** What a person's actions on an item add up to. A mark holds when it was set. */
@@ -16,6 +21,8 @@ export type ItemState = {
   userId: string;
   itemId: string;
   readAt: Date | null;
+  /** It is read only by a glance. False when it is not read. */
+  glanced: boolean;
   starredAt: Date | null;
   skippedAt: Date | null;
   /** The `at` of the last event about the item, whichever mark it was about. */
@@ -58,12 +65,18 @@ export function foldItemStates(
         userId: event.userId,
         itemId: event.itemId,
         readAt: null,
+        glanced: false,
         starredAt: null,
         skippedAt: null,
         updatedAt: event.at,
       };
     const { mark, set } = EFFECTS[event.kind];
-    states.set(key, { ...state, [mark]: set ? event.at : null, updatedAt: event.at });
+    states.set(key, {
+      ...state,
+      [mark]: set ? event.at : null,
+      ...(mark === "readAt" ? { glanced: set && event.glanced === true } : {}),
+      updatedAt: event.at,
+    });
   }
   return [...states.values()];
 }

@@ -22,7 +22,7 @@ Scope and show are in the address, with the open article, so a list can be bookm
 
 - A list keeps what it showed until it is asked for again (`R`, or going to it from the sidebar). Articles that are read turn grey and stay. Fetching again behind the reader's back would take them out of an unread list while the next one is being looked for. When something newer has arrived, a button says so.
 - Pages of 50 load ahead of the reader. They continue behind an item and not at an offset (`after`), so reading in between skips nothing.
-- Opening an article marks it read. Scrolling past one does not.
+- Opening an article marks it read. Scrolling past one does not, except on the [picture wall](#the-picture-wall).
 - What is marked is shown at once and sent behind it. It is kept beside what the daemon answered and laid over it (`src/data/marks.ts`), so an answer that was already on its way does not undo it, and a mark that could not be saved falls back to what the daemon has.
 - Marking a list read (`Shift+A`) covers all of it, loaded or not, up to the moment the list was fetched. In a starred list it covers what is loaded, because the daemon marks by label, feed and time and not by star. There is no question before it, because `Z` takes it back, except for what was opened since.
 - When an unread list has nothing left, it offers the next label or feed that has, and `J` goes there. Read to its end one by one, it says so first, and the next `J` goes. A key that is held down stops at the end.
@@ -46,14 +46,33 @@ What a tag is and what "all" means is in [tags.md](tags.md). Here is how it is d
 
 | Setting | Values |
 | --- | --- |
-| Display mode | list, expanded, column, card, magazine, on keys 1 to 5 as in Inoreader |
+| Display mode | list, expanded, column, card, magazine, on keys 1 to 5 as in Inoreader, and pictures on 6 |
 | Order | newest first, oldest first, by interest |
 | Headings | one per day, or none |
+| Titles | under each picture, or not at all. Only for pictures |
 
 - Kept per scope. A label or feed without settings of its own follows the list of everything, setting by setting: a label that was given an order still follows when the display mode changes.
 - Kept in the browser and not by the daemon. The right display mode on a phone is not the right one on a desk, and the two should not overwrite each other. The cost is that a second desk starts from the defaults. If that turns out to matter, a setting becomes an event keyed by the scope, as labels were designed to allow (`parquet-store-migration.md`, step 3).
 - A card is its picture: large, in one shape for all, with the title and the feed under it and no excerpt. An article without a picture has its first lines in that place. Magazine is the mode for reading titles and excerpts, so card does not have to be.
-- An article opens in place, below its row's neighbours, in every mode but column, which shows it beside the list. A screen too narrow for two columns shows magazine instead.
+- An article opens in place, below its row's neighbours, in every mode but two. Column shows it beside the list, and pictures over it. A screen too narrow for two columns shows magazine instead.
+
+## The picture wall
+
+For a feed of pictures, such as the results of a picture search: what is new is looked through from top to bottom, and opening something is the exception.
+
+- Every picture has its own shape. They stand in columns of one width, two on a phone, and the next one always goes to the shortest column.
+- What is being looked at does not move. No feed says what shape a picture has, so a picture gets its place when its shape is known, in the order of the list, and keeps it (`src/reading/wall.ts`). They are fetched 30 at a time, ahead of the reader. One that takes longer than three seconds while others wait behind it gets a place of a usual shape and is fitted into that.
+- An article opens over the wall, its picture first. In between the pictures it would push them apart.
+- An article without a picture, or with one that cannot be shown, is a tile with its title and first words.
+
+What counts as read:
+
+- A picture that has loaded and was on the screen by half, or by half a screen when it is taller than that, makes its article read. One that was scrolled past before it had loaded stays unread, and so does a tile with only words: nobody can tell whether it was read.
+- Nothing fades or vanishes while it is looked at. The next time the unread list is fetched it has only what is new.
+- It happens once per picture for as long as the list is on the page. What the reader makes unread again stays so, although it is still on the screen.
+- A button says how many were read this way since the list was opened and makes them unread again, without those that were opened. So does `Z`, while it has nothing else to take back: what goes on by itself must not get in the way of undoing what was done on purpose.
+- Such a read is recorded as a glance (`docs/glossary.md`). Interest scoring does not learn from glances. A hundred pictures go by for one that is opened, and the one says what the reader likes. Opening one that was glanced at makes it a read like any other.
+- Glances are sent together every five seconds, and before anything else that is sent or a list that is fetched. Each change would otherwise be an object in storage for an installation without a disk (`SPOOL_ENABLED=false` in [serverless.md](serverless.md)). A tab that is closed loses at most those five seconds, and then they are unread.
 
 ## Keys (target feature 5)
 
@@ -83,7 +102,7 @@ Pictures load from wherever the article says, without a referrer. The site that 
 
 - `src/reading/*.test.ts`: keys, settings, the sidebar and dates, as plain functions.
 - `src/app.test.tsx`: the whole UI driven by key presses, in a DOM without a layout and against a daemon in memory.
-- `e2e/`: Chrome against the real daemon with made-up feeds: where the page scrolls to, whether anything is wider than a phone, and an article that attacks the page. CI runs it and keeps the pictures. `bun apps/web/e2e/serve.ts` starts the same daemon to look at by hand.
+- `e2e/`: Chrome against the real daemon with made-up feeds: where the page scrolls to, whether anything is wider than a phone, what of a wall of pictures counts as read, and an article that attacks the page. CI runs it and keeps the pictures. `bun apps/web/e2e/serve.ts` starts the same daemon to look at by hand.
 
 ## Not in this version
 

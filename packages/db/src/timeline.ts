@@ -109,6 +109,7 @@ export type ItemDetails = {
   id: string;
   sourceIds: string[];
   readAt: string | null;
+  glanced: boolean;
   starredAt: string | null;
   /** The picture the subscription names for it. */
   imageUrl: string | null;
@@ -126,6 +127,7 @@ export async function itemDetails(
            ARRAY(SELECT s.source_id::text FROM item_sources s WHERE s.item_id = i.id
                  ORDER BY s.first_seen_at, s.source_id) AS "sourceIds",
            st.read_at AS "readAt",
+           COALESCE(st.glanced, false) AS glanced,
            st.starred_at AS "starredAt",
            i.image_url AS "imageUrl",
            -- Only the start of the body. A picture that stands for the article

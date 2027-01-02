@@ -236,6 +236,14 @@ describe("item-state events in storage", () => {
     });
   });
 
+  test("a glance says so, and is a plain read to whoever does not look", async () => {
+    const glance: ItemStateEvent = { ...read, glanced: true };
+    const key = await appendItemStateEvents(storage, [glance], WRITTEN);
+    expect(await readItemStateEvents(storage)).toEqual([glance]);
+    const [row] = await readParquet((await storage.get(key)) as Uint8Array);
+    expect(row).toMatchObject({ kind: "read", payload: '{"glanced":true}' });
+  });
+
   test("neither reader opens the other's objects", async () => {
     await appendItemStateEvents(storage, [read], WRITTEN);
     await appendSubscriptionEvents(storage, [subscribe]);
@@ -268,6 +276,7 @@ describe("item-state events in storage", () => {
     ["an item id that is not one", { item_id: "x" }],
     ["no item", { item_id: null }],
     ["no time", { at: null }],
+    ["a payload that is no object", { payload: "1" }],
     ["a schema version this build does not know", { schema_version: 2 }],
   ] as const) {
     test(`${name} is an error naming the object`, async () => {

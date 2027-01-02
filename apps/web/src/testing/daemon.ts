@@ -190,7 +190,10 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
         "ids" in change ? change.ids.includes(item.id) : inScope(item, change),
       );
       const changed = chosen.filter((item) => (item.readAt !== null) !== change.read);
-      for (const item of changed) item.readAt = change.read ? "2026-12-31T00:00:00.000Z" : null;
+      for (const item of changed) {
+        item.readAt = change.read ? "2026-12-31T00:00:00.000Z" : null;
+        item.glanced = "ids" in change && change.glanced === true;
+      }
       return { changed: changed.map((item) => item.id) };
     }
     const [, id, state] = url.pathname.match(/^\/items\/([0-9a-f]{64})(\/state)?$/) ?? [];
@@ -200,17 +203,21 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
       // Items of one title are one story.
       const story = items.filter((other) => other !== item && other.title === item.title);
       if (read !== undefined) {
-        for (const one of [item, ...story]) one.readAt = read ? "2026-12-31T00:00:00.000Z" : null;
+        for (const one of [item, ...story]) {
+          one.readAt = read ? "2026-12-31T00:00:00.000Z" : null;
+          one.glanced = false;
+        }
       }
       if (starred !== undefined) item.starredAt = starred ? "2026-12-31T00:00:00.000Z" : null;
       return { state: {}, story: read === undefined ? [] : story.map((other) => other.id) };
     }
     if (item) {
-      const { readAt, starredAt, sourceIds, imageUrl, tags } = item;
+      const { readAt, glanced, starredAt, sourceIds, imageUrl, tags } = item;
       return {
         item: { ...item, contentHtml: `<p>Body of ${item.title}</p>` },
         enrichment: { summary: null, summarySource: "feed" },
         readAt,
+        glanced,
         starredAt,
         sourceIds,
         imageUrl,

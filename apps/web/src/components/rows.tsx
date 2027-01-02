@@ -24,7 +24,10 @@ type RowProps = {
   onPick: (isRange: boolean) => void;
 };
 
-export function Row({ mode, ...props }: RowProps & { mode: Exclude<Mode, "expanded"> }) {
+export function Row({
+  mode,
+  ...props
+}: RowProps & { mode: Exclude<Mode, "expanded" | "pictures"> }) {
   const Shape = SHAPES[mode];
   return <Shape {...props} />;
 }
@@ -128,7 +131,7 @@ function ColumnRow(props: RowProps) {
  * A click anywhere on a row opens it. The title inside is a link for whoever
  * does not use a mouse, so the row itself needs no role.
  */
-function Clickable(props: RowProps & { className: string; children: ReactNode }) {
+export function Clickable(props: RowProps & { className: string; children: ReactNode }) {
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the title is the accessible way in
     // biome-ignore lint/a11y/useKeyWithClickEvents: as above
@@ -149,7 +152,7 @@ function Clickable(props: RowProps & { className: string; children: ReactNode })
   );
 }
 
-function Title(props: { item: ReaderItem; onOpen: () => void; className?: string }) {
+export function Title(props: { item: ReaderItem; onOpen: () => void; className?: string }) {
   const { item } = props;
   return (
     <a
@@ -239,7 +242,7 @@ function Meta({ item, feeds }: Pick<RowProps, "item" | "feeds">) {
   );
 }
 
-function Excerpt({ item, className }: { item: ReaderItem; className: string }) {
+export function Excerpt({ item, className }: { item: ReaderItem; className: string }) {
   const style = cn("mt-1.5 text-muted-foreground text-sm leading-relaxed", className);
   if (item.snippet) {
     const html = sanitize().snippet(item.snippet);
@@ -293,7 +296,7 @@ function Picture(props: { item: ReaderItem; className: string; otherwise?: React
 }
 
 /** Shown under the mouse. On a phone an article is marked where it is read. */
-function Tools({ item, className }: { item: ReaderItem; className?: string }) {
+export function Tools({ item, className }: { item: ReaderItem; className?: string }) {
   return (
     <span className={cn("flex shrink-0 items-center", className)}>
       <span

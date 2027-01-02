@@ -29,10 +29,11 @@ import { useStore } from "../data/store.ts";
 import { say } from "../data/toast.ts";
 import { locale, t } from "../i18n.ts";
 import { dayHeading, dayOf } from "../reading/dates.ts";
-import type { Mode } from "../reading/view.ts";
+import type { Mode, Titles } from "../reading/view.ts";
 import { Button, buttonStyle } from "../ui/button.tsx";
 import { useMediaQuery } from "../useMediaQuery.ts";
 import { Article, ReadButton, StarButton } from "./Article.tsx";
+import { PictureWall } from "./PictureWall.tsx";
 import { PickBox, Row } from "./rows.tsx";
 import { SelectionBar } from "./SelectionBar.tsx";
 import { LoadError } from "./states.tsx";
@@ -54,6 +55,7 @@ export function ReadingList(props: {
   feeds: ReadonlyMap<string, Source>;
   mode: Mode;
   headings: boolean;
+  titles: Titles;
   hasMore: boolean;
   /** Resolves to all items, the new ones included, or to null when it failed. */
   loadMore: () => Promise<readonly ReaderItem[] | null>;
@@ -76,6 +78,11 @@ export function ReadingList(props: {
   const isWide = useMediaQuery("(min-width: 1024px)");
   // Beside a list there has to be room for an article.
   const mode = props.mode === "column" && !isWide ? "magazine" : props.mode;
+
+  /** In the other modes an article opens among the rows. */
+  const isApart = mode === "column" || mode === "pictures";
+  /** How much of the list is on the wall: see PictureWall. */
+  const [placed, setPlaced] = useState(0);
 
   const currentId = openId ?? focusId;
   const index = items.findIndex((item) => item.id === currentId);
@@ -228,10 +235,13 @@ export function ReadingList(props: {
     wasOpen.current = openId !== undefined;
     wasAlone.current = isAlone;
     if (!to || to.id !== currentId || to.isOpen !== (openId !== undefined)) return;
-    const row = document.querySelector<HTMLElement>(`[data-item="${to.id}"]`);
+    // Not the article itself, where that lies over the list.
+    const row = document.querySelector<HTMLElement>(
+      `${mode === "pictures" ? "li" : ""}[data-item="${to.id}"]`,
+    );
     if (!row) return;
     goal.current = null;
-    row.scrollIntoView({ block: to.isOpen && mode !== "column" ? "start" : "nearest" });
+    row.scrollIntoView({ block: to.isOpen && !isApart ? "start" : "nearest" });
     if (to.isOpen && mode === "column") window.scrollTo({ top: 0 });
     // What had the focus is no longer there, and a screen reader would start
     // over from the top of the page.
@@ -241,7 +251,7 @@ export function ReadingList(props: {
         : row.querySelector<HTMLElement>("a[href]");
       next?.focus({ preventScroll: true });
     }
-  }, [openId, focusId, mode, items, elsewhere]);
+  }, [openId, focusId, mode, items, elsewhere, placed]);
 
   // The next body is there before it is asked for, and so is the next page.
   useEffect(() => {
@@ -340,7 +350,7 @@ export function ReadingList(props: {
     [],
   );
 
-  const rows = items.map((item, position) => {
+  const drawRow = (rowMode: RowMode) => (item: ReaderItem, position: number) => {
     const before = items[position - 1];
     const heading =
       props.headings && (!before || dayOf(before.publishedAt) !== dayOf(item.publishedAt));
@@ -350,7 +360,7 @@ export function ReadingList(props: {
         key={item.id}
         item={item}
         feeds={feeds}
-        mode={mode}
+        mode={rowMode}
         isOpen={isOpen}
         isCurrent={item.id === currentId}
         heading={heading ? dayHeading(item.publishedAt, locale) : null}
@@ -361,11 +371,14 @@ export function ReadingList(props: {
         onPick={onPick}
       />
     );
-  });
-  const list = (
+  };
+  const more = <LoadMore active={hasMore} loadMore={loadMore} error={props.loadError ?? null} />;
+  const list = mode !== "pictures" && (
     <>
-      <ul className={cn(mode === "card" ? CARDS : "divide-y divide-border")}>{rows}</ul>
-      <LoadMore active={hasMore} loadMore={loadMore} error={props.loadError ?? null} />
+      <ul className={cn(mode === "card" ? CARDS : "divide-y divide-border")}>
+        {items.map(drawRow(mode))}
+      </ul>
+      {more}
     </>
   );
 
@@ -403,6 +416,28 @@ export function ReadingList(props: {
             )}
           </div>
         </div>
+      ) : mode === "pictures" ? (
+        <>
+          <PictureWall
+            items={items}
+            feeds={feeds}
+            headings={props.headings}
+            titles={props.titles}
+            currentId={currentId}
+            isPicking={picked !== null}
+            isPicked={(id) => picked?.ids.has(id) ?? false}
+            isCovered={openItem !== undefined}
+            onOpen={onOpen}
+            onPick={onPick}
+            onPlaced={setPlaced}
+          />
+          {placed < items.length ? (
+            <p className="py-8 text-center text-muted-foreground text-sm">{t.loading}</p>
+          ) : (
+            more
+          )}
+          {openItem && <Over key={openItem.id} item={openItem} feeds={feeds} onClose={onClose} />}
+        </>
       ) : (
         <>
           {alone}
@@ -453,14 +488,43 @@ const CARDS =
   "grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-x-4 gap-y-2 p-3 md:p-4";
 
 function pageBy(direction: 1 | -1): void {
+  const scroller = document.querySelector("[data-over]") ?? window;
   // Less than a screen, so that the last lines read are still there.
-  window.scrollBy({ top: direction * (window.innerHeight - 96) * 0.9 });
+  scroller.scrollBy({ top: direction * (window.innerHeight - 96) * 0.9 });
 }
+
+/**
+ * An article over the wall it was opened from, which stays as it is under it.
+ * There is no place in the wall that would not push the pictures apart.
+ */
+function Over(props: {
+  item: ReaderItem;
+  feeds: ReadonlyMap<string, Source>;
+  onClose: () => void;
+}) {
+  const { item } = props;
+  return (
+    <div
+      data-over=""
+      data-open=""
+      data-item={item.id}
+      className="fixed inset-x-0 top-[calc(var(--bar)+var(--picking,0px))] bottom-0 z-10 overflow-y-auto overscroll-contain bg-background lg:left-[17rem]"
+    >
+      {/* A little more than fits, or the wheel would scroll what is under it. */}
+      <div className="min-h-[calc(100%+1px)] pb-16 md:pb-0">
+        <Article item={item} feeds={props.feeds} onClose={props.onClose} withPicture />
+      </div>
+    </div>
+  );
+}
+
+/** The pictures have no rows. */
+type RowMode = Exclude<Mode, "pictures">;
 
 const Entry = memo(function Entry(props: {
   item: ReaderItem;
   feeds: ReadonlyMap<string, Source>;
-  mode: Mode;
+  mode: RowMode;
   isOpen: boolean;
   isCurrent: boolean;
   heading: string | null;

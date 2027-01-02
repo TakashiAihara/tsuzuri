@@ -116,6 +116,7 @@ const MODES = [
   ["3", "column"],
   ["4", "card"],
   ["5", "magazine"],
+  ["6", "pictures"],
 ] as const;
 
 test("each display mode opens an article where it can be read", async ({ page }) => {
@@ -137,6 +138,110 @@ test("each display mode opens an article where it can be read", async ({ page })
     await fits(page);
     await page.keyboard.press("Escape");
   }
+});
+
+/** Where the pictures are on the wall, by article. */
+const places = (page: Page): Promise<Record<string, string>> =>
+  page.evaluate(() =>
+    Object.fromEntries(
+      [...document.querySelectorAll<HTMLElement>("li[data-item]")].map((tile) => {
+        const { left, top, width, height } = tile.getBoundingClientRect();
+        const box = [left, top + window.scrollY, width, height].map(Math.round);
+        return [tile.dataset.item ?? "", box.join(" ")];
+      }),
+    ),
+  );
+/** What the daemon has as unread under the label of the pictures. */
+async function unreadPictures(page: Page): Promise<number> {
+  const { labels } = await (await page.request.get("/unread")).json();
+  return labels.find((one: { label: string }) => one.label === "画像")?.unread ?? 0;
+}
+
+test("a wall of pictures is read by looking at it", async ({ page }) => {
+  await page.goto("label/画像");
+  await expect(page.getByRole("heading", { name: "画像" })).toBeVisible();
+  await page.keyboard.press("6");
+  const tiles = page.locator("li[data-item]");
+  await expect.poll(() => tiles.count()).toBeGreaterThanOrEqual(30);
+  await expect(page.getByRole("button", { name: /件を未読に戻す/ })).toBeVisible();
+  await picture(page, "pictures");
+  await fits(page);
+
+  // Each in its own shape.
+  const distortion = await page.evaluate(() =>
+    Math.max(
+      ...[...document.querySelectorAll<HTMLImageElement>("li[data-item] img")].map((image) =>
+        Math.abs(image.clientHeight / image.clientWidth - image.naturalHeight / image.naturalWidth),
+      ),
+    ),
+  );
+  expect(distortion).toBeLessThan(0.02);
+
+  // What was on the screen is read, and what was below it is not.
+  await expect.poll(() => unreadPictures(page), { timeout: 8_000 }).toBeLessThan(90);
+  const seen = 90 - (await unreadPictures(page));
+  expect(seen).toBeGreaterThan(5);
+  expect(seen).toBeLessThan(25);
+  await expect(page.getByRole("button", { name: `${seen} 件を未読に戻す` })).toBeVisible();
+
+  // More comes in below, and nothing that is there moves.
+  const before = await places(page);
+  await page.mouse.move(700, 500);
+  await expect(async () => {
+    await page.mouse.wheel(0, 1_200);
+    await expect(tiles).toHaveCount(90, { timeout: 300 });
+  }).toPass();
+  const after = await places(page);
+  expect(Object.keys(after)).toHaveLength(90);
+  expect(after).toMatchObject(before);
+  await picture(page, "pictures-scrolled");
+
+  // An article lies over the wall, which is where it was when it closes.
+  const at = await page.evaluate(() => window.scrollY);
+  const middle = await page.evaluate(() => {
+    const found = [...document.querySelectorAll<HTMLElement>("li[data-item]")].find((tile) => {
+      const { top, bottom } = tile.getBoundingClientRect();
+      return top > 60 && bottom < window.innerHeight - 20;
+    });
+    return found?.dataset.item;
+  });
+  await page.locator(`li[data-item="${middle}"] img`).click();
+  const over = page.locator("[data-over]");
+  await expect(over.locator("img")).toBeVisible();
+  await expect(over.locator(".article-body")).toBeVisible();
+  await picture(page, "pictures-open");
+  await page.goBack();
+  await expect(over).toHaveCount(0);
+  expect(await page.evaluate(() => window.scrollY)).toBe(at);
+
+  // All of it unread again, but for the one that was opened.
+  await page.keyboard.press("z");
+  await expect(page.getByText("未読に戻しました")).toBeVisible();
+  expect(await unreadPictures(page)).toBe(89);
+});
+
+test("a wall of pictures keeps its place when its columns change", async ({ page }) => {
+  await page.goto("label/画像");
+  await expect(page.locator("li[data-item]").first()).toBeVisible();
+  await page.keyboard.press("6");
+  await expect.poll(() => page.locator("li[data-item]").count()).toBeGreaterThanOrEqual(30);
+  await page.evaluate(() => window.scrollTo(0, 900));
+  const atTop = () =>
+    page.evaluate(() => {
+      const shown = [...document.querySelectorAll<HTMLElement>("li[data-item]")]
+        .map((tile) => ({ id: tile.dataset.item, box: tile.getBoundingClientRect() }))
+        .filter(({ box }) => box.bottom > 48);
+      const first = shown.toSorted((a, b) => a.box.top - b.box.top)[0];
+      return { id: first?.id, top: first?.box.top ?? 0 };
+    });
+  const { id, top: before } = await atTop();
+  await page.setViewportSize({ width: 800, height: 720 });
+  await expect
+    .poll(async () => {
+      const box = await page.locator(`li[data-item="${id}"]`).boundingBox();
+      return Math.abs((box?.y ?? 9_999) - before);
+    })
+    .toBeLessThan(2);
 });
 
 test("a label keeps its own display mode and order", async ({ page }) => {
@@ -344,6 +449,29 @@ test.describe("on a phone", () => {
     await fits(page);
     await page.getByRole("button", { name: /元に戻す/ }).tap();
     await expect(page.getByText("元に戻しました。")).toBeVisible();
+  });
+
+  test("pictures are looked through with a thumb", async ({ page }) => {
+    await page.goto("label/画像");
+    await expect(page.locator("li[data-item]").first()).toBeVisible();
+    await page.getByRole("button", { name: "表示", exact: true }).tap();
+    await page.getByRole("menuitemradio", { name: /^画像\s*6$/ }).tap();
+    await expect.poll(() => page.locator("li[data-item]").count()).toBeGreaterThanOrEqual(30);
+    await expect(page.getByRole("button", { name: /件を未読に戻す/ })).toBeVisible();
+    await fits(page);
+    await picture(page, "phone-pictures");
+
+    await page.locator("li[data-item] img").nth(1).tap();
+    await expect(page.locator("[data-over] img")).toBeVisible();
+    await fits(page);
+    await picture(page, "phone-pictures-open");
+    await page.goBack();
+    await expect(page.locator("[data-over]")).toHaveCount(0);
+
+    await page.getByRole("button", { name: "表示", exact: true }).tap();
+    await page.getByRole("menuitemradio", { name: "画像だけ" }).tap();
+    await fits(page);
+    await picture(page, "phone-pictures-only");
   });
 
   test("no display mode is wider than the screen", async ({ page }) => {

@@ -142,6 +142,22 @@ describeIfDb("interest profile and scoring", () => {
       expect(rows[0]?.embedding).toEqual([1, 0, 0]);
     });
 
+    test("a glance is none, and neither hides nor becomes one", async () => {
+      await resetState();
+      await handle.sql`
+        INSERT INTO item_state (user_id, item_id, read_at, glanced, starred_at) VALUES
+          (${DEFAULT_USER_ID}, 'x-fresh', now(), true, NULL),
+          (${DEFAULT_USER_ID}, 'x-week-old', now(), true, now()),
+          (${DEFAULT_USER_ID}, 'y-unrelated', now(), false, NULL)
+      `;
+      expect(await signalCount(handle.sql, DEFAULT_USER_ID)).toBe(2);
+      const rows = await signalledItems(handle.sql, { userId: DEFAULT_USER_ID, limit: 50 });
+      expect(rows.map((row) => [row.itemId, row.readAt !== null]).toSorted()).toEqual([
+        ["x-week-old", false],
+        ["y-unrelated", true],
+      ]);
+    });
+
     test("respects the cap that bounds what is pulled into memory", async () => {
       await resetState();
       for (const item of corpus) {

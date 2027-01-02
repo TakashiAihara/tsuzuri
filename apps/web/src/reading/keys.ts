@@ -93,6 +93,7 @@ export const BINDINGS: readonly Binding[] = [
   { keys: ["3"], command: { do: "mode", mode: "column" }, section: "view" },
   { keys: ["4"], command: { do: "mode", mode: "card" }, section: "view" },
   { keys: ["5"], command: { do: "mode", mode: "magazine" }, section: "view" },
+  { keys: ["6"], command: { do: "mode", mode: "pictures" }, section: "view" },
   { keys: ["Shift+1"], command: { do: "show", show: "unread" }, section: "view" },
   { keys: ["Shift+2"], command: { do: "show", show: "all" }, section: "view" },
   { keys: ["Shift+3"], command: { do: "show", show: "starred" }, section: "view" },

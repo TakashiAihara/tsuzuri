@@ -218,6 +218,7 @@ function ScopeReader({ scope }: { scope: Scope }) {
           elsewhere={elsewhere}
           feeds={feeds}
           mode={view.mode}
+          titles={view.titles}
           headings={view.group === "date" && view.sort !== "score"}
           hasMore={hasNextPage}
           loadMore={loadMore}

@@ -108,6 +108,9 @@ export type SignalledItem = {
  * One row per story (D24): a read carried to eight reports of the same story
  * is one opinion, so the members of a cluster fold into the member reacted to
  * last, with each kind of signal taken from whichever member has it.
+ *
+ * A glance is no signal. Hundreds of pictures go by on the way to one that is
+ * opened, and would outvote it.
  */
 export async function signalledItems(
   sql: postgres.Sql,
@@ -122,7 +125,12 @@ export async function signalledItems(
       embedding: string;
     }>
   >`
-    WITH reacted AS (
+    WITH signals AS (
+      SELECT user_id, item_id, starred_at, skipped_at,
+             CASE WHEN NOT glanced THEN read_at END AS read_at
+      FROM item_state
+    ),
+    reacted AS (
       SELECT s.item_id, s.starred_at, s.read_at, s.skipped_at, e.embedding,
              COALESCE(ic.cluster_id::text, s.item_id::text) AS story,
              GREATEST(
@@ -130,7 +138,7 @@ export async function signalledItems(
                COALESCE(s.read_at, 'epoch'::timestamptz),
                COALESCE(s.skipped_at, 'epoch'::timestamptz)
              ) AS latest
-      FROM item_state s
+      FROM signals s
       JOIN item_embeddings e ON e.item_id = s.item_id
       LEFT JOIN item_clusters ic ON ic.item_id = s.item_id
       WHERE s.user_id = ${options.userId}
@@ -265,7 +273,7 @@ export async function signalCount(sql: postgres.Sql, userId: string): Promise<nu
   const rows = await sql<Array<{ count: number }>>`
     SELECT (
       count(DISTINCT story) FILTER (WHERE starred_at IS NOT NULL)
-      + count(DISTINCT story) FILTER (WHERE read_at IS NOT NULL)
+      + count(DISTINCT story) FILTER (WHERE read_at IS NOT NULL AND NOT glanced)
       + count(DISTINCT story) FILTER (WHERE skipped_at IS NOT NULL)
     )::int AS count
     FROM (

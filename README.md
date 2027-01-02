@@ -68,7 +68,7 @@ bun run build                             # after every update of tsuzuri
 open http://127.0.0.1:8787/ui/
 ```
 
-`J` opens the next article, `Space` reads on, `Shift+A` marks the list read and `?` shows every key. The keys are Inoreader's. [docs/design/web-ui.md](docs/design/web-ui.md) says how it works.
+`J` opens the next article, `Space` reads on, `Shift+A` marks the list read and `?` shows every key. `6` shows a list as a wall of pictures, where having seen one is having read it. The keys are Inoreader's. [docs/design/web-ui.md](docs/design/web-ui.md) says how it works.
 
 The daemon has no password. To read from a phone, put it behind a VPN or a reverse proxy that asks for one, and do not set `HOST` to an address that others can reach.
 
@@ -209,7 +209,7 @@ Off by default, and it needs an embedding model, so turning it on is two steps. 
 
 Your history becomes **several interests, not one average.** A single centroid over everything you read lands at a point that represents none of your interests — the midpoint of Rust, cooking and local news is not a topic. So the profile is several clusters, and an article scores against whichever one it is nearest. How many grows with your history, from two up to `INTEREST_CLUSTERS_MAX`: splitting thirty articles ten ways would be describing noise.
 
-Stars count three times a read, and everything decays: something you starred last year no longer decides what you are shown today. Skipping is the counterweight — a skipped article is charged to the interest it sits closest to, and that interest's scores fall in proportion. It fades rather than disappearing, and an interest you have never skipped near is unaffected. Skipping something that matches none of your interests costs nothing, rather than being blamed on whichever one happened to be least far away.
+Stars count three times a read, and everything decays: something you starred last year no longer decides what you are shown today. Skipping is the counterweight — a skipped article is charged to the interest it sits closest to, and that interest's scores fall in proportion. It fades rather than disappearing, and an interest you have never skipped near is unaffected. Skipping something that matches none of your interests costs nothing, rather than being blamed on whichever one happened to be least far away. A picture that only went by on the web UI's picture wall counts as read but says nothing about your interests; opening it does.
 
 Recency multiplies the result, so a week-old article keeps about a fifth of its score and yesterday's does not stay pinned all week. An article whose date had to be guessed — many feeds publish none — is discounted rather than treated as breaking news.
 

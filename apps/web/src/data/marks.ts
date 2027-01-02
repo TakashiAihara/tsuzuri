@@ -10,6 +10,7 @@ import {
   tagsQuery,
   unreadQuery,
 } from "./queries.ts";
+import { gather, gatheredSent, handOver, send } from "./sending.ts";
 import { createStore } from "./store.ts";
 import { say } from "./toast.ts";
 import { undoable } from "./undo.ts";
@@ -25,12 +26,14 @@ import { undoable } from "./undo.ts";
 
 export type Mark = { read?: boolean; starred?: boolean };
 
-/** One of the two marks of one item: when it was set, or null for not set. */
+/** When a mark was set, or null for not set. A read may be no more than a glance. */
+type Value = { value: string | null; glanced?: boolean };
+/** One of the two marks of one item. */
 type Local = {
   /** Asked for and not answered yet, oldest first. */
-  waiting: readonly { value: string | null }[];
+  waiting: readonly Value[];
   /** What the daemon last agreed to, and when. */
-  saved: { value: string | null; at: number } | null;
+  saved: (Value & { at: number }) | null;
 };
 type LocalMarks = {
   read: Local;
@@ -44,17 +47,17 @@ const UNTOUCHED: Local = { waiting: [], saved: null };
 export const marks = createStore<ReadonlyMap<string, LocalMarks>>(new Map());
 
 /** An answer that was asked for after a mark was saved knows better than the mark. */
-function latest(local: Local, answered: string | null, asked: number): string | null {
+function latest(local: Local, answered: Value, asked: number): Value {
   const waiting = local.waiting.at(-1);
-  if (waiting) return waiting.value;
-  return local.saved && local.saved.at > asked ? local.saved.value : answered;
+  if (waiting) return waiting;
+  return local.saved && local.saved.at > asked ? local.saved : answered;
 }
 
 /** The same object as long as nothing about it changed, so that its row is not drawn again. */
 const drawn = new WeakMap<object, { local: LocalMarks; asked: number; result: unknown }>();
 
 /** Items as the reader left them. `asked` is when the daemon was asked for them. */
-export function withMarks<T extends Pick<ReaderItem, "id" | "readAt" | "starredAt" | "tags">>(
+export function withMarks<T extends Markable & Pick<ReaderItem, "tags">>(
   items: readonly T[],
   asked: number,
   all: ReadonlyMap<string, LocalMarks>,
@@ -64,10 +67,12 @@ export function withMarks<T extends Pick<ReaderItem, "id" | "readAt" | "starredA
     if (!local) return item;
     const before = drawn.get(item);
     if (before?.local === local && before.asked === asked) return before.result as T;
+    const read = latest(local.read, { value: item.readAt, glanced: item.glanced }, asked);
     const result = {
       ...item,
-      readAt: latest(local.read, item.readAt, asked),
-      starredAt: latest(local.starred, item.starredAt, asked),
+      readAt: read.value,
+      glanced: read.glanced ?? false,
+      starredAt: latest(local.starred, { value: item.starredAt }, asked).value,
       tags: local.tags && local.tags.at > asked ? local.tags.value : item.tags,
     };
     drawn.set(item, { local, asked, result });
@@ -108,14 +113,6 @@ function change(
   });
 }
 
-/** One after the other, so that read and unread in quick succession arrive in that order. */
-let sending: Promise<unknown> = Promise.resolve();
-export function send<T>(work: () => Promise<T>): Promise<T> {
-  const result = sending.then(work);
-  sending = result.catch(() => undefined);
-  return result;
-}
-
 let recount: ReturnType<typeof setTimeout> | undefined;
 /** Counting is the one part that costs the daemon something, so once per burst. */
 function countAgain(): void {
@@ -126,22 +123,23 @@ function countAgain(): void {
   }, 400);
 }
 
-function saveRead(ids: readonly string[], isRead: boolean): void {
+function saveRead(ids: readonly string[], isRead: boolean, glanced = false): void {
   if (ids.length === 0) return;
-  const saved = { value: isRead ? new Date().toISOString() : null, at: now() };
+  const saved = { value: isRead ? new Date().toISOString() : null, glanced, at: now() };
   change(ids, "read", (local) => ({ ...local, saved }));
 }
 
-type Markable = Pick<ReaderItem, "id" | "readAt" | "starredAt">;
+type Markable = Pick<ReaderItem, "id" | "readAt" | "glanced" | "starredAt">;
 
 /** As it is by now. What was drawn is a moment behind when keys come fast. */
-function current(item: Markable): { read: boolean; starred: boolean } {
+function current(item: Markable): { read: boolean; glanced: boolean; starred: boolean } {
   const local = marks.get().get(item.id);
-  const is = (waiting: Local["waiting"] | undefined, drawnAs: string | null) =>
-    (waiting?.length ? waiting.at(-1)?.value : drawnAs) != null;
+  const read = local?.read.waiting.at(-1) ?? { value: item.readAt, glanced: item.glanced };
+  const starred = local?.starred.waiting.at(-1) ?? { value: item.starredAt };
   return {
-    read: is(local?.read.waiting, item.readAt),
-    starred: is(local?.starred.waiting, item.starredAt),
+    read: read.value !== null,
+    glanced: read.glanced ?? false,
+    starred: starred.value !== null,
   };
 }
 
@@ -153,9 +151,11 @@ export function mark(item: Markable, wanted: Mark): void {
   if (wanted.read !== undefined) touched.add(item.id);
 
   const is = current(item);
+  // Glanced at is not read yet for whoever opens it.
+  const isRead = is.read && !(is.glanced && wanted.read);
   const changes = (
     [
-      ["read", wanted.read, is.read],
+      ["read", wanted.read, isRead],
       ["starred", wanted.starred, is.starred],
     ] as const
   ).flatMap(([kind, on, was]) =>
@@ -190,6 +190,98 @@ export function mark(item: Markable, wanted: Mark): void {
       say(`${t.failedToSave}: ${error.message}`);
     },
   );
+}
+
+/** How long glances are gathered before they are sent as one change. */
+const GATHER_MS = 5_000;
+/** Shown as read, and not sent yet. */
+let glances: { ids: string[]; waiting: Value } | null = null;
+/** What the daemon marked read for glances that can still be taken back. */
+let glanced: string[] = [];
+
+/**
+ * Their pictures were on the screen in a list that is for looking through.
+ * That makes them read, but not opened. Hundreds of them pass in a minute, and
+ * each change may be an object in storage, so they are sent together.
+ */
+export function glance(items: readonly Markable[]): void {
+  const unread = items.filter((item) => !current(item).read);
+  if (unread.length === 0) return;
+  const ids = unread.map((item) => item.id);
+  glances ??= { ids: [], waiting: { value: new Date().toISOString(), glanced: true } };
+  const { waiting } = glances;
+  for (const id of ids) glances.ids.push(id);
+  change(ids, "read", (local) => ({ ...local, waiting: [...local.waiting, waiting] }));
+  gather(sendGlances, GATHER_MS);
+}
+
+async function sendGlances(): Promise<void> {
+  const gathered = glances;
+  if (!gathered) return;
+  glances = null;
+  const { ids, waiting } = gathered;
+  const canBeTakenBack = glanced;
+  const settle = (isSaved: boolean) => {
+    const at = now();
+    change(ids, "read", (local) => ({
+      waiting: local.waiting.filter((one) => one !== waiting),
+      saved: isSaved ? { ...waiting, at } : local.saved,
+    }));
+  };
+  try {
+    const { changed } = await send(() => api.markMany({ read: true, glanced: true, ids }));
+    settle(true);
+    const asked = new Set(ids);
+    const story = changed.filter((id) => !asked.has(id));
+    saveRead(story, true, true);
+    for (const id of changed) canBeTakenBack.push(id);
+    countAgain();
+  } catch (error) {
+    settle(false);
+    say(`${t.failedToSave}: ${(error as Error).message}`);
+  }
+}
+
+/** Whether an item is read by a glance and nothing more, as far as is known here. */
+const isGlance = (id: string): boolean => {
+  const read = marks.get().get(id)?.read;
+  const { value, glanced } = read ? latest(read, { value: null }, 0) : { value: null };
+  return value !== null && glanced === true;
+};
+
+/** Of these, the ones that taking back the glances would make unread again. */
+export const stillGlanced = (ids: Iterable<string>): string[] => [...ids].filter(isGlance);
+
+/** From here on, what was glanced at before stays read. */
+export function keepGlances(): void {
+  handOver();
+  glanced = [];
+}
+
+/** Make unread what only passed by since `keepGlances`. What was opened stays read. */
+export async function takeBackGlances(): Promise<void> {
+  await gatheredSent();
+  const taken = glanced;
+  const ids = stillGlanced(taken);
+  if (ids.length === 0) return say(t.nothingToUndo);
+  // More may pass by while this is on its way.
+  glanced = [];
+  try {
+    await markUnread(ids);
+  } catch (error) {
+    for (const id of taken) glanced.push(id);
+    return say(`${t.failedToUndo}: ${(error as Error).message}`);
+  }
+  countAgain();
+  say(t.undone);
+}
+
+async function markUnread(ids: readonly string[]): Promise<void> {
+  for (let start = 0; start < ids.length; start += UNDO_AT_ONCE) {
+    const some = ids.slice(start, start + UNDO_AT_ONCE);
+    await send(() => api.markMany({ read: false, ids: some, scope: "item" }));
+  }
+  saveRead(ids, false);
 }
 
 /** Marked one by one since then. Taking back the many leaves these alone. */
@@ -239,17 +331,13 @@ export async function markMany(patch: ItemsStatePatch): Promise<number | null> {
 /** Take back what `markMany` did. */
 async function unmark(last: { ids: string[]; sent: number }): Promise<void> {
   const ids = last.ids.filter((id) => !touched.has(id));
-  for (let start = 0; start < ids.length; start += UNDO_AT_ONCE) {
-    const some = ids.slice(start, start + UNDO_AT_ONCE);
-    await send(() => api.markMany({ read: false, ids: some, scope: "item" }));
-  }
-  saveRead(ids, false);
+  await markUnread(ids);
   // An article that was opened since took the other reports of its story with
   // it, and those are unread again now. Only the daemon knows which they are.
   const all = marks.get();
   for (const id of last.ids) {
     const read = touched.has(id) ? all.get(id)?.read : undefined;
-    if (!read || !latest(read, null, 0)) continue;
+    if (!read || !latest(read, { value: null }, 0).value) continue;
     saveRead((await send(() => api.mark(id, { read: true }))).story, true);
   }
   // A list asked for since is missing them. One from before has them, and

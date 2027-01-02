@@ -123,6 +123,7 @@ export function SearchPage() {
           elsewhere={elsewhere}
           feeds={feeds}
           mode={view.mode}
+          titles={view.titles}
           // Best match first, so a day is no stretch of the list.
           headings={false}
           hasMore={false}

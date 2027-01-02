@@ -16,6 +16,7 @@ import type {
 import { type Scope, type Show, scopeKey, scopeParams } from "../reading/scope.ts";
 import type { Sort } from "../reading/view.ts";
 import { api, type ListParams } from "./client.ts";
+import { gatheredSent } from "./sending.ts";
 
 /**
  * A list keeps what it showed until it is asked for again. Were it fetched
@@ -48,6 +49,7 @@ export type ReaderItem = Pick<
   | "publishedAt"
   | "summary"
   | "readAt"
+  | "glanced"
   | "starredAt"
   | "sourceIds"
   | "imageUrl"
@@ -94,6 +96,8 @@ export const listQuery = (list: List) =>
     initialPageParam: null as string | null,
     queryFn: async ({ pageParam }): Promise<ListPage> => {
       const limit = isRanked(list) ? RANKED_PAGE : PAGE;
+      // Or what was just seen would be in an unread list once more.
+      if (pageParam === null) await gatheredSent();
       const asked = now();
       const body = await api.items({
         ...listParams(list),
