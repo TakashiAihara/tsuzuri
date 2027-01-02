@@ -1,25 +1,25 @@
+import { searchSnippet } from "@tsuzuri/core";
 import type postgres from "postgres";
 
 import { itemEmbeddingsExists } from "./embeddings.ts";
+import { itemsTagged } from "./tags.ts";
 
 /**
- * Hybrid search: PGroonga and pgvector, fused with Reciprocal Rank Fusion.
+ * Hybrid search: full text and pgvector, fused with Reciprocal Rank Fusion.
  *
  * Neither half is a fallback for the other. Vector similarity buries exact
  * proper nouns -- a query for `Rust` lands among its conceptual neighbours --
  * while term matching misses paraphrase entirely. Fusing ranks rather than
  * scores is what lets two incomparable numbers decide one ordering.
  *
- * Three things in the SQL below are load-bearing, and each of them was learned
- * by measuring rather than by reading:
+ * Three things in the SQL below are load-bearing:
  *
- *   pgroonga_score() returns 0 for any row the planner did not fetch through
- *   the PGroonga index. The results stay correct and only the ranking collapses,
- *   with no error anywhere -- so the text arm is shaped to keep the index scan
- *   unavoidable, and search.test.ts asserts scores are non-zero for every
- *   filter combination the endpoint supports.
+ *   The index answers with candidates, not with results: it knows that an
+ *   article contains 東京 and 京都, not that it says 東京都. Counting the term
+ *   in the article's key is what decides, and an article where it occurs zero
+ *   times is dropped.
  *
- *   That score is raw term frequency, with no length normalisation. Left alone,
+ *   The count is raw term frequency, with no length normalisation. Left alone,
  *   a long article mentioning a term in passing outranks a short article about
  *   it, which is precisely the exact-product-name case this feature exists to
  *   get right. Dividing by sqrt(length) is the correction.
@@ -34,13 +34,15 @@ export type SearchFilters = {
   since?: Date | null;
   /** Only items delivered by one of these subscriptions. */
   sourceIds?: readonly string[] | null;
+  /** Only items that carry this tag. */
+  tagId?: string | null;
   /** Exclude items already read by the user. */
   unreadOnly?: boolean;
   userId: string;
 };
 
 export type SearchOptions = SearchFilters & {
-  /** Raw terms from the query, escaped in SQL before use. */
+  /** Raw terms from the query. Literal text: none of it is syntax. */
   terms: string[];
   /**
    * The query embedded by the active model, as a pgvector literal. Null
@@ -100,25 +102,70 @@ function candidateDepthFor(options: SearchOptions): number {
   return options.candidateDepth ?? Math.max(options.limit * 10, 200);
 }
 
+type TextQuery = {
+  /** Each term, in order, in the form that is counted in an article's key. */
+  termKeys: string[];
+  /** The same without those that have nothing to look for, each once. */
+  keys: string[];
+  /** The candidates for any of them, as a tsquery. */
+  candidates: string;
+};
+
+/** What ends a word in a key. */
+const MARK = "\x1f";
+
 /**
- * Escape the terms and join them into a PGroonga query.
- *
- * Escaping happens in the database rather than in TypeScript because the rules
- * belong to the installed PGroonga, and a copy maintained here would be a
- * second opinion that silently goes stale. Note that pgroonga_query_escape
- * escapes operators too, which is the intent: input is literal text, and the
- * only operator in the final query is the OR this function puts there.
+ * What to look for, folded by the database the same way the articles are. The
+ * last word of an unfinished term may go on, so `rus` also finds Rust.
  */
-async function buildQuery(sql: postgres.Sql, terms: string[]): Promise<string | null> {
-  if (terms.length === 0) return null;
-  const rows = await sql<{ query: string | null }[]>`
-    SELECT array_to_string(
-      ARRAY(SELECT pgroonga_query_escape(t) FROM unnest(${terms}::text[]) AS t WHERE t <> ''),
-      ' OR '
-    ) AS query
+async function buildQuery(
+  sql: postgres.Sql,
+  terms: string[],
+  unfinished: string[] = [],
+): Promise<TextQuery | null> {
+  const rows = await sql<{ termKeys: string[] | null; candidates: string | null }[]>`
+    SELECT keys AS "termKeys", search_query(keys)::text AS candidates
+    FROM (
+      -- Without the mark that ends its last word, a term is also found in a
+      -- longer one.
+      SELECT array_agg(
+        CASE WHEN term = ANY(${unfinished}::text[])
+          THEN rtrim(search_key(term), ${MARK})
+          ELSE search_key(term)
+        END
+        ORDER BY ordinal
+      ) AS keys
+      FROM unnest(${terms}::text[]) WITH ORDINALITY AS wanted (term, ordinal)
+    ) folded
   `;
-  const query = rows[0]?.query;
-  return query && query.length > 0 ? query : null;
+  const { termKeys, candidates } = rows[0] ?? {};
+  if (!termKeys || !candidates) return null;
+  const keys = [...new Set(termKeys)].filter((key) => key.replaceAll(MARK, "").trim() !== "");
+  return { termKeys, keys, candidates };
+}
+
+/**
+ * Items containing any of the terms, with how often they contain each and all.
+ *
+ * OFFSET 0 keeps the key from being computed once per term.
+ */
+function matchingItems(sql: postgres.Sql, query: TextQuery, where: postgres.Fragment) {
+  return sql`
+    SELECT i.id, i.published_at, length(i.search_text) AS text_length, counted.counts,
+           counted.occurrences
+    FROM items i
+    CROSS JOIN LATERAL (SELECT search_key(i.search_text) AS key OFFSET 0) k
+    CROSS JOIN LATERAL (
+      SELECT array_agg(n ORDER BY t.ordinal) AS counts, sum(n)::int AS occurrences
+      FROM unnest(${query.keys}::text[]) WITH ORDINALITY AS t (key, ordinal)
+      CROSS JOIN LATERAL (
+        SELECT (length(k.key) - length(replace(k.key, t.key, ''))) / length(t.key) AS n
+      ) c
+    ) counted
+    WHERE search_vector(search_key(i.search_text)) @@ ${query.candidates}::tsquery
+      AND ${where}
+      AND counted.occurrences > 0
+  `;
 }
 
 export async function hybridSearch(
@@ -131,152 +178,196 @@ export async function hybridSearch(
   // answer depend on the input: with no vector table, an empty query claimed
   // "hybrid" and a non-empty one admitted "text-only" on the same install.
   const useVector = queryVector !== null && (await itemEmbeddingsExists(sql));
+  const mode = useVector ? "hybrid" : "text-only";
+  if (options.terms.every((term) => term.trim() === "")) return { mode, hits: [] };
+  // Once for both attempts below: it compares with every embedding.
+  const nearest = useVector ? await nearestItems(sql, options, queryVector) : [];
 
   const query = await buildQuery(sql, options.terms);
-  if (!query) return { mode: useVector ? "hybrid" : "text-only", hits: [] };
+  if (!query) return { mode, hits: [] };
+  const { hits, matched } = await runSearch(sql, options, query, nearest);
 
-  const depth = candidateDepthFor(options);
-  const maxDistance = options.maxDistance ?? DEFAULT_MAX_DISTANCE;
+  const unfinished = unfinishedTerms(options.terms, query, matched);
+  if (unfinished.length === 0) return { mode, hits };
+  const longer = await buildQuery(sql, options.terms, unfinished);
+  if (!longer) return { mode, hits };
+  return { mode, hits: (await runSearch(sql, options, longer, nearest, unfinished)).hits };
+}
+
+/**
+ * Whole words first. Only when no article has a term is its last word allowed
+ * to go on: `ai` should not bring up `aid` as long as there are articles about
+ * AI, but an unfinished word should not come back empty.
+ */
+function unfinishedTerms(terms: string[], query: TextQuery, matched: Set<string>): string[] {
+  return terms.filter((_, n) => {
+    const key = query.termKeys[n] ?? "";
+    return key.endsWith(MARK) && !matched.has(key);
+  });
+}
+
+/** Of a TextQuery, the terms that any of the items in `matching` has. */
+function matchedKeys(sql: postgres.Sql, query: TextQuery) {
+  return sql`ARRAY(
+    SELECT DISTINCT t.key
+    FROM matching m, unnest(${query.keys}::text[], m.counts) AS t (key, n)
+    WHERE t.n > 0
+  )`;
+}
+
+/** The filters of a search, on an item `i`. */
+function filters(sql: postgres.Sql, options: SearchFilters): postgres.Fragment {
   const since = options.since ? options.since.toISOString() : null;
   const anySource = !options.sourceIds;
   const sourceIds = [...(options.sourceIds ?? [])];
   const unreadOnly = options.unreadOnly ?? false;
+  return sql`
+    (${since}::timestamptz IS NULL OR i.published_at >= ${since}::timestamptz)
+    AND (${anySource}::boolean OR EXISTS (
+      SELECT 1 FROM item_sources s
+      WHERE s.item_id = i.id AND s.source_id = ANY(${sourceIds}::uuid[])
+    ))
+    ${options.tagId ? sql`AND i.id IN ${itemsTagged(sql, options.userId, options.tagId)}` : sql``}
+    AND (NOT ${unreadOnly}::boolean OR NOT EXISTS (
+      SELECT 1 FROM item_state st
+      WHERE st.item_id = i.id AND st.user_id = ${options.userId}::uuid
+        AND st.read_at IS NOT NULL
+    ))
+  `;
+}
 
-  // Narrowed here rather than relying on useVector, so the vector literal is
-  // known to be present where the query interpolates it.
-  if (useVector && queryVector !== null) {
-    const hits = await sql<SearchHit[]>`
-        WITH text_arm AS (
-          SELECT id, row_number() OVER (ORDER BY score DESC, published_at DESC) AS rank
-          FROM (
-            SELECT
-              i.id,
-              i.published_at,
-              -- Length-normalised term frequency; see the note at the top.
-              pgroonga_score(i.tableoid, i.ctid) / sqrt(GREATEST(length(i.search_text), 1)) AS score
-            FROM items i
-            WHERE i.search_text &@~ ${query}
-              AND (${since}::timestamptz IS NULL OR i.published_at >= ${since}::timestamptz)
-              AND (${anySource}::boolean OR EXISTS (
-                SELECT 1 FROM item_sources s
-                WHERE s.item_id = i.id AND s.source_id = ANY(${sourceIds}::uuid[])
-              ))
-              AND (NOT ${unreadOnly}::boolean OR NOT EXISTS (
-                SELECT 1 FROM item_state st
-                WHERE st.item_id = i.id AND st.user_id = ${options.userId}::uuid
-                  AND st.read_at IS NOT NULL
-              ))
-            ORDER BY score DESC
-            LIMIT ${depth}
-          ) t
-        ),
-        vector_arm AS (
-          SELECT id, row_number() OVER (ORDER BY distance) AS rank
-          FROM (
-            SELECT e.item_id AS id, e.embedding <=> ${queryVector}::vector AS distance
-            FROM item_embeddings e
-            WHERE EXISTS (
-                SELECT 1 FROM items i
-                WHERE i.id = e.item_id
-                  AND (${since}::timestamptz IS NULL OR i.published_at >= ${since}::timestamptz)
-              )
-              AND (${anySource}::boolean OR EXISTS (
-                SELECT 1 FROM item_sources s
-                WHERE s.item_id = e.item_id AND s.source_id = ANY(${sourceIds}::uuid[])
-              ))
-              AND (NOT ${unreadOnly}::boolean OR NOT EXISTS (
-                SELECT 1 FROM item_state st
-                WHERE st.item_id = e.item_id AND st.user_id = ${options.userId}::uuid
-                  AND st.read_at IS NOT NULL
-              ))
-            ORDER BY e.embedding <=> ${queryVector}::vector
-            LIMIT ${depth}
-          ) v
-          WHERE distance < ${maxDistance}
-        ),
-        fused AS (
-          SELECT
-            COALESCE(t.id, v.id) AS id,
-            COALESCE(1.0 / (${RRF_K} + t.rank), 0) + COALESCE(1.0 / (${RRF_K} + v.rank), 0) AS rrf,
-            t.rank AS text_rank,
-            v.rank AS vector_rank
-          FROM text_arm t
-          FULL OUTER JOIN vector_arm v ON v.id = t.id
-        )
-        SELECT
-          i.id,
-          i.url,
-          i.title,
-          ${sql.unsafe(ISO_PUBLISHED_AT)} AS "publishedAt",
-          i.summary,
-          (pgroonga_snippet_html(
-            i.search_text, pgroonga_query_extract_keywords(${query})
-          ))[1] AS snippet,
-          f.rrf::float8 AS rrf,
-          f.text_rank::int AS "textRank",
-          f.vector_rank::int AS "vectorRank"
-        FROM fused f
-        JOIN items i ON i.id = f.id
-        ORDER BY f.rrf DESC, i.published_at DESC
-        LIMIT ${options.limit}
-    `;
-    return { mode: "hybrid", hits: [...hits] };
-  }
+/** The items closest to the query in meaning, closest first. */
+async function nearestItems(
+  sql: postgres.Sql,
+  options: SearchOptions,
+  queryVector: string,
+): Promise<string[]> {
+  const rows = await sql<{ id: string }[]>`
+    SELECT id
+    FROM (
+      SELECT e.item_id AS id, e.embedding <=> ${queryVector}::halfvec AS distance
+      FROM item_embeddings e
+      WHERE EXISTS (SELECT 1 FROM items i WHERE i.id = e.item_id AND ${filters(sql, options)})
+      ORDER BY e.embedding <=> ${queryVector}::halfvec
+      LIMIT ${candidateDepthFor(options)}
+    ) v
+    WHERE distance < ${options.maxDistance ?? DEFAULT_MAX_DISTANCE}
+    ORDER BY distance
+  `;
+  return rows.map(({ id }) => id);
+}
 
-  const hits = await sql<SearchHit[]>`
-        WITH text_arm AS (
-          SELECT id, row_number() OVER (ORDER BY score DESC, published_at DESC) AS rank
-          FROM (
-            SELECT
-              i.id,
-              i.published_at,
-              pgroonga_score(i.tableoid, i.ctid) / sqrt(GREATEST(length(i.search_text), 1)) AS score
-            FROM items i
-            WHERE i.search_text &@~ ${query}
-              AND (${since}::timestamptz IS NULL OR i.published_at >= ${since}::timestamptz)
-              AND (${anySource}::boolean OR EXISTS (
-                SELECT 1 FROM item_sources s
-                WHERE s.item_id = i.id AND s.source_id = ANY(${sourceIds}::uuid[])
-              ))
-              AND (NOT ${unreadOnly}::boolean OR NOT EXISTS (
-                SELECT 1 FROM item_state st
-                WHERE st.item_id = i.id AND st.user_id = ${options.userId}::uuid
-                  AND st.read_at IS NOT NULL
-              ))
-            ORDER BY score DESC
-            LIMIT ${depth}
-          ) t
-        )
-        SELECT
-          i.id,
-          i.url,
-          i.title,
-          ${sql.unsafe(ISO_PUBLISHED_AT)} AS "publishedAt",
-          i.summary,
-          (pgroonga_snippet_html(
-            i.search_text, pgroonga_query_extract_keywords(${query})
-          ))[1] AS snippet,
-          -- One arm reduces RRF to ordering by that arm's rank, so the shape of
-          -- the response does not change when embeddings are off.
-          (1.0 / (${RRF_K} + t.rank))::float8 AS rrf,
-          t.rank::int AS "textRank",
-          NULL::int AS "vectorRank"
-        FROM text_arm t
-        JOIN items i ON i.id = t.id
-        ORDER BY t.rank
-        LIMIT ${options.limit}
+async function runSearch(
+  sql: postgres.Sql,
+  options: SearchOptions,
+  query: TextQuery,
+  nearest: string[],
+  unfinished: string[] = [],
+): Promise<{ hits: SearchHit[]; matched: Set<string> }> {
+  const depth = candidateDepthFor(options);
+  // Applied inside each arm. Filtering after fusion would leave fewer than
+  // `depth` candidates, and none at all for a filter that few items pass.
+  const where = filters(sql, options);
+
+  const rows = await sql<
+    (Omit<SearchHit, "snippet"> & { searchText: string; matched: string[] })[]
+  >`
+    WITH matching AS MATERIALIZED (${matchingItems(sql, query, where)}),
+    text_arm AS (
+      SELECT id, row_number() OVER (ORDER BY score DESC, published_at DESC) AS rank
+      FROM (
+        SELECT id, published_at,
+               -- Length-normalised term frequency; see the note at the top.
+               occurrences / sqrt(GREATEST(text_length, 1)) AS score
+        FROM matching
+        ORDER BY score DESC, published_at DESC
+        LIMIT ${depth}
+      ) t
+    ),
+    -- Empty without a query vector, so there is one query and one shape of
+    -- answer: RRF over one arm is the order of that arm.
+    vector_arm AS (
+      SELECT id, rank FROM unnest(${nearest}::text[]) WITH ORDINALITY AS v (id, rank)
+    ),
+    fused AS (
+      SELECT
+        COALESCE(t.id, v.id) AS id,
+        COALESCE(1.0 / (${RRF_K} + t.rank), 0) + COALESCE(1.0 / (${RRF_K} + v.rank), 0) AS rrf,
+        t.rank AS text_rank,
+        v.rank AS vector_rank
+      FROM text_arm t
+      FULL OUTER JOIN vector_arm v ON v.id = t.id
+    )
+    SELECT
+      i.id,
+      i.url,
+      i.title,
+      ${sql.unsafe(ISO_PUBLISHED_AT)} AS "publishedAt",
+      i.summary,
+      i.search_text AS "searchText",
+      f.rrf::float8 AS rrf,
+      f.text_rank::int AS "textRank",
+      f.vector_rank::int AS "vectorRank",
+      -- The terms that any article has. Not from the hits, which are limited.
+      ${matchedKeys(sql, query)} AS matched
+    FROM fused f
+    JOIN items i ON i.id = f.id
+    ORDER BY f.rrf DESC, i.published_at DESC
+    LIMIT ${options.limit}
   `;
 
-  return { mode: "text-only", hits: [...hits] };
+  return {
+    hits: rows.map(({ searchText, matched: _, ...hit }) => ({
+      ...hit,
+      snippet: searchSnippet(searchText, options.terms, { unfinished }),
+    })),
+    matched: new Set(rows[0]?.matched),
+  };
 }
 
 /**
- * The raw text score for a query, for tests and for diagnosis.
+ * Every item whose text holds all of the terms, for doing something to all of
+ * them at once.
  *
- * Exists because a zero score is the silent failure mode of this whole feature:
- * it means the planner stopped using the PGroonga index, and nothing else in
- * the system would notice.
+ * Not the results of hybridSearch: those are the best of many, and what is near
+ * in meaning has no end where it stops being about the query. This has one: the
+ * words are there or they are not. What counts as a word is the same in both,
+ * so that an unfinished one finds here what it finds there.
  */
+export async function itemIdsWithTerms(
+  sql: postgres.Sql,
+  options: {
+    terms: string[];
+    userId: string;
+    sourceIds: readonly string[] | null;
+    tagId: string | null;
+    /** Leave out what was stored at or after this instant. */
+    until: string;
+  },
+): Promise<string[]> {
+  const where = sql`
+    i.created_at < ${options.until}::timestamptz AND ${filters(sql, options)}
+  `;
+  const find = async (query: TextQuery) => {
+    const [row] = await sql<{ ids: string[]; matched: string[] }[]>`
+      WITH matching AS MATERIALIZED (${matchingItems(sql, query, where)})
+      SELECT
+        ARRAY(SELECT id FROM matching WHERE 0 <> ALL (counts)) AS ids,
+        ${matchedKeys(sql, query)} AS matched
+    `;
+    return { ids: row?.ids ?? [], matched: new Set(row?.matched) };
+  };
+
+  const query = await buildQuery(sql, options.terms);
+  if (!query) return [];
+  const { ids, matched } = await find(query);
+  const unfinished = unfinishedTerms(options.terms, query, matched);
+  if (unfinished.length === 0) return ids;
+  const longer = await buildQuery(sql, options.terms, unfinished);
+  return longer ? (await find(longer)).ids : ids;
+}
+
+/** How often each item contains the terms, for tests and for diagnosis. */
 export async function textScores(
   sql: postgres.Sql,
   terms: string[],
@@ -285,9 +376,8 @@ export async function textScores(
   const query = await buildQuery(sql, terms);
   if (!query) return [];
   return sql<{ id: string; score: number }[]>`
-    SELECT i.id, pgroonga_score(i.tableoid, i.ctid)::float8 AS score
-    FROM items i
-    WHERE i.search_text &@~ ${query}
+    SELECT id, occurrences::float8 AS score
+    FROM (${matchingItems(sql, query, sql`true`)}) m
     ORDER BY score DESC
     LIMIT ${limit}
   `;

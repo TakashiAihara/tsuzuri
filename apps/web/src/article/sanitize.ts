@@ -38,7 +38,7 @@ const KEPT = new Set([
 /** Where the size is known, the text does not jump when the picture arrives. */
 const SIZED = new Set(["IMG", "VIDEO"]);
 
-/** PGroonga wraps the words that matched in <span class="keyword">. */
+/** The search wraps the words that matched in <span class="keyword">. */
 const SNIPPET: Config = { ALLOWED_TAGS: ["span"], ALLOWED_ATTR: ["class"] };
 
 export function createSanitizer(window: WindowLike) {

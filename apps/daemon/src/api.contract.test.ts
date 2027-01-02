@@ -14,6 +14,7 @@ import {
   interestStatusSchema,
   itemResponseSchema,
   itemStateResponseSchema,
+  itemsFoundSchema,
   itemsResponseSchema,
   llmStatusSchema,
   rankedItemsResponseSchema,
@@ -22,7 +23,10 @@ import {
   searchResponseSchema,
   sourceResponseSchema,
   sourcesResponseSchema,
-  tagStatusResponseSchema,
+  suggestedTagsResponseSchema,
+  suggestionAnsweredSchema,
+  tagCreatedSchema,
+  tagOperationSchema,
   tagsResponseSchema,
   translateResponseSchema,
   unreadResponseSchema,
@@ -43,6 +47,7 @@ import { createItemStates } from "./item-state.ts";
 import { createLoader } from "./load/loader.ts";
 import { createLoadRunner } from "./load/runner.ts";
 import { createSubscriptions } from "./subscriptions.ts";
+import { createTagging } from "./tagging.ts";
 
 /**
  * The daemon's real responses, parsed through the shared contract.
@@ -164,6 +169,12 @@ describeIfDb("api contract", () => {
       clustering,
       subscriptions: createSubscriptions({ sql: handle.sql, storage, log: () => {} }),
       itemStates: createItemStates({
+        sql: handle.sql,
+        storage,
+        spoolDir: join(storageDir, ".spool"),
+        log: () => {},
+      }),
+      tagging: createTagging({
         sql: handle.sql,
         storage,
         spoolDir: join(storageDir, ".spool"),
@@ -389,8 +400,8 @@ describeIfDb("api contract", () => {
   });
 
   test("GET /items/:id carries what the model said about the article", async () => {
-    // A summary, a translation and tags that nothing reads is not enrichment,
-    // it is cost, so they come back with the article.
+    // A summary and a translation that nothing reads is not enrichment, it is
+    // cost, so they come back with the article.
     const body = await parsed(itemResponseSchema, `/items/${ITEM_ID}`);
 
     expect(body.item.id).toBe(ITEM_ID);
@@ -414,29 +425,77 @@ describeIfDb("api contract", () => {
     expect(search.results[0]?.summarySource).toBe("model");
   });
 
-  test("GET /tags", async () => {
-    // The pass suggested two tags the vocabulary does not hold, and
+  test("GET /tags/suggestions", async () => {
+    // The pass suggested two tags nobody had, and
     // TAG_CANDIDATE_PROMOTION_THRESHOLD is 5: one observation is not yet
     // anybody's problem.
-    const body = await parsed(tagsResponseSchema, "/tags");
-    expect(body.tags).toEqual([]);
+    const body = await parsed(suggestedTagsResponseSchema, "/tags/suggestions");
+    expect(body.suggestions).toEqual([]);
+    await handle.sql`UPDATE tag_vocabulary SET observations = 5`;
+    const due = await parsed(suggestedTagsResponseSchema, "/tags/suggestions");
+    expect(due.suggestions.map((one) => one.slug)).toEqual(["databases", "query-planners"]);
   });
 
-  test("POST /tags/:slug/approve", async () => {
-    const body = await parsed(tagStatusResponseSchema, "/tags/databases/approve", {
-      method: "POST",
-    });
-    expect(body.tag).toEqual({ slug: "databases", status: "approved" });
+  test("POST /tags/suggestions/:slug/approve and reject", async () => {
+    const post = { method: "POST" };
+    const approve = "/tags/suggestions/databases/approve";
+    const body = await parsed(suggestionAnsweredSchema, approve, post);
+    expect(body.suggestion).toEqual({ slug: "databases", status: "approved" });
+    // Again changes nothing, and is no error.
+    await parsed(suggestionAnsweredSchema, approve, post);
 
-    const rejected = await parsed(tagStatusResponseSchema, "/tags/query-planners/reject", {
-      method: "POST",
-    });
-    expect(rejected.tag.status).toBe("rejected");
+    const reject = "/tags/suggestions/query-planners/reject";
+    const rejected = await parsed(suggestionAnsweredSchema, reject, post);
+    expect(rejected.suggestion.status).toBe("rejected");
 
-    // Neither is waiting for a decision any more: an approved tag is not a
-    // candidate for anything, and a rejected one has been answered.
-    const review = await parsed(tagsResponseSchema, "/tags");
-    expect(review.tags).toEqual([]);
+    // Neither is waiting for a decision any more: one is a tag, and one has
+    // been answered.
+    const review = await parsed(suggestedTagsResponseSchema, "/tags/suggestions");
+    expect(review.suggestions).toEqual([]);
+    const { tags } = await parsed(tagsResponseSchema, "/tags");
+    expect(tags).toMatchObject([{ name: "databases", byModel: true, items: 0 }]);
+
+    // What is a tag is not rejected, but deleted: it may be on articles.
+    const refused = await app.fetch(
+      new Request("http://test/tags/suggestions/databases/reject", post),
+    );
+    expect(refused.status).toBe(409);
+  });
+
+  test("tags are made, put on articles, changed and taken back", async () => {
+    const send = (method: string, body?: unknown): RequestInit => ({
+      method,
+      headers: { "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const { id } = await parsed(tagCreatedSchema, "/tags", send("POST", { name: "later" }));
+    const target = { ids: [ITEM_ID] };
+    expect(await parsed(itemsFoundSchema, "/items/find", send("POST", { target }))).toEqual({
+      count: 1,
+      ids: [ITEM_ID],
+    });
+    const put = await parsed(
+      tagOperationSchema,
+      "/items/tags",
+      send("POST", { target, add: [{ id }] }),
+    );
+    expect(put.changed).toBe(1);
+    const on = [{ id, name: "later", by: "person" as const }];
+    expect((await parsed(itemsResponseSchema, `/items?tag=${id}`)).items[0]?.tags).toEqual(on);
+    expect((await parsed(itemResponseSchema, `/items/${ITEM_ID}`)).tags).toEqual(on);
+    expect((await parsed(searchResponseSchema, `/search?q=Rust&tag=${id}`)).results).toHaveLength(
+      1,
+    );
+
+    await parsed(tagOperationSchema, `/tags/${id}`, send("PATCH", { name: "soon" }));
+    const into = await parsed(tagCreatedSchema, "/tags", send("POST", { name: "someday" }));
+    const merged = await parsed(
+      tagOperationSchema,
+      `/tags/${id}/merge`,
+      send("POST", { into: into.id }),
+    );
+    await parsed(tagOperationSchema, `/tag-ops/${merged.op}/undo`, send("POST"));
+    await parsed(tagOperationSchema, `/tags/${id}`, send("DELETE"));
   });
 
   test("POST /items/:id/translate", async () => {
@@ -599,13 +658,32 @@ describeIfDb("api contract", () => {
       },
       {
         name: "approve a tag nobody suggested",
-        path: "/tags/never-suggested/approve",
+        path: "/tags/suggestions/never-suggested/approve",
         status: 404,
         init: { method: "POST" },
       },
       {
         name: "reject a tag nobody suggested",
-        path: "/tags/never-suggested/reject",
+        path: "/tags/suggestions/never-suggested/reject",
+        status: 404,
+        init: { method: "POST" },
+      },
+      {
+        name: "change to a tag that is not there",
+        path: "/tags/22222222-2222-2222-2222-222222222222",
+        status: 404,
+        init: { method: "PATCH", body: JSON.stringify({ name: "x" }) },
+      },
+      { name: "a tag by its name", path: "/tags/rust", status: 404, init: { method: "DELETE" } },
+      {
+        name: "a tag that is there already",
+        path: "/tags",
+        status: 409,
+        init: { method: "POST", body: JSON.stringify({ name: "Databases" }) },
+      },
+      {
+        name: "undoing what no operation is called",
+        path: "/tag-ops/before-events/undo",
         status: 404,
         init: { method: "POST" },
       },
@@ -666,6 +744,12 @@ describeIfDb("api contract with a stuck object", () => {
       enrichment: createEnrichmentService({ sql: handle.sql, config, interest, provider: null }),
       subscriptions: createSubscriptions({ sql: handle.sql, storage, log: () => {} }),
       itemStates: createItemStates({
+        sql: handle.sql,
+        storage,
+        spoolDir: join(dir, ".spool"),
+        log: () => {},
+      }),
+      tagging: createTagging({
         sql: handle.sql,
         storage,
         spoolDir: join(dir, ".spool"),

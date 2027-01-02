@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { eq, sql as raw } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
 import { createDatabase, type Database } from "./client.ts";
 import { migrate } from "./migrate.ts";
@@ -13,7 +13,7 @@ import {
 } from "./schema.ts";
 
 /**
- * Integration test against a real PostgreSQL with pgroonga and pgvector.
+ * Integration test against a real PostgreSQL with pgvector.
  *
  * Its main job is keeping the hand-written SQL migrations and the Drizzle
  * mirror in schema.ts honest: every table is exercised through Drizzle after
@@ -49,11 +49,22 @@ describeIfDb("schema", () => {
     expect(second.skipped.length).toBeGreaterThan(0);
   });
 
+  test("two processes that start at once migrate once", async () => {
+    await handle.sql.unsafe("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
+    const results = await Promise.all([migrate(handle.sql), migrate(handle.sql)]);
+    const applied = results.flatMap((result) => result.applied);
+    expect(new Set(applied).size).toBe(applied.length);
+    expect(results.map((result) => result.applied.length + result.skipped.length)).toEqual([
+      applied.length,
+      applied.length,
+    ]);
+  });
+
   test("required extensions are installed", async () => {
     const rows = await handle.sql<{ extname: string }[]>`
-      SELECT extname FROM pg_extension WHERE extname IN ('pgroonga', 'vector')
+      SELECT extname FROM pg_extension WHERE extname <> 'plpgsql'
     `;
-    expect(rows.map((r) => r.extname).sort()).toEqual(["pgroonga", "vector"]);
+    expect(rows.map((r) => r.extname)).toContain("vector");
   });
 
   test("seeds the default user so single-user installs need no setup", async () => {
@@ -170,16 +181,6 @@ describeIfDb("schema", () => {
         VALUES (${DEFAULT_USER_ID}, 'telepathy', 'https://example.com/x')
       `),
     ).rejects.toThrow();
-  });
-
-  test("pgroonga finds Japanese text that tsvector would not segment", async () => {
-    // The whole reason pgroonga is a hard dependency: searching for a substring
-    // of a Japanese phrase has to match.
-    const rows = await db
-      .select({ id: items.id })
-      .from(items)
-      .where(raw`${items.searchText} &@~ ${"機械学習"}`);
-    expect(rows.map((r) => r.id)).toEqual(["a".repeat(64)]);
   });
 
   test("deleting a source leaves the global item but drops the link", async () => {

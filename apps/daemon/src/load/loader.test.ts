@@ -168,6 +168,28 @@ describeIfDb("loader", () => {
       expect(Object.keys(await titles())).toEqual([ID_A].sort());
     });
 
+    test("out of time, it finishes the object it is at and leaves the rest pending", async () => {
+      await put(KEY_1, [itemRow(ID_A)]);
+      await put(KEY_2, [itemRow(ID_B)]);
+      const time = new AbortController();
+      const cut = createLoader({
+        sql: handle.sql,
+        storage: {
+          ...storage,
+          get: (key) => {
+            time.abort();
+            return storage.get(key);
+          },
+        },
+        log: (m) => logs.push(m),
+        signal: time.signal,
+      });
+
+      expect(await cut.loadPending()).toMatchObject({ objects: 1, stoppedAt: null });
+      expect(logs).toEqual(["out of time; 1 objects wait for the next run"]);
+      expect((await loader().loadPending()).objects).toBe(1);
+    });
+
     test("a second run applies nothing", async () => {
       await put(KEY_1, [itemRow(ID_A)]);
       await loader().loadPending();

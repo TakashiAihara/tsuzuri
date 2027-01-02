@@ -18,14 +18,11 @@ Most readers treat AI as an add-on and the browser as the only way in. tsuzuri i
 ## Requirements
 
 - [Bun](https://bun.sh) 1.3+
-- Docker (for PostgreSQL)
+- PostgreSQL 17 or later with [pgvector](https://github.com/pgvector/pgvector) 0.7 or later, or Docker to run the bundled one
 
-PostgreSQL needs two extensions, so the bundled image is not interchangeable with a stock one:
+Nothing else is needed from PostgreSQL, so a managed one that offers pgvector will do. The tests run on 17 and 18.
 
-- **PGroonga** — full-text search that segments Japanese and other CJK text. PostgreSQL's built-in `tsvector` tokenizer splits on whitespace, so searching for `機械学習` inside `機械学習の論文` finds nothing.
-- **pgvector** — embedding storage for relevance scoring.
-
-Managed PostgreSQL (RDS, Neon, Supabase) is **not supported**, because PGroonga cannot be installed there.
+**Coming from a version that searched with PGroonga**, start the daemon once on the database as it is. It builds the new index and drops the old one, which PGroonga has to be there for. After that PGroonga is not used, and `VACUUM items; DROP EXTENSION pgroonga;` removes it. The bundled image still has it for this reason only.
 
 ## Quick start
 
@@ -34,7 +31,7 @@ git clone https://github.com/TakashiAihara/tsuzuri
 cd tsuzuri
 bun install
 
-# PostgreSQL with PGroonga + pgvector
+# PostgreSQL with pgvector
 docker compose up -d postgres
 
 # The daemon migrates on boot and starts polling
@@ -85,7 +82,8 @@ All settings are environment variables. Only `DATABASE_URL` is required.
 | --- | --- | --- |
 | `DATABASE_URL` | — | PostgreSQL connection string |
 | `TSUZURI_STORAGE` | `file://./data` | Where fetched items, your subscriptions and what you read, starred or skipped are kept: `file://<dir>` or `s3://<bucket>` (credentials from the `AWS_*` variables). PostgreSQL is rebuilt from it with `tsuzuri rebuild` |
-| `SPOOL_DIR` | `./spool` | Local directory where reads, stars and skips wait until they are written to the storage: up to a minute, longer while the storage does not answer. Put it on a disk that outlives the process |
+| `SPOOL_DIR` | `./spool` | Local directory where reads, stars, skips and tags wait until they are written to the storage: up to a minute, longer while the storage does not answer. Put it on a disk that outlives the process |
+| `SPOOL_ENABLED` | `true` | Turn off where no disk outlives the process. Each change is then written to the storage before it is answered, which takes a round trip and an object of its own. `TSUZURI_STORAGE` must then be set |
 | `HOST` | `127.0.0.1` | Daemon bind address |
 | `PORT` | `8787` | Daemon port |
 | `USER_AGENT` | `tsuzuri/0.1 (+…)` | Sent on every request so site owners can identify the crawler |
@@ -93,13 +91,13 @@ All settings are environment variables. Only `DATABASE_URL` is required.
 | `HOST_MIN_INTERVAL_MS` | `1000` | Minimum gap between requests to the same host |
 | `FETCH_CONCURRENCY` | `20` | Feeds fetched at once |
 | `DEFAULT_FETCH_INTERVAL_SECONDS` | `3600` | Polling interval for new subscriptions |
-| `COLLECTOR_ENABLED` | `true` | Whether the daemon fetches. Set to `false` when `tsuzuri collect` does it instead |
+| `COLLECTOR_ENABLED` | `true` | Whether the daemon fetches. Set to `false`, for rounds too, when `tsuzuri collect` does it instead |
 | `DEGRADE_AFTER_FAILURES` | `5` | Consecutive failures before a source is marked degraded |
 | `FETCH_ALLOW_PRIVATE_TARGETS` | `false` | Allow subscriptions on your own network (loopback and private ranges). Link-local stays blocked |
 | `FETCH_SECRET_<NAME>`, `FETCH_SECRET_<NAME>_ORIGIN` | — | A key that rules can name, and the only site it is sent to. See [docs/rules.md](docs/rules.md#keys-and-passwords) |
 | `SEARCH_MAX_DISTANCE` | `0.6` | Cosine distance beyond which a vector match is not a result |
 
-The CLI reads `TSUZURI_ENDPOINT` (default `http://127.0.0.1:8787`), so it works against a daemon on another machine.
+The CLI reads `TSUZURI_ENDPOINT` (default `http://127.0.0.1:8787`), so it works against a daemon on another machine. If something in front of that daemon asks who is there, `TSUZURI_TOKEN_COMMAND` is a shell command that prints a bearer token for it. The MCP server reads both as well.
 
 ### Fetching without the daemon
 
@@ -120,25 +118,41 @@ It exits with an error when the storage holds no subscriptions at all, since tha
 
 Only one collector may write to a storage at a time. Two overwrite each other's fetch state and fetch the same articles again, so do not leave the daemon's on, and do not let one cron run start while the last is still going (`flock` does it).
 
+### Rounds instead of a daemon that is always up
+
+With `LOOPS_ENABLED=false` the daemon only answers requests, so it can be started on demand and stopped when nobody asks. A round, run from a schedule, does what its loops did and ends:
+
+```bash
+bun run apps/daemon/src/round.ts
+```
+
+It fetches what is due, loads it, embeds, clusters, rebuilds the interest profile and asks the chat model, with the same settings as the daemon. A step that fails does not keep the others from running, and makes the exit code 1. A round that is started while another one runs ends at once. After `ROUND_MAX_SECONDS` (300) it stops, or after twice that when there is much to load, and the next one goes on from there.
+
+Do not run rounds beside a daemon that has its loops on. Like two such daemons, they would fetch, embed and pay for the same articles twice.
+
+Set `ROUND_INTERVAL_SECONDS` (3600) to how far apart the schedule starts them. A round also fetches what falls due in the first half of that time, which would otherwise come a round late.
+
+The daemon needs `SPOOL_ENABLED=false` and `TSUZURI_STORAGE` where no disk outlives it. On a new database, articles show as unread until it has started once, because a round leaves reads, stars and tags to it.
+
 ### Search
 
 `tsuzuri search <query>` runs one query through two retrievers and fuses the results.
 
-- PGroonga finds the exact string, which is what proper nouns and product names need, and what makes `機械学習` match inside `機械学習の論文まとめ`.
+- Full text finds the exact string, which is what proper nouns and product names need, and what makes `機械学習` match inside `機械学習の論文まとめ`. Words written with spaces around them match whole: `AI` does not find `said`. Only when nothing has the whole word is it allowed to go on, so `rus` finds Rust.
 - pgvector finds articles that mean the same thing without sharing a word.
 
 Neither is a fallback for the other: vector similarity buries exact names among their conceptual neighbours, and term matching misses paraphrase entirely. The two are combined by Reciprocal Rank Fusion, which ranks by agreement between them rather than by scores that are not comparable.
 
-With no embedding model configured, search runs on PGroonga alone and says so — the response carries a `mode` of `text-only` and the reason, so an empty result is never mistaken for a disabled half.
+With no embedding model configured, search runs on full text alone and says so — the response carries a `mode` of `text-only` and the reason, so an empty result is never mistaken for a disabled half.
 
 ```bash
 tsuzuri search "Next.js 16" --since 7d --unread
 tsuzuri search 機械学習 --json          # includes per-arm ranks and the fused score
 ```
 
-Two adjustments exist because of how the underlying tools behave, and both are visible in `--json` output:
+Two adjustments exist because of what the raw numbers mean, and both are visible in `--json` output:
 
-- PGroonga scores raw term frequency, with no length normalisation, so a long article mentioning a term once would otherwise outrank a short article about it. Scores are divided by the square root of the document length.
+- Full text counts how often the terms occur, so a long article mentioning a term in passing would otherwise outrank a short article about it. Counts are divided by the square root of the document length.
 - The vector side returns its nearest matches however far away they are, so a query that few documents match textually would fill its results with whatever exists. `SEARCH_MAX_DISTANCE` bounds it.
 
 ### Embeddings
@@ -158,7 +172,7 @@ Off by default, and there is no default model: choosing one commits the database
 
 `openai-compatible` covers Ollama, LM Studio, vLLM, OpenRouter and OpenAI itself. Pick a multilingual model if you read anything other than English.
 
-The model must produce at most 2,000 dimensions, which is pgvector's ceiling for an HNSW index. Wider models are refused at startup with that explanation rather than failing later at index creation — OpenAI's `text-embedding-3-large` is 3,072 natively, and needs `EMBEDDING_DIMENSIONS` set to something within the limit.
+The model must produce at most 4,000 dimensions, which is what fits in a row. Wider models are refused at startup rather than failing at the first article. Embeddings are stored in half precision, 2 KB each at 1,024 dimensions, and a search compares with every one of them.
 
 ```bash
 EMBEDDING_PROVIDER=openai-compatible \
@@ -259,6 +273,32 @@ A report joins a story only if it was published within `CLUSTER_WINDOW_HOURS` of
 
 `tsuzuri doctor` shows how many clusters exist and how many articles are still waiting. With an embedding model configured, an article waits for its vector before it is clustered, so the backlog drains behind the embedding backfill.
 
+### Tags
+
+Put your own tags on articles, by id or on everything a search or a list holds, however old:
+
+```bash
+tsuzuri tag "read later" 4f2a91c7 88b01c3d
+tsuzuri tag rust --search "borrow checker"     # every article holding both words
+tsuzuri tag rust --search rust --dry-run       # only how many that is
+tsuzuri untag rust --all --label News
+tsuzuri read --tag rust                        # read or not
+```
+
+A name nobody has used makes the tag. Case and width do not matter for finding one, and it is shown the way you typed it first. A tag goes on the article you name and not on the other reports of its story, like a star.
+
+```bash
+tsuzuri tags list
+tsuzuri tags rename rust Rust
+tsuzuri tags merge rustlang Rust               # Rust on everything that had either
+tsuzuri tags delete rustlang
+tsuzuri tags undo 0b8f4a52-…                   # as printed by each of these commands
+```
+
+Undo takes back everything one command did, however many articles that was, and leaves alone what you changed since. Like reads and stars, tags are recorded in the storage, and `tsuzuri rebuild` brings them back.
+
+A tag you make is yours alone: a model is not offered it and never sees its name. `tsuzuri tags create rust --by-model` makes one it may attach. What you decide about an article goes before the model: a tag you took off does not come back.
+
 ### Enrichment
 
 A chat model summarises what you read, translates it, and suggests tags for it. Off by default, and with no default model for the same reason embeddings have none: a model cannot be chosen on your behalf.
@@ -311,9 +351,9 @@ An article whose current combination the model has not answered is left alone ra
 | `ENRICH_CONCURRENCY` | `2` | Concurrent requests |
 | `TAG_CANDIDATE_PROMOTION_THRESHOLD` | `5` | Articles a suggested tag must have come up for before `tsuzuri tags review` lists it |
 
-Listings and search return the model's summary where one exists and the feed's where it does not, and carry `summarySource` beside it — `model` or `feed`. Without that field there is no way to tell from a response whether enrichment is doing anything, which is the same problem `mode` and `reason` solve on a search. `tsuzuri show <id>` prints the same three things for one article: the model's summary, the translated title and summary, and the tags attached to it.
+Listings and search return the model's summary where one exists and the feed's where it does not, and carry `summarySource` beside it — `model` or `feed`. Without that field there is no way to tell from a response whether enrichment is doing anything, which is the same problem `mode` and `reason` solve on a search. `tsuzuri show <id>` prints the same for one article, with the translated title and summary.
 
-**Tags are suggestions until you approve them.** No vocabulary ships with tsuzuri: seeding one would put somebody's interests into every installation. So tagging starts in suggest-only mode — candidates accumulate, and nothing is attached to anything until you decide:
+**A model's tags are suggestions until you approve them.** No vocabulary ships with tsuzuri: seeding one would put somebody's interests into every installation. So tagging starts in suggest-only mode — candidates accumulate, and nothing is attached to anything until you decide:
 
 ```bash
 tsuzuri tags review           # candidates the model has proposed often enough to matter
@@ -321,7 +361,7 @@ tsuzuri tags approve rust     # now a real tag, and offered to the model from no
 tsuzuri tags reject crypto-cats
 ```
 
-An empty list in the first days is the documented behaviour, not a broken feature. Two things about a decision are worth knowing before you make it. **Rejecting** a tag takes it off every article carrying it — the filter you use today stops matching — because a rejection is an answer about the word, not only about future prompts. **Approving** one does not go back over articles that already named it, since the pass that named them never saw it as approved; to attach it to them, replay the tagging over the period you care about:
+An empty list in the first days is the documented behaviour, not a broken feature. **Approving** a suggestion makes it a tag like the ones you make yourself, except that the model may attach it; `tsuzuri tags delete` takes it back off everything. It does not go back over articles that already named it, since the pass that named them never saw it as approved; to attach it to them, replay the tagging over the period you care about:
 
 ```bash
 tsuzuri enrich --since 30d --kind tags --force
@@ -388,7 +428,7 @@ CLI ─┐
 Web ─┼─ HTTP/JSON ─→ daemon ─┬─ ingest  ─→ source layer (feed / rule / plugin / external)
 MCP ─┘                       └─ enrich  ─→ LLM + embedding providers (optional)
                                    │
-                             PostgreSQL + pgvector + PGroonga
+                             PostgreSQL + pgvector
 ```
 
 Two decisions shape everything else:
@@ -423,7 +463,7 @@ This narrows the exposure rather than eliminating it. The address is checked by 
 | Phase | Scope | State |
 | --- | --- | --- |
 | P1 | Ingest (RSS/Atom/JSON Feed), storage, CLI, OPML import | done |
-| P2 | Embeddings, hybrid search (pgvector + PGroonga), MCP server | done |
+| P2 | Embeddings, hybrid search (full text + pgvector), MCP server | done |
 | P3 | Interest scoring, summarisation, translation, tagging, article duplicate clustering, digests | in progress |
 | P4 | Web UI (React + TanStack + shadcn/ui), packaging | in progress |
 | P5 | Source plugins: declarative YAML rules, TypeScript plugins, external generators | rules for pages, JSON, Parquet and S3-compatible buckets done |

@@ -88,14 +88,15 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
       return { state: {}, story: read === undefined ? [] : story.map((other) => other.id) };
     }
     if (item) {
-      const { readAt, starredAt, sourceIds, imageUrl } = item;
+      const { readAt, starredAt, sourceIds, imageUrl, tags } = item;
       return {
         item: { ...item, contentHtml: `<p>Body of ${item.title}</p>` },
-        enrichment: { summary: null, summarySource: "feed", translation: null, tags: [] },
+        enrichment: { summary: null, summarySource: "feed", translation: null },
         readAt,
         starredAt,
         sourceIds,
         imageUrl,
+        tags,
       };
     }
     throw new Error(`no such thing: ${method} ${url.pathname}`);
