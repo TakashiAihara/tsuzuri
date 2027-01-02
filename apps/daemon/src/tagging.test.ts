@@ -361,6 +361,7 @@ describeIfDb("tagging", () => {
   test("a rejected word is recorded once, and is still rejected after a rebuild", async () => {
     expect((await tagging.reject("crypto")).op).not.toBeNull();
     expect(await tagging.reject("crypto")).toEqual({ op: null, changed: 0 });
+    expect(await tagging.reject("Ｃrypto")).toEqual({ op: null, changed: 0 });
     await tagging.approve("crypto");
     await expectRecorded();
     expect(await readTagEvents(storage)).toHaveLength(2);

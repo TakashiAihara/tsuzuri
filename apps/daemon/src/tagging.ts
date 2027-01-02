@@ -437,8 +437,9 @@ export function createTagging(deps: JournalDeps) {
       }),
 
     /** Do not suggest this word again. Making a tag of it is still possible. */
-    reject: (word: string) =>
+    reject: (name: string) =>
       operate(async (tx) => {
+        const word = tagKey(name) ?? name;
         const rejections = (await readTagRejections(tx)).filter(
           (state) => state.userId === DEFAULT_USER_ID,
         );
