@@ -62,10 +62,23 @@ fields:
   publishedAt: created_at
 ```
 
+So does a file in a bucket, [see below](#files-in-a-bucket), and a table in Parquet, wherever it is:
+
+```yaml
+url: https://example.com/exports/posts.parquet
+title: Example posts
+rows:
+  type: parquet
+fields:
+  url: link
+  title: title
+  publishedAt: { from: published_on, timezone: Asia/Tokyo }
+```
+
 | Setting | Meaning |
 | --- | --- |
-| `rows.type` | `xpath` for a page, `json` for an API |
-| `rows.each` | Selects each article: the element around it, or the object with it |
+| `rows.type` | `xpath` for a page, `json` for an API, `parquet` for a table |
+| `rows.each` | Selects each article: the element around it, or the object with it. A table has no such setting, because each of its rows is an article |
 | `rows.allowEmpty` | `true` if there may be no articles. Otherwise finding none counts as a failure, because it is also what a redesigned page looks like |
 
 - A page is read as a browser reads it, so a path copied from its developer tools fits. What scripts add later is not there.
@@ -82,6 +95,40 @@ fields:
 | `fetch.headers` | Request headers to add |
 | `fetch.query` | Parameters to add to the URL |
 | `fetch.robots` | `ignore` to fetch although the site's robots.txt asks crawlers not to. Your decision for this one subscription; it is kept to otherwise. Feeds are fetched without asking |
+
+### Files in a bucket
+
+`type: s3` reads from Cloudflare R2, Amazon S3 and whatever else speaks the S3 protocol:
+
+```yaml
+url: https://0123456789abcdef.r2.cloudflarestorage.com/my-bucket/posts/*.parquet
+title: Posts from my bucket
+fetch:
+  type: s3
+  accessKeyId: 89abcdef01234567
+  secretAccessKey: "${MY_BUCKET}"
+rows:
+  type: parquet
+fields:
+  url: { template: "https://example.com/posts/{id}" }
+  title: title
+  image: images[0].url
+  publishedAt: created_at
+```
+
+The URL is `https://<endpoint>/<bucket>/<key>`. The secret access key is [named, not written](#keys-and-passwords): this rule needs `FETCH_SECRET_MY_BUCKET` and, in `FETCH_SECRET_MY_BUCKET_ORIGIN`, the endpoint. Whoever can add a subscription can read with that key whatever it opens, so make one that can only read, and only this bucket.
+
+| Setting | Meaning |
+| --- | --- |
+| `fetch.accessKeyId`, `fetch.secretAccessKey` | The key to ask with. Leave both out for a bucket that anyone may read |
+| `fetch.region` | `auto` if left out, which R2 wants. Amazon wants the region of the bucket |
+| `fetch.newest` | With a `*` in the URL: how many of the files it fits are read, the last changed first. 10 if left out, 100 at most |
+
+- A `*` in the key stands for any characters, also for `/`. `posts/*` is all that is in the folder, at any depth, and `posts/dt=2027-*.json` the JSON files of a year. A `*` that is part of a name is written `%2A`.
+- The files read together are one list of articles, so `newest` has to be at least as many as are written between two fetches. They are only downloaded when one of them is another than the last time.
+- It works for JSON (`rows.type: json`) the same way, with `rows.each` as the path in each file: `[*]` if the file is a list.
+- Addresses in a file have to be whole. A relative one is relative to nothing.
+- A bucket on your own network needs `FETCH_ALLOW_PRIVATE_TARGETS=true`.
 
 ### Keys and passwords
 
@@ -183,9 +230,16 @@ Paths, asked of one row at a time. They are the part of JSONPath that finds a va
 - `$.title` would look at the top for every article, so it is refused in a field.
 - `summary` loses its markup, as in a feed. Ids keep all their digits.
 
+## Selectors for a table
+
+The same paths, where the first name is a column: `title`, `author.name` in a column of structs, `images[0].url` in one of lists, `['published at']` for a name with a space. A column of JSON can be looked into as well.
+
+- A date, and a time that is stored without a zone, is in the `timezone` of the rule. DuckDB's `TIMESTAMP` and what pandas writes for a time without a zone are such times.
+- Up to 10,000 rows and 50 MB are read at once. A larger table is for querying; write what you want to read of it to a file of its own.
+
 ## When a rule stops fitting
 
-A subscription whose rule finds no rows counts as failed, unless `allowEmpty` says otherwise. So does one whose rule finds no `url`, no `title` or no readable `publishedAt` in **any** row or entry, although the rule names that field. Nothing from that fetch is stored, the reason is its `lastError`, and it is tried again. Missing in some entries is fine.
+A subscription whose rule finds no rows counts as failed, unless `allowEmpty` says otherwise. So does one whose rule finds no `url`, no `title` or no readable `publishedAt` in **any** row or entry, although the rule names that field. Nothing from that fetch is stored, the reason is its `lastError`, and it is tried again. Missing in some entries is fine. A table says which columns it has, so there a field of any kind fails when its column is in none of the files.
 
 Reading what was fetched has ten seconds, in a process of its own. A rule that is not through by then, usually for a regular expression that tries too many ways, fails as well and holds up nothing else.
 

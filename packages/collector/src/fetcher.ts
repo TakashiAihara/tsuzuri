@@ -154,12 +154,7 @@ export function createFetcher(options: FetcherOptions): Fetcher {
    * decorative.
    */
   async function send(
-    {
-      url,
-      shownUrl,
-      secretHeaders,
-      redactor,
-    }: Pick<FilledRequest, "url" | "shownUrl" | "secretHeaders" | "redactor">,
+    { url, shownUrl, secretHeaders, sign, redactor }: Omit<FilledRequest, "plainHeaders">,
     init: RequestInit & { headers: Headers },
     robots: boolean,
     signal: AbortSignal,
@@ -179,6 +174,7 @@ export function createFetcher(options: FetcherOptions): Fetcher {
       const headers = new Headers(init.headers);
       if (new URL(target).origin === origin) {
         for (const [name, value] of secretHeaders) headers.set(name, value);
+        for (const [name, value] of Object.entries(sign(target))) headers.set(name, value);
       }
       const response = await fetch(target, { ...init, headers, signal, redirect: "manual" });
 

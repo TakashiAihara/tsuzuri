@@ -4,11 +4,12 @@ import { decodeJson } from "../decode.ts";
 import { textFromMarkup } from "../html.ts";
 import { RuleError, type SelectorLanguage } from "./fields.ts";
 import { compileIsGone, compileJsonPath, parseJson, takesEach } from "./json-path.ts";
-import { compileRowReader, type RowReader } from "./rows.ts";
+import { compileRowReader, type RowReader, splitEach } from "./rows.ts";
 
 type JsonRows = Extract<PageRule["rows"], { type: "json" }>;
 
-const selectors: SelectorLanguage<unknown> = (selector) => {
+/** Paths into a row that is a value of JSON, or can pass for one. */
+export const pathSelectors: SelectorLanguage<unknown> = (selector) => {
   // `$..a` goes on to be refused for its "..".
   if (/^\$(?=\.(?!\.)|\[|$)/.test(selector)) {
     const own = selector.slice(1).replace(/^\./, "") || "@";
@@ -40,8 +41,8 @@ export function compileJsonRows(rule: JsonRows, fields: FieldRules): RowReader {
     accept: "application/json, */*;q=0.8",
     allowEmpty: rule.allowEmpty ?? false,
     fields,
-    language: selectors,
-    split({ body, contentType, url }) {
+    language: pathSelectors,
+    split: splitEach(({ body, contentType, url }) => {
       const text = decodeJson(body, contentType);
       let document: unknown;
       try {
@@ -61,7 +62,7 @@ export function compileJsonRows(rule: JsonRows, fields: FieldRules): RowReader {
       // An error in JSON has no list at all. `allowEmpty` is about an empty one.
       if (isGone(document)) throw new RuleError(emptiness());
       return { rows, baseUrl: url, emptiness };
-    },
+    }),
     deliver: (row) => row,
   });
 }

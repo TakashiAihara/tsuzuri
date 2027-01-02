@@ -3,7 +3,7 @@ import { type FetchedItem, type FieldRules, type RawItem, rawItemSchema } from "
 import type { ReadableDocument } from "../read-apart.ts";
 import { compileFields, type SelectorLanguage } from "./fields.ts";
 
-/** What a document was split into, with the fields of each row filled in. */
+/** What was fetched, split into rows, with the fields of each row filled in. */
 export type RowItems = {
   items: FetchedItem[];
   /** What relative addresses in the rows are relative to. */
@@ -16,16 +16,31 @@ export type RowItems = {
 export type RowReader = {
   /** The Accept header, for a site that has the same thing in several formats. */
   accept: string;
-  read: (document: ReadableDocument, fetchedAt: Date) => RowItems;
+  /** Several documents are one list: a rule fits them together or not at all. */
+  read: (documents: ReadableDocument[], fetchedAt: Date) => Promise<RowItems>;
 };
 
-/** A document split into rows, by whatever way its format has. */
-export type SplitDocument<Row> = {
+/** Documents split into rows, by whatever way their format has. */
+export type Split<Row> = {
   rows: Row[];
   baseUrl: string;
   /** What to say when there are no rows. */
   emptiness: () => string;
 };
+
+/** For a format in which a document says all there is to know about its rows. */
+export function splitEach<Row>(
+  split: (document: ReadableDocument) => Split<Row>,
+): (documents: ReadableDocument[]) => Split<Row> {
+  return (documents) => {
+    const parts = documents.map(split);
+    return {
+      rows: parts.flatMap(({ rows }) => rows),
+      baseUrl: parts[0]?.baseUrl ?? "",
+      emptiness: () => parts[0]?.emptiness() ?? "there is nothing to read",
+    };
+  };
+}
 
 const EMPTY_ITEM: RawItem = rawItemSchema.parse({ url: "" });
 
@@ -40,15 +55,15 @@ export function compileRowReader<Row>(options: {
   allowEmpty: boolean;
   fields: FieldRules;
   language: SelectorLanguage<Row>;
-  split: (document: ReadableDocument) => SplitDocument<Row>;
+  split: (documents: ReadableDocument[]) => Split<Row> | Promise<Split<Row>>;
   /** The row as it was, for the record. */
   deliver: (row: Row) => unknown;
 }): RowReader {
   const fields = compileFields(options.fields, options.language);
   return {
     accept: options.accept,
-    read(document, fetchedAt) {
-      const { rows, baseUrl, emptiness } = options.split(document);
+    async read(documents, fetchedAt) {
+      const { rows, baseUrl, emptiness } = await options.split(documents);
       const items = rows.map((row) => ({
         ...fields.fill(row, EMPTY_ITEM, fetchedAt),
         delivered: shortEnough(options.deliver(row)),

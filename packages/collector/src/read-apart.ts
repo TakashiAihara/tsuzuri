@@ -15,10 +15,9 @@ export type ReadableDocument = Pick<FetchedDocument, "body" | "contentType" | "u
 /** The articles in a document, or why there are none to be had. */
 export type ReadResult = { items: FetchedItem[] } | { error: string };
 
-export type ReadJob = { document: ReadableDocument } & (
-  | { kind: "feed"; rule: FeedRule }
-  | { kind: "rule"; rule: PageRule }
-);
+export type ReadJob =
+  | { kind: "feed"; rule: FeedRule; document: ReadableDocument }
+  | { kind: "rule"; rule: PageRule; documents: ReadableDocument[] };
 
 export const readable = ({ body, contentType, url }: FetchedDocument): ReadableDocument => ({
   body,

@@ -11,6 +11,8 @@
     "@extractus/feed-extractor": "^8.0.3",
     "@tsuzuri/core": "workspace:*",
     "@tsuzuri/store": "workspace:*",
+    "hyparquet": "^1.32.0",
+    "hyparquet-compressors": "^1.1.3",
     "parse5": "8.1.1",
     "xpath": "0.1.0",
     "zod": "^4.4.3"

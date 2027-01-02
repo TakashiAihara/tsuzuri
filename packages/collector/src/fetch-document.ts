@@ -25,7 +25,15 @@ export type FetchedDocument = {
  */
 export async function fetchDocument(
   ctx: SourceContext,
-  { maxBytes = Number.POSITIVE_INFINITY, ...init }: SourceRequestInit & { maxBytes?: number } = {},
+  {
+    maxBytes = Number.POSITIVE_INFINITY,
+    explain,
+    ...init
+  }: SourceRequestInit & {
+    maxBytes?: number;
+    /** What an answer that is an error says about it, if that is known to be of use. */
+    explain?: (response: Response) => Promise<string | null>;
+  } = {},
 ): Promise<FetchedDocument | Exclude<FetchResult, { status: "fetched" }>> {
   const headers = new Headers(init.headers);
   if (ctx.state.etag) headers.set("If-None-Match", ctx.state.etag);
@@ -46,6 +54,7 @@ export async function fetchDocument(
       : { status: "failed", error: message, retryable: true };
   }
 
+  const why = response.ok || response.status === 304 ? null : await explain?.(response);
   // Not going to be read, and a stream nobody reads keeps its connection.
   if (!response.ok) await response.body?.cancel().catch(() => {});
 
@@ -56,7 +65,7 @@ export async function fetchDocument(
   if (!response.ok) {
     return {
       status: "failed",
-      error: `HTTP ${response.status}`,
+      error: `HTTP ${response.status}${why ? ` (${why})` : ""}`,
       // 4xx other than rate limiting means the subscription itself is wrong;
       // retrying on a schedule will not fix a 404.
       retryable: response.status >= 500 || response.status === 429,

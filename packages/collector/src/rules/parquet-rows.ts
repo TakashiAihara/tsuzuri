@@ -1,0 +1,202 @@
+import type { FieldRule, FieldRules, PageRule } from "@tsuzuri/core";
+import { parquetMetadataAsync, parquetReadObjects, parquetSchema } from "hyparquet";
+import { compressors } from "hyparquet-compressors";
+
+import type { ReadableDocument } from "../read-apart.ts";
+import { parseTemplate, RuleError } from "./fields.ts";
+import { firstName, parseJson } from "./json-path.ts";
+import { pathSelectors } from "./json-rows.ts";
+import { compileRowReader, type RowReader } from "./rows.ts";
+
+type ParquetRows = Extract<PageRule["rows"], { type: "parquet" }>;
+type Row = Record<string, unknown>;
+
+/** More than anybody reads. A table of this size is there to be queried. */
+const MAX_ROWS = 10_000;
+/** Packed well, a small file can hold any amount. */
+const MAX_UNPACKED_BYTES = 200_000_000;
+
+/**
+ * A table, of which each row is an article. A row is read as the object it
+ * would be in JSON, so that selectors are the same paths, into nested columns
+ * as well.
+ */
+export function compileParquetRows(rule: ParquetRows, fields: FieldRules): RowReader {
+  const needed = Object.entries(fields).flatMap(([field, one]) => (one ? [{ field, one }] : []));
+  return compileRowReader<unknown>({
+    accept: "application/vnd.apache.parquet, */*;q=0.8",
+    allowEmpty: rule.allowEmpty ?? false,
+    fields,
+    language: pathSelectors,
+    async split(documents) {
+      const rows: Row[] = [];
+      const columns = new Set<string>();
+      for (const document of documents) {
+        const table = await readTable(document, MAX_ROWS - rows.length);
+        for (const row of table.rows) rows.push(row);
+        for (const column of table.columns) columns.add(column);
+      }
+      // A table says which columns it has. One that lost its pictures is not
+      // one in which no article has a picture. An older file may lack a column
+      // that was added since, so it is enough when any of them has it.
+      for (const { field, one } of needed) {
+        const missing = missingColumns(one, columns);
+        if (missing.length > 0) {
+          throw new RuleError(
+            `fields.${field}: there is no column ${missing.join(" or ")}, ` +
+              `only ${[...columns].join(", ").slice(0, 300)}`,
+          );
+        }
+      }
+      return {
+        rows,
+        baseUrl: documents[0]?.url ?? "",
+        emptiness: () => "the table has no rows",
+      };
+    },
+    deliver: (row) => row,
+  });
+}
+
+/** The columns a field cannot do without and that are not there. */
+function missingColumns(rule: FieldRule, columns: ReadonlySet<string>): string[] {
+  const isGone = (selector: string) => {
+    const name = firstName(selector);
+    return name !== null && !columns.has(name);
+  };
+  // Of several selectors one will do. A template takes all of its own.
+  const alternatives = [rule.from ?? []].flat();
+  if (alternatives.length > 0) return alternatives.every(isGone) ? alternatives : [];
+  return parseTemplate(rule.template ?? "")
+    .flatMap((part) => (typeof part === "string" ? [] : [part.selector]))
+    .filter(isGone)
+    .slice(0, 1);
+}
+
+const MAGIC = "PAR1";
+
+async function readTable(
+  { body, url }: ReadableDocument,
+  maxRows: number,
+): Promise<{ rows: Row[]; columns: string[] }> {
+  const starts = new TextDecoder().decode(body.subarray(0, 40));
+  if (!starts.startsWith(MAGIC)) {
+    throw new RuleError(`${nameOf(url)} is not a Parquet file; it starts with "${starts}"`);
+  }
+  const file = {
+    byteLength: body.byteLength,
+    // Of the memory itself: the slice of a Buffer is only a view of it.
+    slice: (start: number, end = body.byteLength) =>
+      body.buffer.slice(body.byteOffset + start, body.byteOffset + end) as ArrayBuffer,
+  };
+  try {
+    const metadata = await parquetMetadataAsync(file, { parsers });
+    if (Number(metadata.num_rows) > maxRows) {
+      throw new RuleError(
+        `there are more than ${MAX_ROWS} rows, which is not read; subscribe to smaller files, or fewer of them`,
+      );
+    }
+    const top = parquetSchema(metadata).children;
+    const local = new Set(top.filter(isLocalTime).map(({ element }) => element.name));
+    const rows = await parquetReadObjects({
+      file,
+      metadata,
+      parsers,
+      compressors: withinLimit(MAX_UNPACKED_BYTES),
+    });
+    return {
+      rows: rows.map((row) =>
+        Object.fromEntries(
+          Object.entries(row).map(([name, value]) => [name, asJson(value, local.has(name))]),
+        ),
+      ),
+      columns: top.map(({ element }) => element.name),
+    };
+  } catch (error) {
+    if (error instanceof RuleError) throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new RuleError(`${nameOf(url)} could not be read as Parquet: ${reason}`);
+  }
+}
+
+/** The name of a file for a message, without the address, which can be long. */
+function nameOf(url: string): string {
+  const name = new URL(url).pathname.split("/").at(-1) || "the answer";
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
+
+type Parsers = NonNullable<Parameters<typeof parquetReadObjects>[0]["parsers"]>;
+
+const parsers: Parsers = {
+  // A day is not the moment it starts in London: which it is depends on the
+  // zone, and that is the rule's to say.
+  dateFromDays: (days) => {
+    const date = new Date(days * 86_400_000);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10);
+  },
+  // What is in such a column was never checked to be JSON.
+  jsonFromBytes: (bytes) => {
+    const text = bytes && new TextDecoder().decode(bytes);
+    try {
+      return parseJson(text);
+    } catch {
+      return text;
+    }
+  },
+};
+
+type SchemaTree = ReturnType<typeof parquetSchema>;
+
+/** Whether a column holds times as a clock on some wall showed them, in no zone. */
+function isLocalTime(column: SchemaTree): boolean {
+  const leaves = (at: SchemaTree): SchemaTree[] =>
+    at.children.length > 0 ? at.children.flatMap(leaves) : [at];
+  const times = leaves(column).flatMap(({ element: { logical_type: type } }) =>
+    type?.type === "TIMESTAMP" ? [type] : [],
+  );
+  return times.length > 0 && times.every((type) => !type.isAdjustedToUTC);
+}
+
+/** A value of a table as JSON would have it. */
+function asJson(value: unknown, localTime: boolean): unknown {
+  if (value === undefined || value === null) return null;
+  // Ids keep all their digits.
+  if (typeof value === "bigint")
+    return Number.isSafeInteger(Number(value)) ? Number(value) : String(value);
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return null;
+    const written = value.toISOString();
+    return localTime ? written.slice(0, 19) : written;
+  }
+  // Bytes that are not text are hashes and the like.
+  if (value instanceof Uint8Array) return Buffer.from(value).toString("hex");
+  if (ArrayBuffer.isView(value))
+    return asJson(Array.from(value as unknown as ArrayLike<unknown>), localTime);
+  if (Array.isArray(value)) return value.map((one) => asJson(one, localTime));
+  if (typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([name, one]) => [name, asJson(one, localTime)]),
+    );
+  }
+  return value;
+}
+
+/** The decompressors, which stop once there is more than `limit` in all. */
+function withinLimit(limit: number): typeof compressors {
+  let left = limit;
+  return Object.fromEntries(
+    Object.entries(compressors).map(([codec, decompress]) => [
+      codec,
+      (input: Uint8Array, length: number) => {
+        left -= length;
+        if (left < 0) throw new RuleError(`there are more than ${limit} bytes in it, unpacked`);
+        return decompress(input, length);
+      },
+    ]),
+  );
+}

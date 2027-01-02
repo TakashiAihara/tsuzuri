@@ -19,6 +19,12 @@ export function takesEach(path: string): boolean {
   return last !== undefined && "every" in last;
 }
 
+/** The name a path starts with, or null for one that starts otherwise. */
+export function firstName(path: string): string | null {
+  const first = parseSteps(path)[0];
+  return first !== undefined && "name" in first ? first.name : null;
+}
+
 /**
  * Whether what `path` leads to is gone, which is not the same as a list on the
  * way that is there and empty.
