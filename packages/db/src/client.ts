@@ -13,6 +13,24 @@ export type CreateDatabaseOptions = {
 };
 
 /**
+ * `url` without `channel_binding`, which postgres.js would pass on to the server
+ * as a setting that no server knows. Neon puts it in the string it hands out.
+ *
+ * It asks for proof that nobody sits between the two ends. postgres.js cannot
+ * bind the channel, and it takes any certificate for `sslmode=require`. So
+ * `require` becomes what does give that proof: a certificate that is checked.
+ */
+export function forDriver(url: string): string {
+  const [base = "", query] = url.split("?", 2);
+  const params = new URLSearchParams(query);
+  const binding = params.get("channel_binding");
+  if (binding === null) return url;
+  params.delete("channel_binding");
+  if (binding === "require") params.set("sslmode", "verify-full");
+  return params.size > 0 ? `${base}?${params}` : base;
+}
+
+/**
  * Open a connection pool and a Drizzle handle over it.
  *
  * Returns the raw postgres.js client too: the search functions and pgvector's
@@ -22,7 +40,7 @@ export type CreateDatabaseOptions = {
  * The caller owns the lifetime and must call close().
  */
 export function createDatabase(options: CreateDatabaseOptions) {
-  const sql = postgres(options.url, {
+  const sql = postgres(forDriver(options.url), {
     max: options.max ?? 10,
     // Feed bodies and article HTML are large; leaving prepared statements on
     // for one-shot admin queries buys nothing.

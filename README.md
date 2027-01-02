@@ -134,6 +134,8 @@ Set `ROUND_INTERVAL_SECONDS` (3600) to how far apart the schedule starts them. A
 
 The daemon needs `SPOOL_ENABLED=false` and `TSUZURI_STORAGE` where no disk outlives it. On a new database, articles show as unread until it has started once, because a round leaves reads, stars and tags to it.
 
+[docs/cloud-run.md](docs/cloud-run.md) puts both on Google Cloud Run, with PostgreSQL at Neon and the storage in Cloudflare R2, inside their free tiers.
+
 ### Search
 
 `tsuzuri search <query>` runs one query through two retrievers and fuses the results.

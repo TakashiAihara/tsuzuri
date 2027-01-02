@@ -21,6 +21,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run lint
       - run: bun run typecheck
+      - run: shellcheck --severity=warning scripts/*.sh
 
       # A stock image with pgvector and nothing else, so that anything more the
       # code came to need would fail here.
