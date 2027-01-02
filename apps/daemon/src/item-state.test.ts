@@ -360,6 +360,18 @@ describeIfDb("item states", () => {
       expect(logged.join()).toContain("cannot tell whether");
     });
 
+    test("so is a file that cannot be read, and the others are looked at all the same", async () => {
+      await mkdir(join(dir, "spool"));
+      const loop = "item-state-000000000000.jsonl";
+      await symlink(loop, join(dir, "spool", loop));
+      await symlink("nowhere", join(dir, "spool", "item-state-111111111111.jsonl"));
+      await writeFile(join(dir, "spool", "item-state-222222222222.jsonl"), "{}\n");
+      await states.start();
+      expect(logged).toHaveLength(2);
+      expect(logged.join()).toContain(`${loop} holds marks from before`);
+      expect(logged.join()).toContain("item-state-222222222222.jsonl holds marks that were made");
+    });
+
     test("a change that storage does not take is refused and not shown", async () => {
       let down = false;
       states = start({
