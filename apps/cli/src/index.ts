@@ -22,6 +22,7 @@ import type {
   TagStatusResponse,
   TranslateResponse,
 } from "@tsuzuri/api";
+import { type Authorization, authorizeWith } from "@tsuzuri/api/authorization";
 import { snippetToText } from "@tsuzuri/core";
 import { Command } from "commander";
 
@@ -43,6 +44,8 @@ type RankedItemsResponse = { items: RankedItem[]; scoring: ScoringState };
 type ItemWithEnrichment = { item: Item; enrichment: ItemEnrichment };
 
 const DEFAULT_ENDPOINT = process.env.TSUZURI_ENDPOINT ?? "http://127.0.0.1:8787";
+
+const authorize = authorizeWith(process.env.TSUZURI_TOKEN_COMMAND);
 
 type GlobalOptions = { endpoint: string; json?: boolean };
 
@@ -69,29 +72,52 @@ async function callText(
   path: string,
   init?: RequestInit & { raw?: string },
 ): Promise<string> {
-  let response: Response;
-  try {
-    response = await fetch(`${options.endpoint}${path}`, {
-      ...init,
-      headers: {
-        ...(init?.body || init?.raw ? { "content-type": "application/json" } : {}),
-        ...init?.headers,
-      },
-      body: init?.raw ?? init?.body,
-    });
-  } catch (error) {
-    log(`cannot reach the daemon at ${options.endpoint}`);
-    log(`  ${error instanceof Error ? error.message : String(error)}`);
-    log("  start it with: bun run apps/daemon/src/index.ts");
-    process.exit(2);
+  let { response, authorization } = await send(options, path, init);
+  // The token may have run out. A refusal reached nobody, so asking again is
+  // safe for a change as well.
+  if (response.status === 401 && authorize) {
+    // Unread, it would hold on to its connection.
+    await response.body?.cancel();
+    ({ response } = await send(options, path, init, authorization));
   }
-
   const text = await response.text();
   if (!response.ok) {
     log(`request failed (${response.status}): ${text}`);
     process.exit(1);
   }
   return text;
+}
+
+async function send(
+  options: GlobalOptions,
+  path: string,
+  init: (RequestInit & { raw?: string }) | undefined,
+  refused?: Authorization,
+): Promise<{ response: Response; authorization: Authorization }> {
+  let authorization: Authorization;
+  try {
+    authorization = (await authorize?.({ refused })) ?? {};
+  } catch (error) {
+    log(error instanceof Error ? error.message : String(error));
+    process.exit(2);
+  }
+  try {
+    const response = await fetch(`${options.endpoint}${path}`, {
+      ...init,
+      headers: {
+        ...(init?.body || init?.raw ? { "content-type": "application/json" } : {}),
+        ...authorization,
+        ...init?.headers,
+      },
+      body: init?.raw ?? init?.body,
+    });
+    return { response, authorization };
+  } catch (error) {
+    log(`cannot reach the daemon at ${options.endpoint}`);
+    log(`  ${error instanceof Error ? error.message : String(error)}`);
+    log("  start it with: bun run apps/daemon/src/index.ts");
+    process.exit(2);
+  }
 }
 
 function printJson(value: unknown): void {

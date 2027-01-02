@@ -40,7 +40,9 @@ export async function startParts(
     secrets: fetchSecretsFromEnv(process.env),
   });
 
-  const storage = storageFromEnv();
+  // The default is a directory beside the code. Where no disk outlives the
+  // daemon, everything written there would be lost, if it can be written at all.
+  const storage = storageFromEnv(process.env, { requireExplicit: !config.SPOOL_ENABLED });
   console.error(
     `storage: ${process.env.TSUZURI_STORAGE ?? "file://./data"} (cwd ${process.cwd()})`,
   );

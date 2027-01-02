@@ -83,7 +83,7 @@ All settings are environment variables. Only `DATABASE_URL` is required.
 | `DATABASE_URL` | — | PostgreSQL connection string |
 | `TSUZURI_STORAGE` | `file://./data` | Where fetched items, your subscriptions and what you read, starred or skipped are kept: `file://<dir>` or `s3://<bucket>` (credentials from the `AWS_*` variables). PostgreSQL is rebuilt from it with `tsuzuri rebuild` |
 | `SPOOL_DIR` | `./spool` | Local directory where reads, stars and skips wait until they are written to the storage: up to a minute, longer while the storage does not answer. Put it on a disk that outlives the process |
-| `SPOOL_ENABLED` | `true` | Turn off where no disk outlives the process. Each change is then written to the storage before it is answered, which takes a round trip and an object of its own |
+| `SPOOL_ENABLED` | `true` | Turn off where no disk outlives the process. Each change is then written to the storage before it is answered, which takes a round trip and an object of its own. `TSUZURI_STORAGE` must then be set |
 | `HOST` | `127.0.0.1` | Daemon bind address |
 | `PORT` | `8787` | Daemon port |
 | `USER_AGENT` | `tsuzuri/0.1 (+…)` | Sent on every request so site owners can identify the crawler |
@@ -97,7 +97,7 @@ All settings are environment variables. Only `DATABASE_URL` is required.
 | `FETCH_SECRET_<NAME>`, `FETCH_SECRET_<NAME>_ORIGIN` | — | A key that rules can name, and the only site it is sent to. See [docs/rules.md](docs/rules.md#keys-and-passwords) |
 | `SEARCH_MAX_DISTANCE` | `0.6` | Cosine distance beyond which a vector match is not a result |
 
-The CLI reads `TSUZURI_ENDPOINT` (default `http://127.0.0.1:8787`), so it works against a daemon on another machine.
+The CLI reads `TSUZURI_ENDPOINT` (default `http://127.0.0.1:8787`), so it works against a daemon on another machine. If something in front of that daemon asks who is there, `TSUZURI_TOKEN_COMMAND` is a shell command that prints a bearer token for it. The MCP server reads both as well.
 
 ### Fetching without the daemon
 
@@ -132,7 +132,7 @@ Do not run rounds beside a daemon that has its loops on. Like two such daemons, 
 
 Set `ROUND_INTERVAL_SECONDS` (3600) to how far apart the schedule starts them. A round also fetches what falls due in the first half of that time, which would otherwise come a round late.
 
-The daemon needs `SPOOL_ENABLED=false` where no disk outlives it. On a new database, articles show as unread until it has started once, because a round leaves reads and stars to it.
+The daemon needs `SPOOL_ENABLED=false` and `TSUZURI_STORAGE` where no disk outlives it. On a new database, articles show as unread until it has started once, because a round leaves reads and stars to it.
 
 ### Search
 
