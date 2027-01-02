@@ -72,6 +72,7 @@ describe("authorizeWith", () => {
 
   test("says what went wrong, without what was printed", async () => {
     await expect(withCommand("echo secret; exit 3")()).rejects.toThrow(/exit code 3/);
+    await expect(withCommand("printf 'abc\\303'")()).rejects.toThrow("did not print one token");
     const error = await withCommand("echo two words")().catch((e: Error) => e);
     expect(String(error)).toContain("did not print one token");
     expect(String(error)).not.toContain("words");

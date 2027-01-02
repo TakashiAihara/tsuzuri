@@ -75,6 +75,8 @@ async function run(command: string, timeoutMs: number): Promise<Authorization> {
       token += decoder.decode(value, { stream: true });
       if (token.length > MAX_LENGTH) throw new Error("TSUZURI_TOKEN_COMMAND printed too much");
     }
+    // What is left of a character that was cut short: not a token either.
+    token += decoder.decode();
     const code = await Promise.race([child.exited, late]);
     if (code !== 0) throw new Error(`TSUZURI_TOKEN_COMMAND ended with exit code ${code}`);
     token = token.trim();
