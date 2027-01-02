@@ -9,21 +9,21 @@ import { readTags } from "./tags.ts";
  * Enrichment storage: what a chat model said about an item, and the vocabulary
  * it was allowed to say it with.
  *
- * Rows are keyed by item, kind, language, model and prompt version, so a
+ * Rows are keyed by item, kind, model and prompt version, so a
  * prompt change writes beside the previous answer rather than over it. That
  * key is what makes the prompt replayable over history, and it is why nothing
  * in this file overwrites an enrichment except a rerun of the same prompt on
  * the same article: the comparison is the reason the rows are kept.
  */
 
-export type EnrichmentKind = "summary" | "translation" | "tags";
+/** Older versions also wrote `translation`. Nothing reads those rows, and a prune removes them. */
+export type EnrichmentKind = "summary" | "tags";
 /** Where a word a model suggested stands. One that is taken up becomes a tag and is in `tags`. */
 export type SuggestionStatus = "candidate" | "rejected";
 
 export type EnrichmentRow = {
   itemId: string;
   kind: EnrichmentKind;
-  lang: string;
   model: string;
   promptVersion: string;
   content: unknown;
@@ -62,19 +62,16 @@ export async function writeEnrichment(
   row: {
     itemId: string;
     kind: EnrichmentKind;
-    /** The language a translation targets. Ignored for the other two kinds. */
-    lang?: string;
     model: string;
     promptVersion: string;
     content: unknown;
   },
 ): Promise<void> {
   await sql`
-    INSERT INTO enrichments (item_id, kind, lang, model, prompt_version, content)
+    INSERT INTO enrichments (item_id, kind, model, prompt_version, content)
     VALUES (
       ${row.itemId},
       ${row.kind},
-      ${row.lang ?? ""},
       ${row.model},
       ${row.promptVersion},
       ${JSON.stringify(row.content)}::jsonb
@@ -87,8 +84,6 @@ export async function writeEnrichment(
 /** One combination an enrichment or a failure belongs to. */
 export type EnrichmentTarget = {
   kind: EnrichmentKind;
-  /** Target language for a translation; empty for the other two kinds. */
-  lang?: string | undefined;
   model: string;
   promptVersion: string;
 };
@@ -97,7 +92,6 @@ export type CurrentEnrichmentFilter = {
   kind?: EnrichmentKind;
   model: string;
   promptVersion: string;
-  lang?: string;
 };
 
 /**
@@ -118,12 +112,10 @@ export async function currentEnrichments(
 
   const ids = [...itemIds];
   const kind = filter.kind ?? null;
-  const lang = filter.lang ?? null;
 
   return sql<EnrichmentRow[]>`
     SELECT item_id AS "itemId",
            kind,
-           lang,
            model,
            prompt_version AS "promptVersion",
            content,
@@ -133,8 +125,7 @@ export async function currentEnrichments(
       AND model = ${filter.model}
       AND prompt_version = ${filter.promptVersion}
       AND (${kind}::text IS NULL OR kind = ${kind}::text)
-      AND (${lang}::text IS NULL OR lang = ${lang}::text)
-    ORDER BY item_id, kind, lang
+    ORDER BY item_id, kind
   `;
 }
 
@@ -155,10 +146,10 @@ export async function recordEnrichmentFailure(
 ): Promise<void> {
   const first = new Date(now.getTime() + retryBackoffSeconds(1) * 1000);
   await sql`
-    INSERT INTO enrichment_failures (item_id, kind, lang, model, prompt_version,
+    INSERT INTO enrichment_failures (item_id, kind, model, prompt_version,
                                      failures, last_error, last_attempt_at, next_attempt_at)
     VALUES (
-      ${itemId}, ${target.kind}, ${target.lang ?? ""}, ${target.model}, ${target.promptVersion},
+      ${itemId}, ${target.kind}, ${target.model}, ${target.promptVersion},
       1, ${error.slice(0, 1000)}, ${instant(now)}::timestamptz, ${instant(first)}::timestamptz
     )
     ON CONFLICT (item_id, kind, lang, model, prompt_version) DO UPDATE
@@ -191,7 +182,7 @@ export async function inBackoff(
   const rows = await sql<{ waiting: boolean }[]>`
     SELECT EXISTS (
       SELECT 1 FROM enrichment_failures
-      WHERE item_id = ${itemId} AND kind = ${target.kind} AND lang = ${target.lang ?? ""}
+      WHERE item_id = ${itemId} AND kind = ${target.kind}
         AND model = ${target.model} AND prompt_version = ${target.promptVersion}
         AND next_attempt_at > ${instant(now)}::timestamptz
     ) AS waiting
@@ -206,7 +197,7 @@ export async function clearEnrichmentFailure(
 ): Promise<void> {
   await sql`
     DELETE FROM enrichment_failures
-    WHERE item_id = ${itemId} AND kind = ${target.kind} AND lang = ${target.lang ?? ""}
+    WHERE item_id = ${itemId} AND kind = ${target.kind}
       AND model = ${target.model} AND prompt_version = ${target.promptVersion}
   `;
 }
@@ -412,13 +403,11 @@ export async function pruneEnrichments(
 /**
  * One enrichment a pass wants an item to have.
  *
- * The whole combination, not just the kind: an item that has a translation of
+ * The whole combination, not just the kind: an item that has a summary of
  * yesterday's prompt is still waiting for the one this build asks for.
  */
 export type WantedEnrichment = {
   kind: EnrichmentKind;
-  /** Target language for a translation; ignored for the other two kinds. */
-  lang?: string | undefined;
   promptVersion: string;
 };
 
@@ -515,7 +504,6 @@ export async function enrichmentCandidates(
   const now = options.now ?? new Date();
   const kinds = options.wanted.map((want) => want.kind);
   const promptVersions = options.wanted.map((want) => want.promptVersion);
-  const langs = options.wanted.map((want) => want.lang ?? "");
 
   // The window bounds the ranked arm, which spends on whatever is newest. A
   // star is somebody naming this article for themselves, so the starred arm is
@@ -537,15 +525,13 @@ export async function enrichmentCandidates(
           AND e.model = ${options.model}
           AND e.kind = want.kind
           AND e.prompt_version = want.prompt_version
-          AND e.lang = want.lang
           AND e.created_at >= ${instant(options.forceBefore ?? now)}::timestamptz`
     : sql`
         SELECT 1 FROM enrichments e
         WHERE e.item_id = i.id
           AND e.model = ${options.model}
           AND e.kind = want.kind
-          AND e.prompt_version = want.prompt_version
-          AND e.lang = want.lang`;
+          AND e.prompt_version = want.prompt_version`;
 
   // An explicit rerun is the decision a backoff was waiting for, so it asks
   // past one; a scheduled pass does not.
@@ -555,7 +541,6 @@ export async function enrichmentCandidates(
           SELECT 1 FROM enrichment_failures f
           WHERE f.item_id = i.id
             AND f.kind = want.kind
-            AND f.lang = want.lang
             AND f.model = ${options.model}
             AND f.prompt_version = want.prompt_version
             AND f.next_attempt_at > ${instant(now)}::timestamptz
@@ -563,8 +548,7 @@ export async function enrichmentCandidates(
 
   const missing = sql`EXISTS (
           SELECT 1
-          FROM unnest(${kinds}::text[], ${promptVersions}::text[], ${langs}::text[])
-               AS want(kind, prompt_version, lang)
+          FROM unnest(${kinds}::text[], ${promptVersions}::text[]) AS want(kind, prompt_version)
           WHERE NOT EXISTS (${answered})
             AND ${notWaitingOut}
         )`;
@@ -632,7 +616,6 @@ export async function enrichmentInputs(
 export type EnrichmentCounts = {
   summarised: number;
   tagged: number;
-  translated: number;
   failed: number;
 };
 
@@ -655,13 +638,12 @@ export async function enrichmentCounts(
   const rows = await sql<EnrichmentCounts[]>`
     SELECT count(DISTINCT item_id) FILTER (WHERE kind = 'summary')::int AS summarised,
            count(DISTINCT item_id) FILTER (WHERE kind = 'tags')::int AS tagged,
-           count(DISTINCT item_id) FILTER (WHERE kind = 'translation')::int AS translated,
            (SELECT count(*)::int FROM enrichment_failures
             WHERE model = ${filter.model} AND prompt_version = ANY(${versions}::text[])) AS failed
     FROM enrichments
     WHERE model = ${filter.model} AND prompt_version = ANY(${versions}::text[])
   `;
-  return rows[0] ?? { summarised: 0, tagged: 0, translated: 0, failed: 0 };
+  return rows[0] ?? { summarised: 0, tagged: 0, failed: 0 };
 }
 
 /**

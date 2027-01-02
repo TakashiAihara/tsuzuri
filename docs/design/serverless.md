@@ -58,7 +58,7 @@ Measured 2026-12-31 through `applyItemObject`, on text cut to the shape of seven
 | Embedding, 1,024 dimensions, `vector` with HNSW | 13,960 | 13,960 |
 | Embedding, 1,024 dimensions, `halfvec` without index | 2,970 | 2,970 |
 
-With 85% summaries and 15% full text (an assumption), 1 GB holds about 120,000 articles: over a year at 300 a day. AI summaries and translations are not counted.
+With 85% summaries and 15% full text (an assumption), 1 GB holds about 120,000 articles: over a year at 300 a day. AI summaries are not counted.
 
 Two things follow. The embeddings are the largest part, not the article HTML, so moving the HTML to storage is not worth a second request for every article opened. And articles are not dropped from the database when it fills up, since they would vanish from search; 0.35 USD per GB and month is the better deal.
 
@@ -69,7 +69,7 @@ Two things follow. The embeddings are the largest part, not the article HTML, so
 | Fetching, subscriptions, labels, OPML, lists, Web UI | As it is |
 | Rules read in a process of their own (XPath) | As it is; a container has processes |
 | Clustering, interest scoring | As it is |
-| Summaries, translations, tags | As it is; which model is a setting |
+| Summaries, tags | As it is; which model is a setting |
 | Full-text search | Rebuilt in step 1. Finds the same articles |
 | Semantic search | Half precision, exact instead of approximate |
 | Reads and stars | Rebuilt in step 3 |
@@ -136,7 +136,7 @@ The image is not published anywhere: Cloud Run builds it from the source. The gu
 |---|---|---|
 | D1 | Shape | R2, Neon, Cloud Run |
 | D2 | Full-text search | Grams in PostgreSQL's own GIN index, PGroonga dropped. Rejected: Neon's tokenizer extension, which would tie the project to one provider |
-| D3 | Where models run | Embeddings on Workers AI, which has the bge-m3 in use today. Summaries and translations after comparing their quality |
+| D3 | Where models run | Embeddings on Workers AI, which has the bge-m3 in use today. Summaries after comparing their quality |
 | D4 | Running it all on one machine | Stays supported by the same code |
 | D5 | How often new articles arrive | Hourly, which is the default interval of a feed today |
 | D6 | When 1 GB is full | Pay Neon by use |

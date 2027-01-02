@@ -738,8 +738,7 @@ export function createApi(deps: ApiDeps) {
     if (!row) return c.json({ error: "not found" }, 404);
     const details = await itemDetails(rawSql, { userId: DEFAULT_USER_ID, ids: [resolved.id] });
     const tags = await tagsOfItems(rawSql, DEFAULT_USER_ID, [resolved.id]);
-    // What a model said about it, beside the article. Writing a translation
-    // nobody can read is not enrichment, it is cost.
+    // What a model said about it, beside the article.
     return c.json({
       item: row,
       enrichment: await enrichment.currentFor(resolved.id),
@@ -962,7 +961,7 @@ export function createApi(deps: ApiDeps) {
          * parseSince as a null the caller then has to re-check.
          */
         since: z.string().trim().min(1),
-        kind: z.enum(["summary", "translation", "tags"]).optional(),
+        kind: z.enum(["summary", "tags"]).optional(),
         /**
          * Re-run items the store already holds something for, ignoring any
          * retry backoff.
@@ -1045,22 +1044,6 @@ export function createApi(deps: ApiDeps) {
         return c.json({ error: error.message }, 400);
       }
       console.error("enrichment prune failed:", error);
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-    }
-  });
-
-  /** Translate one body, on request. See D30 for why this is not automatic. */
-  app.post("/items/:id/translate", async (c) => {
-    const resolved = await resolveItemId(c.req.param("id"));
-    if ("error" in resolved) return c.json({ error: resolved.error }, resolved.status);
-
-    try {
-      return c.json(await enrichment.translateBody(resolved.id));
-    } catch (error) {
-      if (error instanceof EnrichmentPreconditionError) {
-        return c.json({ error: error.message }, 400);
-      }
-      console.error("translation failed:", error);
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
     }
   });

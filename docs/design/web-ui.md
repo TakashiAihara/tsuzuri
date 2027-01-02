@@ -65,7 +65,7 @@ The keys are Inoreader's, from the table in `docs/target-features.md`. `apps/web
 - After `G`, a key that makes no pair with it does nothing. `G` and then `Shift+A` is a slip away from `G A`, and would mark everything read.
 - `V` and `B` both open the original in a new tab. A page cannot open one in the background.
 - `T` tags, as in Inoreader. `Shift+T`, `X` and `Shift+S` are not in the table. `Z` undoes the last change to many articles or to tags, which is not there either.
-- `W` (load the full text), `Q` (translate), `E`, `A` and `Shift+D` / `Shift+R` are free. What they would do is not built.
+- `W` (load the full text), `Q` (translate), `E`, `A` and `Shift+D` / `Shift+R` are free. What they would do is not built, and translating will not be (D30 in p3-scoring-enrichment-clustering-digest.md).
 
 Letters are read with Shift and not by case, so Caps Lock changes nothing. Digits are read by the physical key, because Shift+2 is `@` on one layout and `"` on another. Letters also work while a Japanese input method is on.
 

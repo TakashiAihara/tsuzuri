@@ -27,7 +27,6 @@ import type {
   TagItemsRequest,
   TagOperation,
   TagsResponse,
-  TranslateResponse,
 } from "@tsuzuri/api";
 import { type Authorization, authorizeWith } from "@tsuzuri/api/authorization";
 import { snippetToText, tagKey } from "@tsuzuri/core";
@@ -638,10 +637,6 @@ program
     // `summarySource` says which this is (D35).
     const summary = enrichment.summary ?? item.summary;
     if (summary) out(`\n${summary}`);
-    if (enrichment.translation) {
-      out(`\n${enrichment.translation.title} (${enrichment.translation.lang})`);
-      out(enrichment.translation.text);
-    }
     // One a model put there and nobody has decided about is marked as its guess.
     const tagged = tags.map((tag) => (tag.by === "model" ? `${tag.name}?` : tag.name));
     if (tagged.length > 0) out(`\ntags: ${tagged.join(", ")}`);
@@ -761,7 +756,7 @@ const enrich = program
   // Checked rather than declared with requiredOption, which commander would
   // then also demand of `enrich prune`, which has no period to give.
   .option("--since <when>", "how far back to go, e.g. 7d or an ISO date")
-  .option("--kind <kind>", "summary, tags or translation; all of them by default")
+  .option("--kind <kind>", "summary or tags; both by default")
   .option("--force", "re-run articles already answered for this prompt, ignoring any retry backoff")
   .option(
     "--force-before <when>",
@@ -796,7 +791,7 @@ const enrich = program
       if (globals().json) return printJson(result);
       log(
         `enriched ${result.items} articles: ${result.summarised} summarised, ` +
-          `${result.tagged} tagged, ${result.translated} translated, ${result.failed} failed`,
+          `${result.tagged} tagged, ${result.failed} failed`,
       );
       if (result.error) log(`stopped: ${result.error}`);
       // Said rather than inferred from a smaller-than-expected count: a run
@@ -1038,24 +1033,5 @@ async function targetOf(ids: string[], opts: TargetOptions): Promise<ItemsTarget
   // item" is not the rows of a list.
   return { list: { show: opts.starred ? "starred" : "all", collapse: false, ...scope }, until };
 }
-
-program
-  .command("translate <id>")
-  .description("translate one article's body into ENRICH_TRANSLATE_TO")
-  // Not automatic: a body is a large call on text nobody has decided to read,
-  // so asking is the point (D30). Answered under a larger output bound than a
-  // summary, and refused outright for a body too long to send whole.
-  .action(async (id: string) => {
-    const result = await call<TranslateResponse>(
-      globals(),
-      `/items/${encodeURIComponent(id)}/translate`,
-      { method: "POST" },
-    );
-    if (globals().json) return printJson(result);
-    out(result.text);
-    // Silent on a cached answer would read as "the model was called again",
-    // which is the difference between a free repeat and a paid one.
-    if (result.cached) log(`(stored translation of ${result.lang}, no call made)`);
-  });
 
 await program.parseAsync(process.argv);

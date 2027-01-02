@@ -24,7 +24,6 @@ let enrichResponse: unknown = {
   items: 3,
   summarised: 3,
   tagged: 0,
-  translated: 0,
   failed: 0,
   bounded: false,
   error: null,
@@ -49,10 +48,9 @@ let rebuildResponse: unknown = {
   rejected: 0,
   stoppedAt: null,
 };
-let translateResponse: unknown = { itemId: "aa11", lang: "Japanese", text: "", cached: false };
 let showResponse: unknown = {
   item: null,
-  enrichment: { summary: null, summarySource: "feed", translation: null },
+  enrichment: { summary: null, summarySource: "feed" },
   tags: [],
 };
 const source = {
@@ -130,7 +128,6 @@ const daemon = Bun.serve({
     if (/^\/(tags|items\/tags|tag-ops)(\/|$)/.test(url.pathname)) {
       return Response.json({ op: OPERATION, changed: 2 });
     }
-    if (url.pathname.endsWith("/translate")) return Response.json(translateResponse);
     if (url.pathname.startsWith("/items/")) return Response.json(showResponse);
     return Response.json({ error: "no stub" }, { status: 404 });
   },
@@ -406,7 +403,6 @@ describe("enrichment commands", () => {
       items: 60,
       summarised: 60,
       tagged: 0,
-      translated: 0,
       failed: 0,
       bounded: true,
       error: null,
@@ -426,7 +422,6 @@ describe("enrichment commands", () => {
       items: 60,
       summarised: 0,
       tagged: 60,
-      translated: 0,
       failed: 0,
       bounded: true,
       error: null,
@@ -443,7 +438,6 @@ describe("enrichment commands", () => {
       items: 4,
       summarised: 4,
       tagged: 0,
-      translated: 0,
       failed: 0,
       bounded: false,
       error: "chat request failed (401)",
@@ -497,43 +491,15 @@ describe("enrichment commands", () => {
     await run(["tags", "reject", "compilers"]);
     expect(lastRequest("/tags/suggestions/compilers/reject")?.method).toBe("POST");
   });
-
-  test("translate prints the body and says when nothing was called", async () => {
-    translateResponse = {
-      itemId: "aa11bb22",
-      lang: "Japanese",
-      text: "翻訳された本文",
-      cached: true,
-    };
-    const { stdout, stderr, code } = await run(["translate", "aa11bb22"]);
-    expect(code).toBe(0);
-    expect(lastRequest("/items/aa11bb22/translate")?.method).toBe("POST");
-    expect(stdout).toBe("翻訳された本文\n");
-    // Silence here would read as "the model was asked again", which is the
-    // difference between a free repeat and a paid one.
-    expect(stderr).toMatch(/no call made/);
-  });
-
-  test("translate encodes the id, so a slash in one is not a different path", async () => {
-    // An unencoded slash makes the daemon look up a different article, or none,
-    // and the person is told the article they named does not exist.
-    translateResponse = { itemId: "a/b", lang: "Japanese", text: "訳文", cached: false };
-    const { code, stderr } = await run(["translate", "a/b"]);
-    expect(code).toBe(0);
-    expect(lastRequest("/items/a%2Fb/translate")?.method).toBe("POST");
-    expect(stderr).toBe("");
-  });
 });
 
 describe("show", () => {
-  test("prints the model's summary, its translation and the tags", async () => {
-    // A translation and tags nothing reads is not enrichment, it is cost.
+  test("prints the model's summary and the tags", async () => {
     showResponse = {
       item: article(),
       enrichment: {
         summary: "The model's own summary.",
         summarySource: "model",
-        translation: { lang: "Japanese", title: "Rust 1.90 がリリースされました", text: "要約" },
       },
       tags: [
         { id: "1", name: "rust", by: "person" },
@@ -543,8 +509,6 @@ describe("show", () => {
     const { stdout, code } = await run(["show", "aa11bb22"]);
     expect(code).toBe(0);
     expect(stdout).toContain("The model's own summary.");
-    expect(stdout).toContain("Rust 1.90 がリリースされました (Japanese)");
-    expect(stdout).toContain("要約");
     expect(stdout).toContain("tags: rust, compilers?");
     // The body still comes last: the summary is a decision about whether to
     // read it, not a replacement for it.
@@ -553,12 +517,20 @@ describe("show", () => {
     );
   });
 
+  test("encodes the id, so a slash in one is not a different path", async () => {
+    // An unencoded slash makes the daemon look up a different article, or none,
+    // and the person is told the article they named does not exist.
+    const { code } = await run(["show", "a/b"]);
+    expect(code).toBe(0);
+    expect(lastRequest("/items/a%2Fb")?.method).toBe("GET");
+  });
+
   test("falls back to the article alone when no model has touched it", async () => {
     // An article no model has answered still carries the feed's summary and
     // says where it came from, rather than an absent block.
     showResponse = {
       item: article(),
-      enrichment: { summary: null, summarySource: "feed", translation: null },
+      enrichment: { summary: null, summarySource: "feed" },
       tags: [],
     };
     const { stdout, code } = await run(["show", "aa11bb22"]);

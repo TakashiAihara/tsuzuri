@@ -181,7 +181,7 @@ const configSchema = z.object({
   CHAT_API_KEY: z.string().optional(),
   /** Required once a provider is set. */
   CHAT_MODEL: z.string().optional(),
-  /** Per-request output bound. A summary is a few sentences; a body is not. */
+  /** Per-request output bound. A summary is a few sentences. */
   CHAT_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(1024),
   /** Per-request deadline. */
   CHAT_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
@@ -195,8 +195,6 @@ const configSchema = z.object({
    */
   ENRICH_SUMMARY: z.stringbool().default(true),
   ENRICH_TAGS: z.stringbool().default(true),
-  /** Target language, named the way a person would. Unset means no translation. */
-  ENRICH_TRANSLATE_TO: z.string().optional(),
   /** Ranked items considered per pass. */
   ENRICH_TOP_N: z.coerce.number().int().positive().default(20),
   /** How far back a pass looks. */

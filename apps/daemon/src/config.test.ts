@@ -61,7 +61,6 @@ describe("chat enrichment", () => {
     const config = loadConfig(base);
     expect(config.CHAT_PROVIDER).toBe("none");
     expect(config.CHAT_MODEL).toBeUndefined();
-    expect(config.ENRICH_TRANSLATE_TO).toBeUndefined();
   });
 
   test("a provider without a model is a startup error, not a disabled feature", () => {

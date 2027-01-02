@@ -303,26 +303,17 @@ describeIfDb("api", () => {
       expect(response.status).toBe(400);
     });
 
-    test("a rerun refuses a kind that is not one of the three", async () => {
-      const response = await post("/enrich", { since: "7d", kind: "sentiment" });
-      expect(response.status).toBe(400);
+    test("a rerun refuses a kind there is not", async () => {
+      // `translation` was one until it was taken out.
+      for (const kind of ["sentiment", "translation"]) {
+        expect((await post("/enrich", { since: "7d", kind })).status).toBe(400);
+      }
     });
 
     test("pruning to the current combination refuses without a chat model", async () => {
       const response = await post("/enrich/prune", { keepCurrent: true });
       expect(response.status).toBe(400);
       expect((await json<{ error: string }>(response)).error).toMatch(/CHAT_PROVIDER/);
-    });
-
-    test("translating a body refuses without a chat model", async () => {
-      const response = await post(`/items/${idC.slice(0, 8)}/translate`);
-      expect(response.status).toBe(400);
-      expect((await json<{ error: string }>(response)).error).toMatch(/CHAT_PROVIDER/);
-    });
-
-    test("translating a body resolves an abbreviated id like every other route", async () => {
-      const response = await post("/items/abc/translate");
-      expect(response.status).toBe(400);
     });
 
     test("tag review answers with an empty list rather than 404ing", async () => {

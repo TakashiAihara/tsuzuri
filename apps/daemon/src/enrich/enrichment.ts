@@ -1,7 +1,4 @@
 import {
-  BODY_TRANSLATION_PROMPT_VERSION,
-  bodyTranslationPrompt,
-  bodyTranslationReplySchema,
   ChatError,
   type ChatProvider,
   type ChatProviderId,
@@ -12,12 +9,9 @@ import {
   summaryPrompt,
   summaryReplySchema,
   TAGS_PROMPT_VERSION,
-  TRANSLATION_PROMPT_VERSION,
   tagKey,
   tagsPrompt,
   tagsReplySchema,
-  translationPrompt,
-  translationReplySchema,
 } from "@tsuzuri/core";
 import {
   attachModelTags,
@@ -68,17 +62,6 @@ import type { InterestService } from "./interest.ts";
  */
 const MAX_INPUT_CHARS = 8_000;
 
-/**
- * Output bound for a whole-article translation, as a multiple of
- * CHAT_MAX_OUTPUT_TOKENS.
- *
- * A summary is two or three sentences and fits the configured bound several
- * times over; a translated body is the article. Answering it under a bound
- * sized for a summary produces a translation that stops mid-paragraph, so this
- * asks for a larger one rather than the operator learning a second variable.
- */
-const BODY_OUTPUT_TOKEN_MULTIPLE = 8;
-
 /** Gap between passes once enrichment has caught up. */
 const IDLE_INTERVAL_MS = 30_000;
 /** Gap between passes while there is still work, purely to yield. */
@@ -103,8 +86,6 @@ export class EnrichmentPreconditionError extends Error {
 export type PromptVersions = {
   summary: string;
   tags: string;
-  translation: string;
-  bodyTranslation: string;
 };
 
 export type EnrichmentStatus = {
@@ -115,7 +96,6 @@ export type EnrichmentStatus = {
   counts: {
     summarised: number;
     tagged: number;
-    translated: number;
     failed: number;
   };
   /**
@@ -136,7 +116,6 @@ export type EnrichmentRun = {
   items: number;
   summarised: number;
   tagged: number;
-  translated: number;
   failed: number;
   /**
    * True when the hourly spend bound stopped the run with candidates waiting.
@@ -169,14 +148,6 @@ export type EnrichmentRun = {
 
 export type PassResult = EnrichmentRun & { idle: boolean };
 
-export type BodyTranslation = {
-  itemId: string;
-  lang: string;
-  text: string;
-  /** True when the stored answer was returned without a call. */
-  cached: boolean;
-};
-
 /** What a chat model has said about one article, as a response carries it. */
 export type ItemEnrichment = {
   /**
@@ -189,8 +160,6 @@ export type ItemEnrichment = {
   summary: string | null;
   /** Which of the two summaries this is, as on a listing (D35). */
   summarySource: "feed" | "model";
-  /** Title and summary translated, with the language they are in. */
-  translation: { lang: string; title: string; text: string } | null;
 };
 
 export type EnrichmentService = {
@@ -209,12 +178,10 @@ export type EnrichmentService = {
   }) => Promise<EnrichmentRun>;
   /** Delete every combination that is not current. */
   prune: () => Promise<number>;
-  /** One body, translated on request. */
-  translateBody: (itemId: string) => Promise<BodyTranslation>;
   suggestionsForReview: () => Promise<SuggestionRow[]>;
   /** The current model summary per item, for the summaries a response carries. */
   currentSummaries: (itemIds: readonly string[]) => Promise<Map<string, string>>;
-  /** The model summary, translation and tags of these items, per id. */
+  /** What the model has said about these items, per id. */
   currentForItems: (itemIds: readonly string[]) => Promise<Map<string, ItemEnrichment>>;
   /** What the model has said about one article, which is an answer even when empty. */
   currentFor: (itemId: string) => Promise<ItemEnrichment>;
@@ -223,8 +190,6 @@ export type EnrichmentService = {
 const PROMPT_VERSIONS: PromptVersions = {
   summary: SUMMARY_PROMPT_VERSION,
   tags: TAGS_PROMPT_VERSION,
-  translation: TRANSLATION_PROMPT_VERSION,
-  bodyTranslation: BODY_TRANSLATION_PROMPT_VERSION,
 };
 
 const NO_PROVIDER = "no chat model is configured; set CHAT_PROVIDER first";
@@ -233,7 +198,6 @@ const NO_PROVIDER = "no chat model is configured; set CHAT_PROVIDER first";
 const SWITCH_FOR: Record<EnrichmentKind, string> = {
   summary: "ENRICH_SUMMARY",
   tags: "ENRICH_TAGS",
-  translation: "ENRICH_TRANSLATE_TO",
 };
 
 /** A refusal that is true of every article equally, and so of no article at all. */
@@ -264,7 +228,6 @@ type Allowance = { left: number; reserved: number };
 const UNENRICHED: ItemEnrichment = {
   summary: null,
   summarySource: "feed",
-  translation: null,
 };
 
 export function createEnrichmentService(deps: {
@@ -341,9 +304,6 @@ export function createEnrichmentService(deps: {
     },
   };
 
-  /** The target language, or "" when translation is switched off. */
-  const targetLanguage = (): string => config.ENRICH_TRANSLATE_TO?.trim() ?? "";
-
   /**
    * What a run will ask for.
    *
@@ -352,7 +312,6 @@ export function createEnrichmentService(deps: {
    * finds nothing to do rather than overriding a switch somebody set.
    */
   function wantedKinds(kind: EnrichmentKind | null): WantedEnrichment[] {
-    const lang = targetLanguage();
     const wants = (name: EnrichmentKind): boolean => kind === null || kind === name;
     const wanted: WantedEnrichment[] = [];
     if (config.ENRICH_SUMMARY && wants("summary")) {
@@ -361,18 +320,11 @@ export function createEnrichmentService(deps: {
     if (config.ENRICH_TAGS && wants("tags")) {
       wanted.push({ kind: "tags", promptVersion: PROMPT_VERSIONS.tags });
     }
-    if (lang.length > 0 && wants("translation")) {
-      wanted.push({ kind: "translation", lang, promptVersion: PROMPT_VERSIONS.translation });
-    }
     return wanted;
   }
 
-  function request(system: string, user: string, maxOutputTokens?: number): ChatRequest {
-    return {
-      system,
-      user,
-      maxOutputTokens: maxOutputTokens ?? config.CHAT_MAX_OUTPUT_TOKENS,
-    };
+  function request(system: string, user: string): ChatRequest {
+    return { system, user, maxOutputTokens: config.CHAT_MAX_OUTPUT_TOKENS };
   }
 
   /**
@@ -480,55 +432,6 @@ export function createEnrichmentService(deps: {
     });
   }
 
-  /**
-   * Translate the title and the summary, never the body (D30).
-   *
-   * The summary translated is the one a response would show: this pass's own
-   * when it wrote one, the feed's otherwise. A body translation here would be
-   * a large call on an article nobody has decided to read, which is what
-   * `tsuzuri translate <id>` is for.
-   */
-  async function translate(chat: ChatProvider, item: EnrichmentInput, lang: string): Promise<void> {
-    const source = await summaryWritten(chat, item.id);
-    const reply = await completeJson(
-      chat,
-      request(
-        translationPrompt(lang).system,
-        `Title: ${item.title ?? ""}\n\nSummary: ${source ?? item.summary ?? ""}`.slice(
-          0,
-          MAX_INPUT_CHARS,
-        ),
-      ),
-      translationReplySchema,
-      inFlight.signal,
-    );
-    await writeEnrichment(sql, {
-      itemId: item.id,
-      kind: "translation",
-      lang,
-      model: chat.model,
-      promptVersion: PROMPT_VERSIONS.translation,
-      content: { title: reply.title, text: reply.text },
-    });
-    await clearEnrichmentFailure(sql, item.id, {
-      kind: "translation",
-      lang,
-      model: chat.model,
-      promptVersion: PROMPT_VERSIONS.translation,
-    });
-  }
-
-  /** What this item's current summary says, for the translation to carry. */
-  async function summaryWritten(chat: ChatProvider, itemId: string): Promise<string | null> {
-    const [row] = await currentEnrichments(sql, [itemId], {
-      kind: "summary",
-      model: chat.model,
-      promptVersion: PROMPT_VERSIONS.summary,
-    });
-    const parsed = summaryReplySchema.safeParse(row?.content);
-    return parsed.success ? parsed.data.summary : null;
-  }
-
   async function enrichOne(
     chat: ChatProvider,
     item: EnrichmentInput,
@@ -550,10 +453,8 @@ export function createEnrichmentService(deps: {
       // Between kinds rather than once per item: one article can be several
       // calls -- one for each kind, plus a retry of an answer that did not
       // parse -- and the hour is a budget of calls.
-      const lang = want.lang ?? "";
       const target: EnrichmentTarget = {
         kind: want.kind,
-        lang,
         model: chat.model,
         promptVersion: want.promptVersion,
       };
@@ -564,7 +465,6 @@ export function createEnrichmentService(deps: {
       // the one it continues) already wrote is not asked again.
       const stored = await currentEnrichments(sql, [item.id], {
         kind: want.kind,
-        lang,
         model: chat.model,
         promptVersion: want.promptVersion,
       });
@@ -592,12 +492,9 @@ export function createEnrichmentService(deps: {
         if (want.kind === "summary") {
           await summarise(chat, item);
           run.summarised += 1;
-        } else if (want.kind === "tags") {
+        } else {
           await tag(chat, item);
           run.tagged += 1;
-        } else {
-          await translate(chat, item, lang);
-          run.translated += 1;
         }
       } catch (error) {
         // An aborted call is a shutdown, not an answer: charging it to the item
@@ -676,7 +573,6 @@ export function createEnrichmentService(deps: {
       items: 0,
       summarised: 0,
       tagged: 0,
-      translated: 0,
       failed: 0,
       bounded: false,
       error: null,
@@ -688,7 +584,6 @@ export function createEnrichmentService(deps: {
     total.items += part.items;
     total.summarised += part.summarised;
     total.tagged += part.tagged;
-    total.translated += part.translated;
     total.failed += part.failed;
     total.bounded ||= part.bounded;
   }
@@ -892,7 +787,6 @@ export function createEnrichmentService(deps: {
     itemIds: readonly string[],
   ): Promise<Map<string, ItemEnrichment>> {
     const found = new Map<string, ItemEnrichment>();
-    const lang = targetLanguage();
     if (itemIds.length === 0) return found;
 
     const ids = [...itemIds];
@@ -900,31 +794,14 @@ export function createEnrichmentService(deps: {
 
     if (!counted) return found;
 
-    const filter = {
+    for (const row of await currentEnrichments(sql, ids, {
+      kind: "summary",
       model: counted.model,
       promptVersion: PROMPT_VERSIONS.summary,
-    };
-    for (const row of await currentEnrichments(sql, ids, { ...filter, kind: "summary" })) {
-      const parsed = summaryReplySchema.safeParse(row.content);
-      const entry = found.get(row.itemId);
-      if (!parsed.success || !entry) continue;
-      found.set(row.itemId, { ...entry, summary: parsed.data.summary, summarySource: "model" });
-    }
-    if (lang.length === 0) return found;
-
-    for (const row of await currentEnrichments(sql, ids, {
-      ...filter,
-      kind: "translation",
-      promptVersion: PROMPT_VERSIONS.translation,
-      lang,
     })) {
-      const parsed = translationReplySchema.safeParse(row.content);
-      const entry = found.get(row.itemId);
-      if (!parsed.success || !entry) continue;
-      found.set(row.itemId, {
-        ...entry,
-        translation: { lang: row.lang, title: parsed.data.title, text: parsed.data.text },
-      });
+      const parsed = summaryReplySchema.safeParse(row.content);
+      if (!parsed.success) continue;
+      found.set(row.itemId, { summary: parsed.data.summary, summarySource: "model" });
     }
     return found;
   }
@@ -977,7 +854,7 @@ export function createEnrichmentService(deps: {
           provider: null,
           model: null,
           promptVersions: PROMPT_VERSIONS,
-          counts: { summarised: 0, tagged: 0, translated: 0, failed: 0 },
+          counts: { summarised: 0, tagged: 0, failed: 0 },
           lastError,
         };
       }
@@ -1017,7 +894,7 @@ export function createEnrichmentService(deps: {
         // and "nothing matched" look identical from the outside.
         throw new EnrichmentPreconditionError(
           kind === null
-            ? "nothing is enabled to run; set ENRICH_SUMMARY, ENRICH_TAGS or ENRICH_TRANSLATE_TO"
+            ? "nothing is enabled to run; set ENRICH_SUMMARY or ENRICH_TAGS"
             : `${kind} is switched off; set ${SWITCH_FOR[kind]} first`,
         );
       }
@@ -1079,73 +956,6 @@ export function createEnrichmentService(deps: {
         promptVersion,
       }));
       return pruneEnrichments(sql, keep);
-    },
-
-    /**
-     * One body, translated on request.
-     *
-     * Stored under its own prompt version, so answering this never overwrites
-     * the title and summary the pass wrote for the same article and language.
-     * A failure is reported to the caller rather than recorded: one deliberate
-     * request deserves its error in the answer, not a retry schedule nobody
-     * asked to be on.
-     */
-    async translateBody(itemId) {
-      const chat = counted;
-      if (!chat) throw new EnrichmentPreconditionError(NO_PROVIDER);
-
-      const lang = targetLanguage();
-      if (lang.length === 0) {
-        throw new EnrichmentPreconditionError("no target language is set; set ENRICH_TRANSLATE_TO");
-      }
-
-      const stored = await currentEnrichments(sql, [itemId], {
-        kind: "translation",
-        lang,
-        model: chat.model,
-        promptVersion: PROMPT_VERSIONS.bodyTranslation,
-      });
-      const answered = bodyTranslationReplySchema.safeParse(stored[0]?.content);
-      if (answered.success) return { itemId, lang, text: answered.data.text, cached: true };
-      // The same hour as every other call: a body translation is the largest
-      // call there is, and one that ignored the bound would make it a bound on
-      // everything except the expensive part.
-      if ((await callsLeft(new Date())) <= 0) {
-        throw new EnrichmentPreconditionError(
-          "ENRICH_MAX_ITEMS_PER_HOUR is spent for this hour; try again later",
-        );
-      }
-
-      const [item] = await enrichmentInputs(sql, [itemId]);
-      if (!item) throw new EnrichmentPreconditionError(`no item with id ${itemId}`);
-      // Refused rather than cut: a translation that stops at 8,000 characters
-      // looks like a translation, and nobody finds out that a third of the
-      // article is missing until they have read it in the wrong language.
-      if (item.searchText.length > MAX_INPUT_CHARS) {
-        throw new EnrichmentPreconditionError(
-          `this article is ${item.searchText.length} characters, over the ${MAX_INPUT_CHARS} sent per call`,
-        );
-      }
-
-      const reply = await completeJson(
-        chat,
-        request(
-          bodyTranslationPrompt(lang).system,
-          item.searchText,
-          config.CHAT_MAX_OUTPUT_TOKENS * BODY_OUTPUT_TOKEN_MULTIPLE,
-        ),
-        bodyTranslationReplySchema,
-        inFlight.signal,
-      );
-      await writeEnrichment(sql, {
-        itemId,
-        kind: "translation",
-        lang,
-        model: chat.model,
-        promptVersion: PROMPT_VERSIONS.bodyTranslation,
-        content: { text: reply.text },
-      });
-      return { itemId, lang, text: reply.text, cached: false };
     },
 
     suggestionsForReview() {

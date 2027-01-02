@@ -62,9 +62,6 @@ export { changeLabels, type LabelChange, normalizeLabel, normalizeLabels } from 
 export { leadImage, MIN_PICTURE_SIZE } from "./lead-image.ts";
 export { type NormalizeOptions, normalizeItem } from "./normalize.ts";
 export {
-  BODY_TRANSLATION_PROMPT_VERSION,
-  bodyTranslationPrompt,
-  bodyTranslationReplySchema,
   completeJson,
   type Prompt,
   PromptParseError,
@@ -72,11 +69,8 @@ export {
   summaryPrompt,
   summaryReplySchema,
   TAGS_PROMPT_VERSION,
-  TRANSLATION_PROMPT_VERSION,
   tagsPrompt,
   tagsReplySchema,
-  translationPrompt,
-  translationReplySchema,
 } from "./prompts.ts";
 export {
   type FeedRule,

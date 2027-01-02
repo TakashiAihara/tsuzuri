@@ -21,7 +21,7 @@ These are the ones to be careful with. Each pair is two genuinely different thin
 ### model
 
 - embedding model turns text into a vector. Together with any requested output width (`EMBEDDING_DIMENSIONS`), its identity fixes the vector dimension, so both are recorded in `embedding_model` and changing either means re-embedding everything.
-- chat model produces text: summaries, translations, tags. It can be changed freely, because nothing on disk is shaped by it. Phase P3.
+- chat model produces text: summaries, tags. It can be changed freely, because nothing on disk is shaped by it. Phase P3.
 - "model" alone is ambiguous and should not appear in code or docs. Configuration says so too: `EMBEDDING_MODEL`, and later `CHAT_MODEL`.
 
 ### score
@@ -101,7 +101,7 @@ These are the ones to be careful with. Each pair is two genuinely different thin
 
 Phase P3. Defined here so the terms are fixed before anything implements them.
 
-- enrichment is one derived artefact attached to an item: a summary, a translation, a tag set, a score. It records the model and prompt version that produced it, so a prompt change can be replayed over history. Table `enrichments`.
+- enrichment is one derived artefact attached to an item: a summary, a tag set, a score. It records the model and prompt version that produced it, so a prompt change can be replayed over history. Table `enrichments`.
 - interest profile is the set of interest clusters for a user, rebuilt periodically from interaction history with time decay. Multiple clusters rather than one centroid, because a single average of several unrelated interests lands on a point that is none of them.
 - signal is one recorded interaction that interest scoring reads: a star, a read, or a skip. Its strength is a fixed weight for its kind multiplied by a decay from the timestamp in `item_state`. It is not a table, and the word names the reading of a row rather than a row: `item_state` keeps current state, the fold of the events in storage, because scoring needs when something happened and not how many times.
 - representative is the one member of a cluster shown when a list is collapsed. It is a property of the cluster, `clusters.representative_item_id`, not of the item, and it can change as members arrive.

@@ -303,7 +303,7 @@ A tag you make is yours alone: a model is not offered it and never sees its name
 
 ### Enrichment
 
-A chat model summarises what you read, translates it, and suggests tags for it. Off by default, and with no default model for the same reason embeddings have none: a model cannot be chosen on your behalf.
+A chat model summarises what you read and suggests tags for it. Off by default, and with no default model for the same reason embeddings have none: a model cannot be chosen on your behalf.
 
 ```bash
 CHAT_PROVIDER=openai-compatible \
@@ -342,18 +342,17 @@ An article whose current combination the model has not answered is left alone ra
 | `CHAT_BASE_URL` | — | Required once a provider is set |
 | `CHAT_API_KEY` | — | Optional; local runtimes usually need none |
 | `CHAT_MODEL` | — | Required once a provider is set |
-| `CHAT_MAX_OUTPUT_TOKENS` | `1024` | Bound on one answer. A body translation asks for eight times this |
+| `CHAT_MAX_OUTPUT_TOKENS` | `1024` | Bound on one answer |
 | `CHAT_REQUEST_TIMEOUT_MS` | `120000` | Per-request deadline |
 | `ENRICH_SUMMARY` | `true` | Summarise |
 | `ENRICH_TAGS` | `true` | Suggest tags |
-| `ENRICH_TRANSLATE_TO` | — | Target language. Unset means no translation |
 | `ENRICH_TOP_N` | `20` | Ranked articles considered per pass |
 | `ENRICH_WINDOW_HOURS` | `48` | How far back a pass looks |
 | `ENRICH_MAX_ITEMS_PER_HOUR` | `60` | Spend bound, counting calls that failed as well as calls that answered |
 | `ENRICH_CONCURRENCY` | `2` | Concurrent requests |
 | `TAG_CANDIDATE_PROMOTION_THRESHOLD` | `5` | Articles a suggested tag must have come up for before `tsuzuri tags review` lists it |
 
-Listings and search return the model's summary where one exists and the feed's where it does not, and carry `summarySource` beside it — `model` or `feed`. Without that field there is no way to tell from a response whether enrichment is doing anything, which is the same problem `mode` and `reason` solve on a search. `tsuzuri show <id>` prints the same for one article, with the translated title and summary.
+Listings and search return the model's summary where one exists and the feed's where it does not, and carry `summarySource` beside it — `model` or `feed`. Without that field there is no way to tell from a response whether enrichment is doing anything, which is the same problem `mode` and `reason` solve on a search. `tsuzuri show <id>` prints the same for one article.
 
 **A model's tags are suggestions until you approve them.** No vocabulary ships with tsuzuri: seeding one would put somebody's interests into every installation. So tagging starts in suggest-only mode — candidates accumulate, and nothing is attached to anything until you decide:
 
@@ -369,21 +368,13 @@ An empty list in the first days is the documented behaviour, not a broken featur
 tsuzuri enrich --since 30d --kind tags --force
 ```
 
-Translation covers the title and the summary, not the body: a body is a large call on text you may never open, and the point of a translated summary is deciding whether to read the body at all. When you have decided, ask for it — one article, once, and stored so a second ask is free:
-
-```bash
-tsuzuri translate 4f2a91c7
-```
-
-A body longer than 8,000 characters is refused rather than translated up to that point. A translation that stops mid-article reads like a translation, and nobody finds out that half of it is missing until they have read it in the wrong language.
-
 Enrichments accumulate, because the comparison between two prompt versions is the reason the rows are kept. Deleting them is a deliberate act, never a timer, and there is no way to ask for one that keeps nothing:
 
 ```bash
 tsuzuri enrich prune --keep-current   # drops every other model and prompt version
 ```
 
-`tsuzuri doctor` reports whether a model is configured, which one, the prompt versions this build would write under, how much has been summarised, tagged, translated or failed, and the last error a pass refused to charge to an article.
+`tsuzuri doctor` reports whether a model is configured, which one, the prompt versions this build would write under, how much has been summarised, tagged or failed, and the last error a pass refused to charge to an article.
 
 ## MCP server
 
@@ -466,7 +457,7 @@ This narrows the exposure rather than eliminating it. The address is checked by 
 | --- | --- | --- |
 | P1 | Ingest (RSS/Atom/JSON Feed), storage, CLI, OPML import | done |
 | P2 | Embeddings, hybrid search (full text + pgvector), MCP server | done |
-| P3 | Interest scoring, summarisation, translation, tagging, article duplicate clustering, digests | in progress |
+| P3 | Interest scoring, summarisation, tagging, article duplicate clustering, digests | in progress |
 | P4 | Web UI (React + TanStack + shadcn/ui), packaging | in progress |
 | P5 | Source plugins: declarative YAML rules, TypeScript plugins, external generators | rules for pages, JSON, Parquet and S3-compatible buckets done |
 | P6 | Headless rendering, LLM-based extraction and rule repair | |

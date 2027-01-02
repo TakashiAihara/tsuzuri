@@ -23,9 +23,7 @@ export type Prompt = {
 };
 
 export const SUMMARY_PROMPT_VERSION = "summary.v1";
-export const TRANSLATION_PROMPT_VERSION = "translation.v1";
 export const TAGS_PROMPT_VERSION = "tags.v1";
-export const BODY_TRANSLATION_PROMPT_VERSION = "translation-body.v1";
 
 export const summaryPrompt: Prompt = {
   system:
@@ -35,21 +33,6 @@ export const summaryPrompt: Prompt = {
     "in the language the article is written in. Do not open with the article's title, " +
     "do not editorialise, and do not add a preamble such as 'this article discusses'.",
 };
-
-/**
- * Title and summary, not the body (D30): a body translation is a large call on
- * text the reader may never open, and the point of a translated summary is
- * deciding whether to read the body at all.
- */
-export function translationPrompt(targetLanguage: string): Prompt {
-  return {
-    system:
-      `You translate article titles and summaries into ${targetLanguage}. ` +
-      'Answer with a JSON object of the form {"title": "...", "text": "..."} and nothing else. ' +
-      "Translate faithfully: do not summarise further, do not explain, and do not add notes. " +
-      "Leave proper nouns, product names and identifiers in their original form.",
-  };
-}
 
 /**
  * Classification against a closed vocabulary, never generation (D28).
@@ -77,29 +60,6 @@ export function tagsPrompt(approvedSlugs: readonly string[]): Prompt {
 }
 
 export const summaryReplySchema = z.object({ summary: z.string() });
-
-export const translationReplySchema = z.object({ title: z.string(), text: z.string() });
-
-/**
- * A body, on request (`tsuzuri translate <id>`).
- *
- * A different prompt from the title-and-summary one and therefore a different
- * version: both write kind `translation` for the same language and model, so
- * sharing a version would have one overwrite the other on the same key. The
- * pass's answer is two short fields; this one is a whole article, and asking
- * for it is the deliberate act the cost deserves (D30).
- */
-export function bodyTranslationPrompt(targetLanguage: string): Prompt {
-  return {
-    system:
-      `You translate article bodies into ${targetLanguage}. ` +
-      'Answer with a JSON object of the form {"text": "..."} and nothing else. ' +
-      "Translate the whole body faithfully: do not summarise it, do not drop paragraphs, " +
-      "and do not add notes. Leave proper nouns, product names and identifiers in their original form.",
-  };
-}
-
-export const bodyTranslationReplySchema = z.object({ text: z.string() });
 
 export const tagsReplySchema = z.object({
   // Defaulted rather than required: an article the approved vocabulary does not
