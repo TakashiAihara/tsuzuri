@@ -227,7 +227,7 @@ export const feedSource = defineSource({
       return { status: "failed", error: error.message, retryable: false };
     }
 
-    const document = await fetchDocument(ctx);
+    const document = await fetchDocument(ctx, rule.fetch ? { additions: rule.fetch } : {});
     if (document.status !== "fetched") return document;
     const read = rule.fields
       ? await readApart({ kind: "feed", rule, document: readable(document) }, ctx.signal)

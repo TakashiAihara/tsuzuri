@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { timeZoneOffsetMinutes } from "./date.ts";
+import { namesCredential, secretsWellWritten, writesCredential } from "./secret.ts";
 
 /**
  * How a subscription turns what it fetches into items, as a person writes it.
@@ -105,9 +106,56 @@ const fieldRulesSchema = z.strictObject({
 export type FieldRules = z.infer<typeof fieldRulesSchema>;
 export type FieldRule = NonNullable<FieldRules["publishedAt"]>;
 
+/** Headers the pipeline sets itself, or that would break the request. */
+const RESERVED_HEADERS: ReadonlySet<string> = new Set([
+  "user-agent",
+  "host",
+  "connection",
+  "content-length",
+  "transfer-encoding",
+  "if-none-match",
+  "if-modified-since",
+  // A piece of an answer cannot be read, nor one packed in a way nobody knows.
+  "range",
+  "if-range",
+  "accept-encoding",
+]);
+
+/** Names and values to send along, where a value can name secrets as `${NAME}`. */
+function additionsSchema(where: "header" | "parameter") {
+  return z.record(z.string().min(1), z.string()).superRefine((additions, context) => {
+    for (const [name, value] of Object.entries(additions)) {
+      const issue = (message: string) =>
+        context.addIssue({ code: "custom", path: [name], message });
+      if (where === "header") {
+        if (!/^[\w!#$%&'*+.^`|~-]+$/.test(name)) issue("not the name of a header");
+        if (/[^\t\x20-\x7e]/.test(value)) issue("a header is plain ASCII on one line");
+        if (RESERVED_HEADERS.has(name.toLowerCase())) issue("is not a rule's to set");
+      }
+      if (!secretsWellWritten(value)) {
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: how a rule writes it
+        issue("a secret is written ${NAME}, in capitals, digits and underscores");
+      } else if (namesCredential(name) && writesCredential(value)) {
+        // Rules are recorded in the storage and shown by the API.
+        issue(
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: how a rule writes it
+          "looks like a credential, and a rule is no place for one: name a secret as ${NAME} " +
+            "and set FETCH_SECRET_NAME where the fetching is done (see docs/rules.md)",
+        );
+      }
+    }
+  });
+}
+
 /** How the content is had. More ways than HTTP come here, told apart by `type`. */
-const fetchSchema = z.strictObject({
+const httpShape = {
   type: z.literal("http").default("http"),
+  headers: additionsSchema("header").optional(),
+  /** Parameters added to the URL's own. */
+  query: additionsSchema("parameter").optional(),
+};
+const fetchSchema = z.strictObject({
+  ...httpShape,
   /**
    * `ignore` fetches a page although the site's robots.txt asks crawlers not
    * to. A person's decision about one subscription, and recorded with it.
@@ -128,6 +176,12 @@ const rowsSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("xpath"),
     /** Selects the element around each article. */
+    each: selectorSchema,
+    ...rowsShape,
+  }),
+  z.strictObject({
+    type: z.literal("json"),
+    /** The path to the articles: `data.items[*]`. */
     each: selectorSchema,
     ...rowsShape,
   }),
@@ -156,6 +210,13 @@ export const pageRuleSchema = z.strictObject({
 });
 export type PageRule = z.infer<typeof pageRuleSchema>;
 
-/** The rule of a subscription whose URL is a feed: only the fields to change. */
-export const feedRuleSchema = z.strictObject({ fields: fieldRulesSchema.optional() });
+/**
+ * The rule of a subscription whose URL is a feed: what to send along, and the
+ * fields to change. There is nothing to say about robots.txt, which feeds are
+ * not asked about.
+ */
+export const feedRuleSchema = z.strictObject({
+  fetch: z.strictObject(httpShape).optional(),
+  fields: fieldRulesSchema.optional(),
+});
 export type FeedRule = z.infer<typeof feedRuleSchema>;

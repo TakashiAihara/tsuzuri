@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-
+import type { RequestAdditions } from "@tsuzuri/core";
 import { createDeadline, type Deadline } from "./deadline.ts";
 import { checkFetchTarget } from "./fetch-target.ts";
 import { readBody } from "./read-body.ts";
@@ -10,6 +10,7 @@ import {
   ROBOTS_MAX_BYTES,
   type RobotsRules,
 } from "./robots.ts";
+import { type FetchSecrets, type FilledRequest, fillRequest } from "./secrets.ts";
 
 /**
  * The HTTP client every source is given.
@@ -30,6 +31,8 @@ export type FetcherOptions = {
   allowPrivateTargets?: boolean;
   /** Injected by tests, which have to fetch loopback to test anything. */
   checkTarget?: (url: string) => Promise<{ ok: boolean; reason?: string }>;
+  /** Values that rules name and never contain. None if left out. */
+  secrets?: FetchSecrets;
   /** Hops followed before giving up. */
   maxRedirects?: number;
 };
@@ -66,6 +69,8 @@ const MAX_CRAWL_DELAY_MS = 30_000;
 export type FetcherInit = RequestInit & {
   /** Ask the robots.txt of every site on the way first, and keep to it. */
   robots?: boolean;
+  /** What the subscription's rule adds. Only in here `${NAME}` is a secret. */
+  additions?: RequestAdditions;
   /** The caller's own time limit, held while the request waits for its turn. */
   deadline?: Deadline;
 };
@@ -139,7 +144,8 @@ export function createFetcher(options: FetcherOptions): Fetcher {
   const asking = new Map<string, Promise<void>>();
 
   /**
-   * One request, with its redirects.
+   * One request, with its redirects. Answers with where it ended as well,
+   * because the response's own idea of that may have a secret in it.
    *
    * Redirects are followed here rather than by fetch, because every hop is a
    * new decision about where this daemon will send a request. `redirect:
@@ -148,23 +154,38 @@ export function createFetcher(options: FetcherOptions): Fetcher {
    * decorative.
    */
   async function send(
-    url: string,
-    init: RequestInit,
+    {
+      url,
+      shownUrl,
+      secretHeaders,
+      redactor,
+    }: Pick<FilledRequest, "url" | "shownUrl" | "secretHeaders" | "redactor">,
+    init: RequestInit & { headers: Headers },
     robots: boolean,
     signal: AbortSignal,
     deadlines: Deadline[],
-  ): Promise<Response> {
+  ): Promise<{ response: Response; shownUrl: string }> {
+    const { origin } = new URL(url);
     let target = url;
+    let shown = shownUrl;
     for (let hop = 0; ; hop += 1) {
       const allowed = await checkTarget(target);
-      if (!allowed.ok) throw new BlockedTargetError(target, allowed.reason ?? "not permitted");
-      if (robots) await askRobots(target, signal, deadlines);
+      if (!allowed.ok) throw new BlockedTargetError(shown, allowed.reason ?? "not permitted");
+      if (robots) await askRobots(target, shown, signal, deadlines);
 
       await held(deadlines, () => waitForTurn(new URL(target).host, signal));
-      const response = await fetch(target, { ...init, signal, redirect: "manual" });
+      // A credential is for the site the rule names. Where that site sends us
+      // on to somebody else's, it stays behind.
+      const headers = new Headers(init.headers);
+      if (new URL(target).origin === origin) {
+        for (const [name, value] of secretHeaders) headers.set(name, value);
+      }
+      const response = await fetch(target, { ...init, headers, signal, redirect: "manual" });
 
       const location = response.headers.get("location");
-      if (response.status < 300 || response.status >= 400 || !location) return response;
+      if (response.status < 300 || response.status >= 400 || !location) {
+        return { response, shownUrl: shown };
+      }
 
       // Whatever happens next, this response's body is not going to be read.
       // Releasing it only on the happy path leaks a stream on every redirect
@@ -172,10 +193,18 @@ export function createFetcher(options: FetcherOptions): Fetcher {
       try {
         if (hop >= maxRedirects) {
           throw new TooManyRedirectsError(
-            `too many redirects fetching ${url} (stopped at ${target})`,
+            `too many redirects fetching ${shownUrl} (stopped at ${shown})`,
           );
         }
         target = new URL(location, target).toString();
+        shown = redactor.text(target);
+        // Sites that move like to send everything along, the key as well.
+        if (new URL(target).origin !== origin && redactor.found(target)) {
+          throw new Error(
+            `${shownUrl} leads to ${new URL(shown).origin} with a secret in the address, ` +
+              "and is not followed there; subscribe to the new address if it is right",
+          );
+        }
       } finally {
         await response.body?.cancel().catch(() => {});
       }
@@ -183,7 +212,12 @@ export function createFetcher(options: FetcherOptions): Fetcher {
   }
 
   /** Throws unless the site's robots.txt lets this crawler fetch the URL. */
-  async function askRobots(url: string, signal: AbortSignal, deadlines: Deadline[]): Promise<void> {
+  async function askRobots(
+    url: string,
+    shownUrl: string,
+    signal: AbortSignal,
+    deadlines: Deadline[],
+  ): Promise<void> {
     const { origin, pathname, search } = new URL(url);
     let known = robotsOf.get(origin);
     while (!known || known.until <= performance.now()) {
@@ -212,7 +246,7 @@ export function createFetcher(options: FetcherOptions): Fetcher {
     if ("unreachable" in known) {
       throw new Error(`${origin}/robots.txt could not be read: ${known.unreachable}`);
     }
-    if (!known.rules.allows(pathname + search)) throw new RobotsDisallowedError(url, token);
+    if (!known.rules.allows(pathname + search)) throw new RobotsDisallowedError(shownUrl, token);
   }
 
   /**
@@ -230,9 +264,14 @@ export function createFetcher(options: FetcherOptions): Fetcher {
       until: until(ROBOTS_RETRY_MS),
     });
     try {
-      const response = await send(
-        `${origin}/robots.txt`,
-        { headers: { "user-agent": options.userAgent, accept: "text/plain, */*;q=0.8" } },
+      const { response } = await send(
+        fillRequest(`${origin}/robots.txt`, {}, NO_SECRETS),
+        {
+          headers: new Headers({
+            "user-agent": options.userAgent,
+            accept: "text/plain, */*;q=0.8",
+          }),
+        },
         false,
         signal,
         deadlines,
@@ -269,8 +308,13 @@ export function createFetcher(options: FetcherOptions): Fetcher {
     }
   }
 
-  return async function fetcher(url, { deadline: outer, robots = false, ...init } = {}) {
+  return async function fetcher(
+    url,
+    { deadline: outer, robots = false, additions = {}, ...init } = {},
+  ) {
+    const request = fillRequest(url, additions, options.secrets ?? NO_SECRETS);
     const headers = new Headers(init.headers);
+    for (const [name, value] of request.plainHeaders) headers.set(name, value);
     headers.set("user-agent", options.userAgent);
     // Feeds are usually gzip-friendly XML and often large.
     if (!headers.has("accept")) {
@@ -284,9 +328,17 @@ export function createFetcher(options: FetcherOptions): Fetcher {
     // One budget for the whole redirect chain, not per hop.
     const own = createDeadline(options.timeoutMs);
     const signal = init.signal ? AbortSignal.any([init.signal, own.signal]) : own.signal;
-    return send(url, { ...init, headers }, robots, signal, outer ? [own, outer] : [own]);
+    const deadlines = outer ? [own, outer] : [own];
+    try {
+      const sent = await send(request, { ...init, headers }, robots, signal, deadlines);
+      return request.redactor.response(sent.response, sent.shownUrl);
+    } catch (error) {
+      throw request.redactor.error(error);
+    }
   };
 }
+
+const NO_SECRETS: FetchSecrets = new Map();
 
 class TooManyRedirectsError extends Error {}
 

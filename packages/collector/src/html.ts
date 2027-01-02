@@ -1,3 +1,4 @@
+import type { ItemField } from "@tsuzuri/core";
 import {
   type DefaultTreeAdapterTypes,
   defaultTreeAdapter,
@@ -57,6 +58,15 @@ export function decodeReferences(text: string): string {
   return text.replace(/&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/gi, (reference) =>
     textOfHtml(reference),
   );
+}
+
+/**
+ * A value from a format that carries text, and in practice carries HTML as
+ * well: RSS elements, the JSON of a blog.
+ */
+export function textFromMarkup(value: string, field: ItemField): string {
+  if (field === "content") return value;
+  return field === "summary" ? textOfHtml(value) : decodeReferences(value);
 }
 
 export type HtmlPage = {

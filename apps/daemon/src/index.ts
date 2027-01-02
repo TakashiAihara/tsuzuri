@@ -1,4 +1,9 @@
-import { createFetcher, seedState, toCollectorSubscription } from "@tsuzuri/collector";
+import {
+  createFetcher,
+  fetchSecretsFromEnv,
+  seedState,
+  toCollectorSubscription,
+} from "@tsuzuri/collector";
 import { createChatProvider } from "@tsuzuri/core";
 import { createDatabase, migrate, sources } from "@tsuzuri/db";
 import { storageFromEnv } from "@tsuzuri/store";
@@ -26,6 +31,7 @@ const fetcher = createFetcher({
   timeoutMs: config.FETCH_TIMEOUT_MS,
   hostMinIntervalMs: config.HOST_MIN_INTERVAL_MS,
   allowPrivateTargets: config.FETCH_ALLOW_PRIVATE_TARGETS,
+  secrets: fetchSecretsFromEnv(process.env),
 });
 
 const storage = storageFromEnv();

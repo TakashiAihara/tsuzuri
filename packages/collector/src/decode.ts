@@ -57,6 +57,17 @@ export type DecodeResult = {
   encoding: string;
 };
 
+/**
+ * Decode JSON, which is UTF-8 unless the server says otherwise. The document is
+ * not searched for a declaration: an article in it may well contain one.
+ */
+export function decodeJson(input: Uint8Array, contentType: string | null): string {
+  const declared = contentType ? CONTENT_TYPE_CHARSET.exec(contentType)?.[1] : undefined;
+  return (
+    (declared && decodeWith(input, declared.toLowerCase())) || (decodeWith(input, "utf-8") ?? "")
+  );
+}
+
 export function decodeBody(input: Uint8Array, contentType?: string | null): DecodeResult {
   const head = headOf(input, SNIFF_BYTES);
   return decodeAs(input, [

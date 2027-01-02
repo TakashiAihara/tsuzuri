@@ -57,3 +57,36 @@ describe("pageRuleSchema", () => {
     });
   });
 });
+
+describe("what a rule sends along", () => {
+  /** Written this way so that no template string is meant. */
+  const ref = (name: string) => `$\{${name}}`;
+  const KEY = ref("KEY");
+  const issues = (fetch: unknown) => problems({ fetch })?.join("\n");
+
+  test("headers and parameters, with secrets by name", () => {
+    const fetch = {
+      headers: { Authorization: `Bearer ${KEY}`, "Accept-Language": "ja" },
+      query: { api_key: KEY, per_page: "20" },
+    };
+    expect(feedRuleSchema.parse({ fetch })).toEqual({ fetch: { type: "http", ...fetch } });
+  });
+
+  test.each([
+    ["a credential", { headers: { authorization: "Bearer abc" } }, /no place for one/],
+    ["one among the parameters", { query: { api_key: "abc" } }, /no place for one/],
+    ["a secret in small letters", { query: { q: ref("key") } }, /in capitals/],
+    ["a header the pipeline sets", { headers: { "User-Agent": "x" } }, /not a rule's to set/],
+    ["a piece of the answer", { headers: { Range: "bytes=20-" } }, /not a rule's to set/],
+    ["a header over two lines", { headers: { "x-a": "1\nx-b: 2" } }, /on one line/],
+    ["a name no header has", { headers: { "x a": "1" } }, /not the name of a header/],
+    ["robots.txt for a feed, which is not asked", { robots: "ignore" }, /robots/],
+    ["a way of fetching there is not", { type: "command" }, /type/],
+  ])("refuses %s", (_name, fetch, message) => {
+    expect(issues(fetch)).toMatch(message);
+  });
+
+  test("a refused credential is not repeated", () => {
+    expect(issues({ headers: { authorization: "Bearer abc123" } })).not.toContain("abc123");
+  });
+});

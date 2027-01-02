@@ -10,6 +10,7 @@ import {
 } from "./read-apart.ts";
 import { parseRule } from "./rules/check.ts";
 import { RuleError } from "./rules/fields.ts";
+import { compileJsonRows } from "./rules/json-rows.ts";
 import type { RowReader } from "./rules/rows.ts";
 import { compileXPathRows } from "./rules/xpath-rows.ts";
 
@@ -21,6 +22,8 @@ function compile({ rows, fields }: PageRule): RowReader {
   switch (rows.type) {
     case "xpath":
       return compileXPathRows(rows, fields);
+    case "json":
+      return compileJsonRows(rows, fields);
   }
 }
 
@@ -60,6 +63,7 @@ export const pageSource = defineSource({
     const document = await fetchDocument(ctx, {
       headers: { accept: reader.accept },
       ...(rule.fetch?.robots === "ignore" ? { robots: false } : {}),
+      ...(rule.fetch ? { additions: rule.fetch } : {}),
       maxBytes: MAX_BYTES,
     });
     if (document.status !== "fetched") return document;

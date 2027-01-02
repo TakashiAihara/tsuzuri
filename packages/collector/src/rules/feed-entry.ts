@@ -1,6 +1,6 @@
 import type { ItemField } from "@tsuzuri/core";
 
-import { decodeReferences, textOfHtml } from "../html.ts";
+import { textFromMarkup } from "../html.ts";
 import type { SelectorLanguage } from "./fields.ts";
 import { compileXPath, XNode } from "./xpath.ts";
 
@@ -51,7 +51,7 @@ export const feedSelectors: SelectorLanguage<XNode> = (selector) => {
     const values = "nodes" in result ? result.nodes.map(textFor(field)) : [result.value];
     // The first that says something: an empty element is no answer.
     const value = values.find((text) => text.trim() !== "");
-    return value === undefined ? null : read(value, field);
+    return value === undefined ? null : textFromMarkup(value, field);
   };
 };
 
@@ -61,9 +61,3 @@ export const feedSelectors: SelectorLanguage<XNode> = (selector) => {
  */
 const textFor = (field: ItemField) => (node: XNode) =>
   field === "content" && node.childNodes.some((child) => child.isElement) ? "" : node.text;
-
-/** Feeds carry HTML in elements that are text to XML. */
-function read(value: string, field: ItemField): string {
-  if (field === "content") return value;
-  return field === "summary" ? textOfHtml(value) : decodeReferences(value);
-}

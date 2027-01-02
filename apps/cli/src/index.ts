@@ -368,7 +368,9 @@ program
     }
     // The one command that is not a client of the daemon, so the only one that
     // needs any of this.
-    const { collectOnce, collectorConfigSchema } = await import("@tsuzuri/collector");
+    const { collectOnce, collectorConfigSchema, fetchSecretsFromEnv } = await import(
+      "@tsuzuri/collector"
+    );
     const { storageFromEnv } = await import("@tsuzuri/store");
 
     // The first signal ends the fetches in flight and writes what is done. A
@@ -402,6 +404,7 @@ program
         // write to a directory nobody reads.
         storage: storageFromEnv(process.env, { requireExplicit: true }),
         config: config.data,
+        secrets: fetchSecretsFromEnv(process.env),
         all: Boolean(opts.all),
         signal: stop.signal,
       });

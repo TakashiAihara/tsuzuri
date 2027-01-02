@@ -20,6 +20,16 @@ export type SourceRequestInit = RequestInit & {
    * implementation says so here when it is to be otherwise.
    */
   robots?: boolean;
+  /**
+   * What the subscription's rule adds to the request. Apart from `headers`,
+   * because only here `${NAME}` stands for a secret.
+   */
+  additions?: RequestAdditions;
+};
+
+export type RequestAdditions = {
+  headers?: Record<string, string> | undefined;
+  query?: Record<string, string> | undefined;
 };
 
 /** Everything a source implementation is allowed to reach for. */
