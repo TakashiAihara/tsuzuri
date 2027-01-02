@@ -235,6 +235,35 @@ describeIfDb("hybridSearch", () => {
       });
       expect(hits.map((h) => h.id)).not.toContain("short-rust");
     });
+
+    test("the vector arm finds what passes behind many nearer ones that do not", async () => {
+      // An HNSW index looks at the 40 nearest and filters those.
+      const near = Array.from({ length: 200 }, (_, i) => `near-${i}`);
+      const ids = [...near, "behind"];
+      try {
+        await handle.sql`
+          INSERT INTO items (id, url, canonical_url, title, published_at, search_text)
+          SELECT id, 'https://example.com/' || id, 'https://example.com/' || id, id, now(), ''
+          FROM unnest(${ids}::text[]) AS id
+        `;
+        await insertEmbeddings(handle.sql, [
+          ...near.map((itemId, i) => ({ itemId, vector: `[1,${i / 10_000},0,0]` })),
+          { itemId: "behind", vector: "[1,0.3,0,0]" },
+        ]);
+        await handle.sql`
+          INSERT INTO item_state (user_id, item_id, read_at)
+          SELECT ${DEFAULT_USER_ID}, id, now() FROM unnest(${near}::text[]) AS id
+        `;
+        const { hits } = await search({
+          terms: ["nothing-has-this"],
+          queryVector: "[1,0,0,0]",
+          unreadOnly: true,
+        });
+        expect(hits.map((h) => h.id)).toEqual(["behind"]);
+      } finally {
+        await handle.sql`DELETE FROM items WHERE id = ANY(${ids}::text[])`;
+      }
+    });
   });
 
   describe("vector arm", () => {

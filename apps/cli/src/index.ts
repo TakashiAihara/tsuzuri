@@ -682,7 +682,7 @@ program
         if (globals().json) return printJson(status);
         log(
           `done: ${status.counts.embedded}/${status.counts.total} embedded, ` +
-            `${status.counts.failed} failed, index ${status.indexBuilt ? "built" : "not built"}`,
+            `${status.counts.failed} failed`,
         );
         return;
       }

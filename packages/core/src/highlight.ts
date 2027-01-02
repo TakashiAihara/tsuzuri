@@ -110,8 +110,11 @@ type SearchKey = { key: string; origin: Range[] };
 function searchKey(text: string): SearchKey {
   let folded = "";
   const from: Range[] = [];
+  // A text has few different characters, and folding one takes long.
+  const pieces = new Map<string, string>();
   for (const match of text.matchAll(CLUSTER)) {
-    const piece = foldCase(match[0]);
+    const piece = pieces.get(match[0]) ?? foldCase(match[0]);
+    pieces.set(match[0], piece);
     const range = { start: match.index, end: match.index + match[0].length };
     for (let i = 0; i < piece.length; i++) from.push(range);
     folded += piece;

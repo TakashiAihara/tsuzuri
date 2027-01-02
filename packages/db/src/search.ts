@@ -226,10 +226,10 @@ async function nearestItems(
   const rows = await sql<{ id: string }[]>`
     SELECT id
     FROM (
-      SELECT e.item_id AS id, e.embedding <=> ${queryVector}::vector AS distance
+      SELECT e.item_id AS id, e.embedding <=> ${queryVector}::halfvec AS distance
       FROM item_embeddings e
       WHERE EXISTS (SELECT 1 FROM items i WHERE i.id = e.item_id AND ${filters(sql, options)})
-      ORDER BY e.embedding <=> ${queryVector}::vector
+      ORDER BY e.embedding <=> ${queryVector}::halfvec
       LIMIT ${candidateDepthFor(options)}
     ) v
     WHERE distance < ${options.maxDistance ?? DEFAULT_MAX_DISTANCE}

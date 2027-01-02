@@ -248,7 +248,6 @@ export const embeddingStatusSchema = z.strictObject({
   model: z.string().nullable(),
   dimensions: z.number().nullable(),
   message: z.string().optional(),
-  indexBuilt: z.boolean(),
   reindexing: z.boolean(),
   lastReindexError: z.string().nullable(),
   counts: embeddingCountsSchema,

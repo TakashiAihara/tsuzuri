@@ -5,10 +5,8 @@ import {
   toVectorLiteral,
 } from "@tsuzuri/core";
 import {
-  createEmbeddingIndex,
   type EmbeddingCounts,
   embeddingCounts,
-  embeddingIndexExists,
   ensureItemEmbeddings,
   readEmbeddingModel,
   rebuildItemEmbeddings,
@@ -36,7 +34,6 @@ export type EmbeddingStatus = {
   dimensions: number | null;
   /** Set when state is "mismatch", explaining what to do about it. */
   message?: string;
-  indexBuilt: boolean;
   reindexing: boolean;
   /**
    * Why the last rebuild stopped, when it did not finish.
@@ -209,7 +206,6 @@ export function createEmbeddingService(deps: {
         model: state.status === "disabled" ? null : (configured?.model ?? null),
         dimensions,
         ...(state.status === "mismatch" ? { message: describeMismatch(state) } : {}),
-        indexBuilt: await embeddingIndexExists(sql),
         reindexing,
         lastReindexError,
         counts: await embeddingCounts(sql),
@@ -261,7 +257,6 @@ export function createEmbeddingService(deps: {
         };
         dimensions = probed;
 
-        // Backfill with the index off, then build it once over the full table.
         for (;;) {
           // Checked between passes so shutdown does not have to wait out a
           // full re-embed. What is left stays pending and the next start
@@ -270,7 +265,6 @@ export function createEmbeddingService(deps: {
           const pass = await runEmbedPass(workerOptions(provider));
           if (pass.idle) break;
         }
-        await createEmbeddingIndex(sql);
       } catch (error) {
         lastReindexError = error instanceof Error ? error.message : String(error);
         throw error;
