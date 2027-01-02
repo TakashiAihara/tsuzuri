@@ -1308,6 +1308,23 @@ describe("a wall of pictures", () => {
     expect(readOnes()).toEqual([0]);
   });
 
+  test("the other reports of a story are read and taken back along with the one seen", async () => {
+    (daemon.items[3] as ItemSummary).title = "Article 1";
+    visit("/ui/");
+    await arriveAll();
+    await load(1);
+    await see(1);
+    await sent();
+    expect(readOnes()).toEqual([1, 3]);
+    await eventually(() => expect(isUnread(3)).toBe(false));
+    // It counts what passed by, and not what went along with it.
+    await testing.screen.findByRole("button", { name: "Make 1 unread again" });
+    await press("z");
+    await shows("Unread again.");
+    expect(readOnes()).toEqual([]);
+    expect([1, 3].map(isUnread)).toEqual([true, true]);
+  });
+
   test("pictures that never come are given up together", async () => {
     visit("/ui/");
     await eventually(() => expect(screen.pictures.size).toBe(5));

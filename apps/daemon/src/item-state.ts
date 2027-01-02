@@ -111,7 +111,8 @@ export function createItemStates(deps: JournalDeps) {
       await record([itemId, ...story], (known) => {
         const marks: Mark[] = kindsOf(change).map((kind) => ({ itemId, kind }));
         if (change.read !== undefined) {
-          const read = readIds(known);
+          // One that was only glanced at is read with the story now.
+          const read = readIds(known.filter((state) => !state.glanced));
           for (const id of story) {
             if (change.read && read.has(id)) continue;
             marks.push({ itemId: id, kind: change.read ? "read" : "unread" });

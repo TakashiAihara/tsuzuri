@@ -186,8 +186,16 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
     }
     if (url.pathname === "/items/state") {
       const change = body as ItemsStatePatch;
+      // Items of one title are one story.
+      const stories = new Set(
+        "ids" in change && change.scope !== "item"
+          ? items.filter((item) => change.ids.includes(item.id)).map((item) => item.title)
+          : [],
+      );
       const chosen = items.filter((item) =>
-        "ids" in change ? change.ids.includes(item.id) : inScope(item, change),
+        "ids" in change
+          ? change.ids.includes(item.id) || stories.has(item.title)
+          : inScope(item, change),
       );
       const changed = chosen.filter((item) => (item.readAt !== null) !== change.read);
       for (const item of changed) {

@@ -183,6 +183,17 @@ describeIfDb("item states", () => {
       ).toContainEqual(["a", true]);
     });
 
+    test("opening one report of a story makes the glances at the others reads too", async () => {
+      await states.markRead([A, B], true, { glanced: true });
+      clock = minutes(1);
+      await states.mark(A, { read: true }, [B]);
+      const known = await readItemStates(handle.sql);
+      expect(known.map(({ glanced, readAt }) => [glanced, readAt])).toEqual([
+        [false, minutes(1)],
+        [false, minutes(1)],
+      ]);
+    });
+
     test("a clock that stepped back does not put a change before the one it undoes", async () => {
       clock = minutes(30);
       await states.mark(A, { read: true });
