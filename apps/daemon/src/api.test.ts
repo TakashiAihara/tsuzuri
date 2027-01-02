@@ -103,6 +103,7 @@ describeIfDb("api", () => {
       }),
       collector: createCollector({ storage, fetcher: fetch, degradeAfterFailures: 3 }),
       loads: createLoadRunner(createLoader({ sql: handle.sql, storage, log: () => {} })),
+      preview: async () => ({ items: [] }),
     });
   });
 

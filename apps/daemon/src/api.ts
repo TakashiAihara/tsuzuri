@@ -2,7 +2,9 @@ import { type ItemsTarget, MAX_TAGGED_AT_ONCE } from "@tsuzuri/api";
 import {
   checkFetchTarget,
   checkLiteralTarget,
-  type createCollector,
+  checkSourceConfig,
+  RuleError,
+  registry,
   toCollectorSubscription,
 } from "@tsuzuri/collector";
 import {
@@ -48,6 +50,7 @@ import type { ClusteringService } from "./enrich/clustering.ts";
 import type { EmbeddingService } from "./enrich/embeddings.ts";
 import { EnrichmentPreconditionError, type EnrichmentService } from "./enrich/enrichment.ts";
 import { InterestPreconditionError, type InterestService } from "./enrich/interest.ts";
+import type { CollectorHandle, createIngestion } from "./ingestion.ts";
 import type { ItemStates } from "./item-state.ts";
 import { NotReadyError } from "./journal.ts";
 import type { LoadRunner } from "./load/runner.ts";
@@ -55,7 +58,11 @@ import { parseOpml, renderOpml } from "./opml.ts";
 import { refuseCrossSiteWrites } from "./same-site.ts";
 import { parseSince } from "./search-params.ts";
 import { SpoolError } from "./spool.ts";
-import { SubscriptionStorageError, type Subscriptions } from "./subscriptions.ts";
+import {
+  SubscriptionChangeError,
+  SubscriptionStorageError,
+  type Subscriptions,
+} from "./subscriptions.ts";
 import { NoSuchTagError, TagNameTakenError, type TagService } from "./tagging.ts";
 
 /**
@@ -79,14 +86,14 @@ export type ApiDeps = {
   subscriptions: Subscriptions;
   itemStates: ItemStates;
   tagging: TagService;
-  collector: ReturnType<typeof createCollector>;
+  collector: CollectorHandle;
   loads: LoadRunner;
+  preview: ReturnType<typeof createIngestion>["preview"];
 };
 
 /** Text PostgreSQL can hold: without U+0000 and without half a character. */
-const storableText = z
-  .string()
-  .refine((value) => value.isWellFormed() && !value.includes("\u0000"), "not storable as text");
+const isStorable = (value: string) => value.isWellFormed() && !value.includes("\u0000");
+const storableText = z.string().refine(isStorable, "not storable as text");
 const labelSchema = storableText.refine((name) => normalizeLabel(name) !== null, "a blank label");
 
 /** Longer is no name, and would not fit beside others anywhere. */
@@ -105,10 +112,31 @@ const urlSchema = z
   .and(storableText)
   .refine((url) => Buffer.byteLength(url) <= MAX_URL_BYTES, "too long");
 
+/** Deeper than any rule. Without an end, a body of brackets overflows the stack. */
+const MAX_DEPTH = 20;
+const storableJson = (value: unknown, depth = 0): boolean => {
+  if (typeof value === "string") return isStorable(value);
+  if (typeof value !== "object" || value === null) return true;
+  if (depth >= MAX_DEPTH) return false;
+  return Object.entries(value).every(
+    ([key, child]) => isStorable(key) && storableJson(child, depth + 1),
+  );
+};
+/**
+ * A subscription's rule. Here only that it can be stored; what it may say is
+ * for the implementation of its kind, which `subscriptions` asks.
+ */
+const configSchema = z
+  .record(z.string(), z.unknown())
+  .refine((config) => storableJson(config), "not storable as text, or nested too deep");
+
+const kindSchema = z.enum(["feed", "external", "rule", "plugin"]).default("feed");
+
 const addSourceSchema = z.object({
   url: urlSchema,
   title: storableText.optional(),
-  kind: z.enum(["feed", "external", "rule", "plugin"]).default("feed"),
+  kind: kindSchema,
+  config: configSchema.default({}),
   fetchIntervalSeconds: z.number().int().min(60).max(MAX_FETCH_INTERVAL_SECONDS).optional(),
   labels: z.array(labelSchema).default([]),
 });
@@ -121,9 +149,16 @@ const outlineSchema = z.object({
   labels: z.array(labelSchema),
 });
 
+const previewSourceSchema = z.strictObject({
+  url: urlSchema,
+  kind: kindSchema,
+  config: configSchema.default({}),
+});
+
 const patchSourceSchema = z
   .strictObject({
     disabled: z.boolean().optional(),
+    config: configSchema.optional(),
     labels: z
       .strictObject({
         add: z.array(labelSchema).optional(),
@@ -134,8 +169,10 @@ const patchSourceSchema = z
   // Strict, and not empty: a misspelt field would otherwise answer 200 and
   // change nothing.
   .refine(
-    ({ disabled, labels }) =>
-      disabled !== undefined || Boolean(labels?.add?.length || labels?.remove?.length),
+    ({ disabled, config, labels }) =>
+      disabled !== undefined ||
+      config !== undefined ||
+      Boolean(labels?.add?.length || labels?.remove?.length),
     "nothing to change",
   );
 
@@ -274,15 +311,17 @@ function listedFields(details: ItemDetails | undefined, tags: TagOnItem[] | unde
     readAt: details?.readAt ? isoInstant(details.readAt) : null,
     starredAt: details?.starredAt ? isoInstant(details.starredAt) : null,
     sourceIds: details?.sourceIds ?? [],
-    imageUrl: leadImage(details?.imageTags ?? []),
+    imageUrl: details?.imageUrl ?? leadImage(details?.imageTags ?? []),
     tags: tags ?? [],
   };
 }
 
+const NOT_FETCHING = "this daemon does not fetch (COLLECTOR_ENABLED=false)";
+
 export function createApi(deps: ApiDeps) {
   // Aliased: `sql` in this file is Drizzle's template tag, imported above.
   const { db, sql: rawSql, config, embeddings, interest, clustering, enrichment } = deps;
-  const { subscriptions, itemStates, tagging, collector, loads } = deps;
+  const { subscriptions, itemStates, tagging, collector, loads, preview } = deps;
   const app = new Hono();
 
   app.use(refuseCrossSiteWrites);
@@ -294,6 +333,7 @@ export function createApi(deps: ApiDeps) {
     if (error instanceof TagNameTakenError) {
       return c.json({ error: { message: error.message, tag: error.by } }, 409);
     }
+    if (error instanceof SubscriptionChangeError) return c.json({ error: error.message }, 400);
     console.error(`${c.req.method} ${c.req.path} failed:`, error);
     // The change could not be recorded, which says nothing about the request.
     const unavailable =
@@ -331,10 +371,11 @@ export function createApi(deps: ApiDeps) {
     });
     if (!allowed.ok) return c.json({ error: `refusing to subscribe: ${allowed.reason}` }, 400);
 
-    const { url, kind, title, labels, fetchIntervalSeconds } = parsed.data;
+    const { url, kind, config: rule, title, labels, fetchIntervalSeconds } = parsed.data;
     const subscription = await subscriptions.subscribe({
       url,
       kind,
+      config: rule,
       title: title ?? null,
       siteUrl: null,
       fetchIntervalSeconds: fetchIntervalSeconds ?? config.DEFAULT_FETCH_INTERVAL_SECONDS,
@@ -344,7 +385,48 @@ export function createApi(deps: ApiDeps) {
     return answerWithSource(c, subscription.id, 201);
   });
 
-  /** Stop or restart fetching a subscription, or change its labels. */
+  /**
+   * Fetch a page or a feed once and answer with the articles a rule makes of
+   * it. Nothing is subscribed to and nothing stored.
+   *
+   * What the site or the rule got wrong is 422: the request was fine, and the
+   * message is the one the subscription would show as its last error.
+   */
+  app.post("/sources/preview", async (c) => {
+    const parsed = previewSourceSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) return c.json({ error: z.treeifyError(parsed.error) }, 400);
+    if (!config.COLLECTOR_ENABLED) return c.json({ error: NOT_FETCHING }, 409);
+
+    const { url, kind } = parsed.data;
+    const allowed = await checkFetchTarget(url, {
+      allowPrivate: config.FETCH_ALLOW_PRIVATE_TARGETS,
+    });
+    if (!allowed.ok) return c.json({ error: `refusing to fetch: ${allowed.reason}` }, 400);
+
+    let rule: Record<string, unknown>;
+    try {
+      rule = checkSourceConfig(kind, parsed.data.config);
+    } catch (error) {
+      if (error instanceof RuleError) return c.json({ error: error.message }, 400);
+      throw error;
+    }
+    const result = await preview({ url, kind, config: rule });
+    if ("error" in result) return c.json({ error: result.error }, 422);
+    return c.json({
+      items: result.items.map((item) => ({
+        url: item.url,
+        title: item.title,
+        author: item.author,
+        publishedAt: item.publishedAt,
+        publishedAtEstimated: item.publishedAtEstimated,
+        summary: item.summary,
+        imageUrl: item.imageUrl,
+        contentHtml: item.contentHtml,
+      })),
+    });
+  });
+
+  /** Stop or restart fetching a subscription, or change its labels or its rule. */
   app.patch("/sources/:id", async (c) => {
     const parsed = patchSourceSchema.safeParse(await c.req.json().catch(() => undefined));
     if (!parsed.success) return c.json({ error: z.treeifyError(parsed.error) }, 400);
@@ -385,6 +467,7 @@ export function createApi(deps: ApiDeps) {
     const result = await subscriptions.importFeeds(
       usable.map((outline) => ({
         kind: "feed" as const,
+        config: {},
         url: outline.xmlUrl,
         title: outline.title,
         siteUrl: outline.htmlUrl,
@@ -416,10 +499,7 @@ export function createApi(deps: ApiDeps) {
    */
   app.post("/ingest/run", async (c) => {
     if (!config.COLLECTOR_ENABLED) {
-      return c.json(
-        { error: "this daemon does not fetch (COLLECTOR_ENABLED=false): run tsuzuri collect" },
-        409,
-      );
+      return c.json({ error: `${NOT_FETCHING}: run tsuzuri collect` }, 409);
     }
     const all = c.req.query("all") === "true";
 
@@ -1139,7 +1219,7 @@ export function createApi(deps: ApiDeps) {
   /** What is configured and what is not, so nobody debugs a component they never enabled. */
   app.get("/doctor", async (c) => {
     const extensions = await db.execute<{ extname: string; extversion: string }>(
-      sql`SELECT extname, extversion FROM pg_extension WHERE extname IN ('pgroonga', 'vector')`,
+      sql`SELECT extname, extversion FROM pg_extension WHERE extname = 'vector'`,
     );
     const [counts] = await db
       .select({
@@ -1168,7 +1248,7 @@ export function createApi(deps: ApiDeps) {
         llm: await enrichment.status(),
         headless: { enabled: false, reason: "not implemented until P6" },
       },
-      sourceKinds: ["feed"],
+      sourceKinds: [...registry.keys()],
     });
   });
 

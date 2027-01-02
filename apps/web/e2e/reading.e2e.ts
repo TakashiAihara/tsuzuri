@@ -92,6 +92,8 @@ test("a finished label leads to the next one", async ({ page }) => {
   await expect(page.getByRole("button", { name: /続けて/ })).toBeVisible();
   await page.keyboard.press("j");
   await expect(page).not.toHaveURL(/%E6%9A%AE%E3%82%89%E3%81%97/);
+  // The address changes before the list is there, and a key on no list does nothing.
+  await expect(page.locator("li[data-item]").first()).toBeVisible();
   await page.keyboard.press("j");
   await expect(openEntry(page)).toHaveCount(1);
 });

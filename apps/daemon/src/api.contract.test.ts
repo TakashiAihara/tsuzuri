@@ -183,6 +183,7 @@ describeIfDb("api contract", () => {
       }),
       collector: createCollector({ storage, fetcher: collectorFetcher, degradeAfterFailures: 3 }),
       loads: createLoadRunner(createLoader({ sql: handle.sql, storage, log: () => {} })),
+      preview: async () => ({ items: [] }),
     };
     app = createApi({ ...deps, enrichment });
   });
@@ -764,6 +765,7 @@ describeIfDb("api contract with a stuck object", () => {
         degradeAfterFailures: 3,
       }),
       loads: createLoadRunner(createLoader({ sql: handle.sql, storage, log: () => {} })),
+      preview: async () => ({ items: [] }),
     });
   });
 

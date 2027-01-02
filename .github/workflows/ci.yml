@@ -22,12 +22,8 @@ jobs:
       - run: bun run lint
       - run: bun run typecheck
 
-      # PostgreSQL is started by hand rather than as a `services:` container
-      # because the image needs building: no published image carries both
-      # PGroonga and pgvector.
-      - name: Build the PostgreSQL image
-        run: docker build -t tsuzuri-postgres ./docker/postgres
-
+      # A stock image with pgvector and nothing else, so that anything more the
+      # code came to need would fail here.
       - name: Start PostgreSQL
         run: |
           docker run -d --name tsuzuri-postgres \
@@ -35,7 +31,7 @@ jobs:
             -e POSTGRES_PASSWORD=tsuzuri \
             -e POSTGRES_DB=tsuzuri \
             -p 5432:5432 \
-            tsuzuri-postgres
+            pgvector/pgvector:pg18
           # Over TCP: the image first runs a temporary server that only listens
           # on the socket, and asking there says ready before the real one is up.
           for i in $(seq 1 60); do
@@ -74,3 +70,46 @@ jobs:
       - name: PostgreSQL logs on failure
         if: failure()
         run: docker logs tsuzuri-postgres
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t tsuzuri .
+      # With no disk but the storage, which stands for a bucket.
+      - name: Subscribe, do one round, read what it brought
+        run: |
+          docker run -d --name postgres --network host -e POSTGRES_PASSWORD=ci pgvector/pgvector:pg18
+          for i in $(seq 1 60); do
+            docker exec postgres pg_isready -h localhost -U postgres >/dev/null 2>&1 && break
+            if [ "$i" = 60 ]; then
+              echo "PostgreSQL did not become ready"; docker logs postgres; exit 1
+            fi
+            sleep 1
+          done
+          mkdir -m 777 storage
+          mkdir feed
+          cat > feed/feed.xml <<'XML'
+          <rss version="2.0"><channel><title>A feed</title>
+            <item><title>Fetched by a round</title><link>https://example.com/1</link></item>
+          </channel></rss>
+          XML
+          python3 -m http.server --directory feed 9000 >/dev/null 2>&1 &
+          options=(--network host --read-only --tmpfs /tmp --memory 512m -v "$PWD/storage:/storage"
+            -e DATABASE_URL=postgres://postgres:ci@localhost:5432/postgres
+            -e TSUZURI_STORAGE=file:///storage
+            -e FETCH_ALLOW_PRIVATE_TARGETS=true
+            -e LOOPS_ENABLED=false)
+          docker run -d --name tsuzuri "${options[@]}" tsuzuri
+          curl -sf --retry 20 --retry-delay 1 --retry-connrefused http://localhost:8787/health
+          curl -sf http://localhost:8787/ui/ | grep -q '<div id="root">'
+          curl -sf http://localhost:8787/sources --json '{"url":"http://localhost:9000/feed.xml"}'
+          docker run --rm "${options[@]}" tsuzuri bun run apps/daemon/src/round.ts
+          curl -sf http://localhost:8787/items | grep -q 'Fetched by a round'
+          docker stop tsuzuri
+          test "$(docker inspect -f '{{.State.ExitCode}}' tsuzuri)" = 0
+      - name: Logs on failure
+        if: failure()
+        run: |
+          docker logs tsuzuri || true
+          docker logs postgres || true

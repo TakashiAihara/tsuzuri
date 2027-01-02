@@ -1,8 +1,10 @@
 import type { Schema } from "./parquet.ts";
 
 /**
- * Version of the item schema written to items/*.parquet. Bump it when the
- * columns change; loaders pick the reader by this number.
+ * Version of the item schema written to items/*.parquet. Bump it when a column
+ * goes away or changes its meaning; loaders pick the reader by this number. A
+ * new optional column needs no bump: files without it read as null, and
+ * readers that do not know it pass over it.
  */
 export const ITEM_SCHEMA_VERSION = 1;
 
@@ -28,6 +30,7 @@ export const ITEM_SCHEMA: Schema = {
   // The item as the source produced it, serialised. JSON in a STRING column
   // keeps the column set stable no matter what a source returns.
   raw: "STRING",
+  image_url: "STRING",
 };
 
 export type ItemRow = {
@@ -45,4 +48,5 @@ export type ItemRow = {
   source_id: string;
   schema_version: number;
   raw: string | null;
+  image_url: string | null;
 };

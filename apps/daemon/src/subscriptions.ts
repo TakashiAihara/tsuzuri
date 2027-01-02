@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { checkSourceConfig, RuleError } from "@tsuzuri/collector";
 import {
   changeLabels,
   foldSubscriptions,
@@ -17,6 +19,8 @@ import {
 import { appendSubscriptionEvents, readSubscriptionEvents, type Storage } from "@tsuzuri/store";
 import type postgres from "postgres";
 
+import { whenFree } from "./lock.ts";
+
 /**
  * The subscription list: the one place in the daemon that changes it.
  *
@@ -24,7 +28,8 @@ import type postgres from "postgres";
  * memory, decides every change against that list rather than against
  * PostgreSQL, and writes `sources` as a projection of it. Safe because one
  * daemon is the only writer of events in a storage, which is also why the
- * list, once read, does not have to be read again.
+ * list, once read, does not have to be read again. A round (round.ts) beside
+ * it reads the list and writes `sources` too, one at a time with this.
  */
 
 export type SubscriptionsDeps = {
@@ -37,13 +42,22 @@ export type SubscriptionsDeps = {
 export type NewSubscription = {
   url: string;
   kind: SourceKind;
+  config: Record<string, unknown>;
   title: string | null;
   siteUrl: string | null;
   fetchIntervalSeconds: number;
   labels: string[];
 };
 
-export type SubscriptionChange = { disabled?: boolean | undefined; labels?: LabelChange };
+export type SubscriptionChange = {
+  disabled?: boolean | undefined;
+  labels?: LabelChange | undefined;
+  /** Replaces the whole configuration. */
+  config?: Record<string, unknown> | undefined;
+};
+
+/** The change does not fit the subscription it is about. */
+export class SubscriptionChangeError extends Error {}
 
 export type ImportResult = {
   imported: Subscription[];
@@ -134,7 +148,7 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
    * by the next caller.
    */
   const open = (): Promise<Ledger> => {
-    opened ??= read().catch((error: unknown) => {
+    opened ??= whenFree(sql, "subscriptions", read).catch((error: unknown) => {
       opened = null;
       throw error;
     });
@@ -241,8 +255,8 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
    * Record changes, then show them.
    *
    * Storage first, so a client is never shown a change that a rebuild would
-   * undo. Nothing is open in PostgreSQL while it is written: a slow storage
-   * must not hold up loads.
+   * undo. While it is written only the lock is held in PostgreSQL, with one
+   * connection and no row, so a slow storage does not hold up loads.
    *
    * Called with no changes as well: an answer that things are so already is
    * only true if a write still on its way cannot make them different.
@@ -254,14 +268,16 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
     const next = ledgerOf([...ledger.latest.values(), first, ...rest]);
     await rehearse(next.live);
     try {
-      try {
-        await append([first, ...rest]);
-      } catch (error) {
-        for (const { subscription } of changes) doubtful.set(subscription.id, subscription);
-        throw error;
-      }
-      doubtful.clear();
-      await project(next.live);
+      await whenFree(sql, "subscriptions", async () => {
+        try {
+          await append([first, ...rest]);
+        } catch (error) {
+          for (const { subscription } of changes) doubtful.set(subscription.id, subscription);
+          throw error;
+        }
+        doubtful.clear();
+        await project(next.live);
+      });
       opened = Promise.resolve(next);
     } catch (error) {
       // A write that failed may still have arrived (a timeout), and one that
@@ -278,10 +294,10 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
   const create = (draft: NewSubscription): Subscription => ({
     id: crypto.randomUUID(),
     userId: DEFAULT_USER_ID,
-    config: {},
     disabled: false,
     createdAt: now(),
     ...draft,
+    config: checkConfig(draft.kind, draft.config),
     labels: normalizeLabels(draft.labels),
   });
 
@@ -289,7 +305,11 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
     /** Every subscription, disabled ones included, oldest first. */
     list: async (): Promise<Subscription[]> => (await open()).live,
 
-    /** The new subscription, or null when the URL is already subscribed to. */
+    /**
+     * The new subscription, or null when the URL is already subscribed to.
+     * Configurations are checked here and in `update` rather than by the caller,
+     * because what one may say depends on the kind of the subscription.
+     */
     subscribe: (draft: NewSubscription): Promise<Subscription | null> =>
       enqueue(async () => {
         const ledger = await open();
@@ -313,12 +333,14 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
         }
         const subscription: Subscription = {
           ...current,
+          config: change.config ? checkConfig(current.kind, change.config) : current.config,
           disabled: change.disabled ?? current.disabled,
           labels: changeLabels(current.labels, change.labels ?? {}),
         };
         // Asking for what is already so is not a change to record.
         const same =
           subscription.disabled === current.disabled &&
+          isDeepStrictEqual(subscription.config, current.config) &&
           sameLabels(subscription.labels, current.labels);
         await commit(ledger, same ? [] : [{ kind: "update_subscription", subscription }]);
         return true;
@@ -394,6 +416,15 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
         await open();
       }),
   };
+}
+
+function checkConfig(kind: SourceKind, config: Record<string, unknown>): Record<string, unknown> {
+  try {
+    return checkSourceConfig(kind, config);
+  } catch (error) {
+    if (error instanceof RuleError) throw new SubscriptionChangeError(error.message);
+    throw error;
+  }
 }
 
 function sameLabels(a: string[], b: string[]): boolean {

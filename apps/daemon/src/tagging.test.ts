@@ -68,13 +68,14 @@ describeIfDb("tagging", () => {
     await handle?.close();
   });
 
-  const start = () =>
+  const start = (over: Partial<Parameters<typeof createTagging>[0]> = {}) =>
     createTagging({
       sql: handle.sql,
       storage,
       spoolDir: join(dir, "spool"),
       log: () => {},
       now: () => new Date(clock++),
+      ...over,
     });
 
   const sorted = ({ tags, decisions }: Tagging): Tagging => ({
@@ -127,6 +128,28 @@ describeIfDb("tagging", () => {
     await put([B, C], "query-planners", "Ｒｕｓｔ");
     expect(await shown()).toEqual({ "Query Planners": "abc", rust: "abc" });
     await expectRecorded();
+  });
+
+  test("without a spool a change is in storage once it is made, or is not made", async () => {
+    let isDown = false;
+    tagging = start({
+      spooled: false,
+      storage: {
+        ...storage,
+        put: (key, data) =>
+          isDown ? Promise.reject(new Error("storage is down")) : storage.put(key, data),
+      },
+    });
+    await put([A, B], "x");
+    const recorded = async () => sorted(foldTagging(await readTagEvents(storage)));
+    expect(await recorded()).toEqual(await known());
+    isDown = true;
+    await expect(put([C], "x")).rejects.toThrow("storage is down");
+    expect(await shown()).toEqual({ x: "ab" });
+    isDown = false;
+    await Promise.all([tagging.rebuild(), put([C], "x"), tagging.rebuild()]);
+    expect(await shown()).toEqual({ x: "abc" });
+    expect(await recorded()).toEqual(await known());
   });
 
   test("only what makes a difference is recorded, and counted", async () => {

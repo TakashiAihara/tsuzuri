@@ -90,6 +90,25 @@ export function resolveUrl(href: string, base?: string): string | null {
   return url.toString();
 }
 
+/**
+ * Resolve the address of a picture.
+ *
+ * Unlike an article link its query is left alone: image hosts sign their URLs,
+ * and `ref` or `m` may be part of what was signed. Null for anything a client
+ * could not load by itself, data: URIs included, which are usually the
+ * placeholder of a picture that loads later.
+ */
+export function resolveImageUrl(src: string, base?: string): string | null {
+  const trimmed = src.trim();
+  if (!trimmed) return null;
+  try {
+    const url = base ? new URL(trimmed, base) : new URL(trimmed);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Remove tracking parameters from a URL object, in place. */
 function stripTrackingParams(url: URL): void {
   const doomed = [...url.searchParams.keys()].filter(isTrackingParam);

@@ -93,6 +93,7 @@ describeIfDb("reading", () => {
         log: () => {},
       }),
       collector: createCollector({ storage, fetcher: fetch, degradeAfterFailures: 3 }),
+      preview: async () => ({ items: [] }),
       loads: createLoadRunner(createLoader({ sql, storage, log: () => {} })),
     });
   });
@@ -216,6 +217,10 @@ describeIfDb("reading", () => {
       expect(items[0]?.sourceIds).toEqual([feeds.blog as string]);
       expect(items[0]?.imageUrl).toBe("https://c.example/a.jpg?x=1&y=2");
       expect(items[0]?.publishedAt).toBe("2026-12-01T00:00:00.000Z");
+
+      // The picture its subscription names stands before one that is only in it.
+      await handle.sql`UPDATE items SET image_url = 'https://c.example/own.jpg'`;
+      expect((await list("")).items[0]?.imageUrl).toBe("https://c.example/own.jpg");
     });
 
     test("refuses combinations that cannot mean anything", async () => {

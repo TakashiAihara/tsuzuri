@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
+import { authorizeWith } from "@tsuzuri/api/authorization";
 import { createClient } from "./client.ts";
 import { createMcpServer } from "./server.ts";
 
@@ -156,7 +157,7 @@ describe("search_articles", () => {
       arguments: { query: "Rust" },
     });
     const structured = result.structuredContent as { results: { snippet: string }[] };
-    // pgroonga escapes the text before wrapping matches, so an ampersand in a
+    // The text is escaped before matches are wrapped, so an ampersand in a
     // title would otherwise reach the agent as "&amp;".
     expect(structured.results[0]?.snippet).toBe("Tom & Rust 1.90 released");
   });
@@ -460,6 +461,73 @@ describe("daemon unavailable", () => {
     const result = await client.callTool({ name: "search_articles", arguments: { query: "x" } });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toMatch(/non-JSON body/);
+  });
+
+  test("asks once more with a fresh token when the one it has is refused", async () => {
+    const seenTokens: (string | null)[] = [];
+    routes["/items/x"] = (request) => {
+      const token = request.headers.get("authorization");
+      seenTokens.push(token);
+      return token === "Bearer 2"
+        ? Response.json({ item: article() })
+        : Response.json({ error: "who are you" }, { status: 401 });
+    };
+    let made = 1;
+    const client = createClient({
+      endpoint: `http://127.0.0.1:${daemon.port}`,
+      authorize: async ({ refused } = {}) => {
+        if (refused) made += 1;
+        return { authorization: `Bearer ${made}` };
+      },
+    });
+    expect((await client.getItem("x")).item.id).toBe(ID);
+    expect(seenTokens).toEqual(["Bearer 1", "Bearer 2"]);
+    // Refused twice is refused.
+    made = 5;
+    await expect(client.getItem("x")).rejects.toThrow("who are you");
+  });
+
+  test("does not ask again when there is no other token to be had", async () => {
+    let asked = 0;
+    routes["/items/x"] = () => {
+      asked += 1;
+      return Response.json({ error: "who are you" }, { status: 401 });
+    };
+    const client = createClient({
+      endpoint: `http://127.0.0.1:${daemon.port}`,
+      authorize: authorizeWith(undefined),
+    });
+    await expect(client.getItem("x")).rejects.toThrow("who are you");
+    expect(asked).toBe(1);
+  });
+
+  test("waits for a token no longer than for the daemon, and says why it stopped", async () => {
+    const client = createClient({
+      endpoint: `http://127.0.0.1:${daemon.port}`,
+      authorize: () => new Promise(() => {}),
+      timeoutMs: 50,
+    });
+    await expect(client.getItem("x")).rejects.toThrow(/gave up waiting for a token.*timed out/);
+    const over = AbortSignal.abort(new Error("the batch is over"));
+    await expect(client.setItemState("x", { read: true }, over)).rejects.toThrow(
+      /gave up waiting for a token.*the batch is over/,
+    );
+  });
+
+  test("asking once more takes no more time than is left", async () => {
+    routes["/items/x"] = async () => {
+      await Bun.sleep(300);
+      return Response.json({ error: "who are you" }, { status: 401 });
+    };
+    const client = createClient({
+      endpoint: `http://127.0.0.1:${daemon.port}`,
+      authorize: async ({ refused } = {}) =>
+        refused ? new Promise(() => {}) : { authorization: "Bearer 1" },
+      timeoutMs: 500,
+    });
+    const started = performance.now();
+    await expect(client.getItem("x")).rejects.toThrow("gave up waiting for a token");
+    expect(performance.now() - started).toBeLessThan(700);
   });
 
   test("says the daemon is unreachable rather than failing opaquely", async () => {

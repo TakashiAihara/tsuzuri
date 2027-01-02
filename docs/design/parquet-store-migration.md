@@ -5,7 +5,7 @@ Status: steps 1 to 4 are built; step 5 onward is plan. The open decisions listed
 ## Summary
 
 - tsuzuri moves from "PostgreSQL is the only store" to three roles: a collector that fetches and appends Parquet files to object storage, the object storage itself as the store of record, and a viewer (daemon, CLI, MCP, Web UI) that reads a PostgreSQL database derived from those files.
-- PostgreSQL stays required. It holds the search indexes (PGroonga, pgvector) and everything P2 and P3 built, but every row in it can be rebuilt from storage. Dropping the database and running `tsuzuri rebuild` gives the same reader.
+- PostgreSQL stays required. It holds the search indexes (full text, pgvector) and everything P2 and P3 built, but every row in it can be rebuilt from storage. Dropping the database and running `tsuzuri rebuild` gives the same reader.
 - RSS, Atom, JSON Feed and RDF stay, as one way the collector fetches. Other producers can append items in the same Parquet schema to an inbox, and the viewer picks them up the same way.
 - The move is done in seven steps, each one a PR that leaves `main` working. Nothing is rewritten from scratch: ingest changes where it writes, and a loader takes over the writes to PostgreSQL.
 
@@ -153,6 +153,7 @@ Built in two PRs. 3a makes the events the record; 3b lets the collector run with
 
 - `POST /items/:id/state` appends item-state events through the spooled buffer and keeps updating `item_state` immediately.
 - The spool is a file of JSON lines in `SPOOL_DIR`, flushed to disk before the request is answered. The row is written and the event appended in one PostgreSQL transaction, the append last: an event is recorded only for a change PostgreSQL takes, and shown only once it is recorded. When the commit itself fails, the event stays and the next change shows it. The file is named after the storage (directory, or bucket and endpoint), so that a daemon pointed at another one takes nothing there that belongs to the first. A storage that gets a new name leaves its file behind; the daemon names such files at the start, because only a person knows which storage they belong to now.
+- `SPOOL_ENABLED=false` does without it and writes each change to storage before answering, for a daemon that has no lasting disk ([serverless.md](serverless.md), step 3).
 - A daemon that cannot use its spool does not start. Unlike a storage that is down, that does not pass by itself, and every read would be refused one by one.
 - Item-state events go into objects of their own, told apart by name. `tsuzuri collect` folds the subscriptions on every run, and would otherwise open every object with a read in it to find none.
 - An object is filed under the day it is written, not the day of its events: they can have waited for storage, and a day that step 5 has compacted must not get another object.
@@ -188,7 +189,7 @@ Decided 2026-11-08: AI outputs are kept in storage. Enrichments (summary, transl
 | #17 single-binary distribution | Constrains the Parquet library choice in step 1 |
 | #8 Web UI | Unchanged in shape; reads PostgreSQL. Not started before step 4 so it does not have to change its write path twice |
 | #30 per-user scoping | Unchanged; events carry `user_id` |
-| #14 robots.txt | Moves into the collector unchanged |
+| #14 robots.txt | In the collector's fetcher, for every kind of subscription but feeds |
 | #11, #12, #13 source layers | Run inside the collector. Whether layer 2 (TypeScript plugins) is kept is decided when it is implemented, after counting how much of it other producers writing to the inbox already cover |
 
 ## Glossary changes

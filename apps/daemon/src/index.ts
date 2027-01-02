@@ -1,46 +1,15 @@
-import { createFetcher, seedState, toCollectorSubscription } from "@tsuzuri/collector";
-import { createChatProvider } from "@tsuzuri/core";
-import { createDatabase, migrate, sources } from "@tsuzuri/db";
-import { storageFromEnv } from "@tsuzuri/store";
+import { toCollectorSubscription } from "@tsuzuri/collector";
 
 import { createApi } from "./api.ts";
 import { loadConfig } from "./config.ts";
-import { createClusteringService } from "./enrich/clustering.ts";
-import { createEmbeddingService } from "./enrich/embeddings.ts";
-import { createEnrichmentService } from "./enrich/enrichment.ts";
-import { createInterestService } from "./enrich/interest.ts";
-import { createIngestion } from "./ingestion.ts";
-import { toSeedEntries } from "./seed.ts";
+import { startParts } from "./startup.ts";
 import { createUi } from "./ui.ts";
 
 const config = loadConfig();
-const { db, sql, close } = createDatabase({ url: config.DATABASE_URL });
-
-const applied = await migrate(sql);
-if (applied.applied.length > 0) {
-  console.error(`migrations applied: ${applied.applied.join(", ")}`);
-}
-
-const fetcher = createFetcher({
-  userAgent: config.USER_AGENT,
-  timeoutMs: config.FETCH_TIMEOUT_MS,
-  hostMinIntervalMs: config.HOST_MIN_INTERVAL_MS,
-  allowPrivateTargets: config.FETCH_ALLOW_PRIVATE_TARGETS,
-});
-
-const storage = storageFromEnv();
-console.error(`storage: ${process.env.TSUZURI_STORAGE ?? "file://./data"} (cwd ${process.cwd()})`);
-// Aborted on shutdown, so in-flight fetches end at once; an aborted fetch
-// leaves its subscription's state untouched and it is fetched next start.
 const shutdown = new AbortController();
-const { subscriptions, itemStates, tagging, collector, loads } = createIngestion({
-  sql,
-  storage,
-  fetcher,
-  config,
-  log: (message) => console.error(message),
-  signal: shutdown.signal,
-});
+const parts = await startParts(config, shutdown.signal);
+const { subscriptions, itemStates, tagging, collector, loads, preview } = parts;
+const { embeddings, interest, clustering, enrichment } = parts;
 
 async function loadAndLog(): Promise<boolean> {
   try {
@@ -50,44 +19,6 @@ async function loadAndLog(): Promise<boolean> {
     console.error("load failed:", error);
     return false;
   }
-}
-
-// Reads the subscription list from storage, records the ones that so far exist
-// only in PostgreSQL, and brings `sources` in line. Reading and searching work
-// without it, so a storage that is down does not stop the daemon: everything
-// that needs the list reads it again.
-try {
-  await subscriptions.list();
-} catch (error) {
-  console.error("subscriptions could not be read from storage:", error);
-}
-
-// Not tolerated like the storage: without a directory to write to, or with
-// marks in it that cannot be read, reads and stars would be lost one by one.
-await itemStates.start();
-await tagging.start();
-try {
-  await itemStates.open();
-} catch (error) {
-  console.error("item state could not be compared with storage:", error);
-}
-try {
-  await tagging.open();
-} catch (error) {
-  console.error("tags could not be compared with storage:", error);
-}
-
-// Switching from direct ingest: without this every feed is refetched with no
-// validators. The state has one writer, so not when that is another collector.
-if (config.COLLECTOR_ENABLED) {
-  try {
-    const seeded = await seedState(storage, toSeedEntries(await db.select().from(sources)));
-    if (seeded) console.error("seeded _state/collector.json from the sources table");
-  } catch (error) {
-    console.error("collector state could not be seeded:", error);
-  }
-} else {
-  console.error("not fetching (COLLECTOR_ENABLED=false); loading what tsuzuri collect writes");
 }
 
 /**
@@ -131,73 +62,9 @@ async function loadPeriodically(): Promise<void> {
   }
 }
 
-/**
- * Embeddings are resolved before serving, so that /doctor tells the truth from
- * the first request. A failure here is reported and then tolerated: the reader
- * works without embeddings, and refusing to start over an optional feature
- * would be a worse outcome than starting without it.
- */
-const embeddings = createEmbeddingService({ sql, config });
-try {
-  await embeddings.start();
-} catch (error) {
-  console.error("embeddings could not be started:", error);
-}
-
-/**
- * The interest profile depends on embeddings being resolved, so it starts
- * after them. A failure here is tolerated for the same reason: ranking is an
- * enrichment, and refusing to serve the reader over one is a worse outcome.
- */
-const interest = createInterestService({ sql, config, embeddings });
-try {
-  await interest.start();
-} catch (error) {
-  console.error("interest scoring could not be started:", error);
-}
-
-/**
- * Clustering consults embeddings when they are ready and works without them,
- * so it starts after them and tolerates failing the same way.
- */
-const clustering = createClusteringService({ sql, config, embeddings });
-try {
-  await clustering.start();
-} catch (error) {
-  console.error("clustering could not be started:", error);
-}
-
-/**
- * The chat model, resolved once.
- *
- * A half-configured provider is a startup error rather than silence, and the
- * configuration schema has already refused a missing base URL or model and a
- * base URL that is not a URL, so what remains here is a model this daemon can
- * name. The point of building it here is that /doctor can report the model it
- * will use from the first request.
- */
-const chat = createChatProvider({
-  provider: config.CHAT_PROVIDER,
-  baseUrl: config.CHAT_BASE_URL,
-  apiKey: config.CHAT_API_KEY,
-  model: config.CHAT_MODEL,
-  requestTimeoutMs: config.CHAT_REQUEST_TIMEOUT_MS,
-});
-
-/**
- * Enrichment starts last: it spends on the ranking the other two produce, so
- * running it before them would mean paying for articles nothing had ordered.
- */
-const enrichment = createEnrichmentService({ sql, config, interest, provider: chat });
-try {
-  await enrichment.start();
-} catch (error) {
-  console.error("enrichment could not be started:", error);
-}
-
 const app = createApi({
-  db,
-  sql,
+  db: parts.db,
+  sql: parts.sql,
   config,
   embeddings,
   interest,
@@ -208,6 +75,7 @@ const app = createApi({
   tagging,
   collector,
   loads,
+  preview,
 });
 app.route("/ui", createUi());
 app.get("/", (c) => c.redirect("/ui/"));
@@ -217,8 +85,12 @@ console.error(`tsuzuri daemon listening on http://${config.HOST}:${config.PORT}`
 // Objects written before a restart are caught up after the server is up, so
 // /health answers during a long backlog; the runner orders it before any
 // load a flush queues.
-void loadAndLog();
-void (config.COLLECTOR_ENABLED ? scheduler() : loadPeriodically());
+if (config.LOOPS_ENABLED) {
+  void loadAndLog();
+  void (config.COLLECTOR_ENABLED ? scheduler() : loadPeriodically());
+} else {
+  console.error("answering requests only (LOOPS_ENABLED=false); round.ts does the rest");
+}
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, async () => {
@@ -233,10 +105,17 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       // holding stop().
       const stopped = server.stop();
       shutdown.abort();
+      // Likewise an /enrich or an /interest/rebuild: it may be waiting for a
+      // round to end, or for a model. An /enrich under way answers with what it
+      // has done, and that it was cut short.
+      void enrichment.stop();
+      void interest.stop();
       await stopped;
       // First, because what follows can take long and a supervisor may cut it
-      // short. Nothing is lost when this fails: the marks stay in SPOOL_DIR and
-      // go with the first flush after the next start.
+      // short. Nothing is lost when this fails. With a spool the marks stay in
+      // SPOOL_DIR and go with the first flush after the next start. Without one
+      // they are in storage, and a change that PostgreSQL did not take is shown
+      // by a rebuild.
       for (const [what, journal] of [
         ["reads and stars", itemStates],
         ["tags", tagging],
@@ -244,7 +123,12 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
         try {
           await journal.stop();
         } catch (error) {
-          console.error(`${what} not written to storage yet:`, error);
+          console.error(
+            config.SPOOL_ENABLED
+              ? `${what} not written to storage yet:`
+              : `the last change to ${what} may not show until tsuzuri rebuild has run:`,
+            error,
+          );
           code = 1;
         }
       }
@@ -259,13 +143,9 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
         console.error("final flush failed:", error);
         code = 1;
       }
-      if (flushed === null && !(await loadAndLog())) code = 1;
+      if (config.LOOPS_ENABLED && flushed === null && !(await loadAndLog())) code = 1;
       await loads.settled();
-      await enrichment.stop();
-      await interest.stop();
-      await clustering.stop();
-      await embeddings.stop();
-      await close();
+      await parts.stop();
     } catch (error) {
       console.error("shutdown failed:", error);
       code = 1;

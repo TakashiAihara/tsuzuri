@@ -2,14 +2,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 
 import { createDatabase } from "./client.ts";
 import {
-  createEmbeddingIndex,
   embeddingCounts,
-  embeddingIndexExists,
   ensureItemEmbeddings,
-  HNSW_MAX_DIMENSIONS,
   insertEmbeddings,
   itemEmbeddingsDimension,
   itemEmbeddingsExists,
+  MAX_DIMENSIONS,
   pendingEmbeddingItems,
   readEmbeddingModel,
   rebuildItemEmbeddings,
@@ -90,16 +88,23 @@ describeIfDb("embeddings", () => {
     });
   });
 
-  test("creates the table at the probed dimension, with an HNSW index", async () => {
+  test("creates the table at the probed dimension", async () => {
     await ensureItemEmbeddings(handle.sql, 4);
     expect(await itemEmbeddingsExists(handle.sql)).toBe(true);
     expect(await itemEmbeddingsDimension(handle.sql)).toBe(4);
-    expect(await embeddingIndexExists(handle.sql)).toBe(true);
   });
 
   test("creating twice is a no-op, so a restart is safe", async () => {
     await ensureItemEmbeddings(handle.sql, 4);
     await ensureItemEmbeddings(handle.sql, 4);
+    expect(await itemEmbeddingsDimension(handle.sql)).toBe(4);
+  });
+
+  test("several processes may create it at once", async () => {
+    for (let i = 0; i < 5; i++) {
+      await handle.sql`DROP TABLE IF EXISTS item_embeddings, interest_clusters`;
+      await Promise.all(Array.from({ length: 4 }, () => ensureItemEmbeddings(handle.sql, 4)));
+    }
     expect(await itemEmbeddingsDimension(handle.sql)).toBe(4);
   });
 
@@ -111,19 +116,49 @@ describeIfDb("embeddings", () => {
     await expect(ensureItemEmbeddings(handle.sql, -1)).rejects.toThrow(/refusing/);
   });
 
-  test("refuses a model too wide for pgvector to index, before creating anything", async () => {
-    // text-embedding-3-large is 3072 dimensions natively. The table would be
-    // created and CREATE INDEX would then fail with "column cannot have more
-    // than 2000 dimensions for hnsw index", leaving an unindexed table and no
-    // recorded model -- a state the next boot would try to reach again.
-    await expect(ensureItemEmbeddings(handle.sql, 3072)).rejects.toThrow(/at most 2000/);
-    await expect(ensureItemEmbeddings(handle.sql, 3072)).rejects.toThrow(/EMBEDDING_DIMENSIONS/);
+  test("refuses a model too wide to store, before creating anything", async () => {
+    await expect(ensureItemEmbeddings(handle.sql, 4001)).rejects.toThrow(/at most 4000/);
+    await expect(ensureItemEmbeddings(handle.sql, 4001)).rejects.toThrow(/EMBEDDING_DIMENSIONS/);
     expect(await itemEmbeddingsExists(handle.sql)).toBe(false);
   });
 
-  test("accepts the widest dimension pgvector will index", async () => {
-    await ensureItemEmbeddings(handle.sql, HNSW_MAX_DIMENSIONS);
-    expect(await embeddingIndexExists(handle.sql)).toBe(true);
+  test("stores the widest embedding it accepts, under an id as long as they are", async () => {
+    const id = "a".repeat(64);
+    await seedItems([item(id, "2026-08-01", "one")]);
+    await ensureItemEmbeddings(handle.sql, MAX_DIMENSIONS);
+    const vector = `[${Array.from({ length: MAX_DIMENSIONS }, () => 0.01).join(",")}]`;
+    await insertEmbeddings(handle.sql, [{ itemId: id, vector }]);
+    expect(await embeddingCounts(handle.sql)).toMatchObject({ embedded: 1 });
+  });
+
+  test("an older table is converted, with its embeddings", async () => {
+    const wide = (first: number) =>
+      `[${Array.from({ length: 1024 }, (_, i) => (i === 0 ? first : 0.001 * (i % 7))).join(",")}]`;
+    await seedItems([item("a", "2026-08-01", "one"), item("b", "2026-08-02", "two")]);
+    await handle.sql.unsafe(`
+      CREATE TABLE item_embeddings (
+        item_id    text PRIMARY KEY REFERENCES items (id) ON DELETE CASCADE,
+        embedding  vector(1024) NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX item_embeddings_hnsw ON item_embeddings USING hnsw (embedding vector_cosine_ops);
+      INSERT INTO item_embeddings (item_id, embedding) VALUES ('a', '${wide(1)}'), ('b', '${wide(-1)}');
+      DELETE FROM schema_migrations WHERE name = '0012_halfvec_embeddings.sql';
+    `);
+
+    expect((await migrate(handle.sql)).applied).toEqual(["0012_halfvec_embeddings.sql"]);
+
+    expect(await itemEmbeddingsDimension(handle.sql)).toBe(1024);
+    const [row] = await handle.sql`
+      SELECT (SELECT item_id FROM item_embeddings ORDER BY embedding <=> ${wide(1)}::halfvec LIMIT 1) AS nearest,
+             (SELECT count(*)::int FROM item_embeddings) AS count,
+             (SELECT format_type(atttypid, atttypmod) FROM pg_attribute
+              WHERE attrelid = 'item_embeddings'::regclass AND attname = 'embedding') AS type,
+             to_regclass('item_embeddings_hnsw')::text AS index,
+             -- In the row, not beside it.
+             pg_relation_size((SELECT reltoastrelid FROM pg_class WHERE relname = 'item_embeddings'))::int AS beside
+    `;
+    expect(row).toEqual({ nearest: "a", count: 2, type: "halfvec(1024)", index: null, beside: 0 });
   });
 
   test("stores vectors and finds the nearest by cosine distance", async () => {
@@ -240,8 +275,6 @@ describeIfDb("embeddings", () => {
 
       expect(await itemEmbeddingsDimension(handle.sql)).toBe(8);
       expect(await embeddingCounts(handle.sql)).toMatchObject({ embedded: 0, pending: 1 });
-      // The index is left off so the backfill can build it once at the end.
-      expect(await embeddingIndexExists(handle.sql)).toBe(false);
     });
 
     test("accepts vectors at the new width afterwards", async () => {
@@ -273,15 +306,14 @@ describeIfDb("embeddings", () => {
     });
 
     test("leaves nothing half-done when the rebuild fails partway", async () => {
-      // DROP INDEX, TRUNCATE and ALTER used to run as separate statements, so a
-      // failure between them left the table indexless, empty, and still at the
-      // old dimension while embedding_model claimed otherwise.
+      // TRUNCATE and ALTER used to run as separate statements, so a failure
+      // between them left the table empty and still at the old dimension while
+      // embedding_model claimed otherwise.
       await seedItems([item("a", "2026-08-01", "one")]);
       await ensureItemEmbeddings(handle.sql, 4);
       await insertEmbeddings(handle.sql, [{ itemId: "a", vector: "[1,0,0,0]" }]);
 
-      // The failure has to land *inside* the transaction, after DROP INDEX and
-      // during TRUNCATE, or this tests nothing: a rejected dimension fails in
+      // The failure has to land *inside* the transaction, during TRUNCATE, or this tests nothing: a rejected dimension fails in
       // assertDimension before the transaction opens. A foreign key pointing at
       // the table makes TRUNCATE fail, which is exactly the shape of an
       // interruption partway through.
@@ -293,7 +325,6 @@ describeIfDb("embeddings", () => {
 
       expect(await itemEmbeddingsDimension(handle.sql)).toBe(4);
       expect(await embeddingCounts(handle.sql)).toMatchObject({ embedded: 1 });
-      expect(await embeddingIndexExists(handle.sql)).toBe(true);
     });
 
     test("clears failures belonging to the discarded model", async () => {
@@ -306,13 +337,6 @@ describeIfDb("embeddings", () => {
       // The new model might embed it happily; holding it back for a day on the
       // strength of the old model's opinion would be wrong.
       expect(await embeddingCounts(handle.sql)).toMatchObject({ failed: 0, pending: 1 });
-    });
-
-    test("the index can be rebuilt once the backfill is done", async () => {
-      await rebuildItemEmbeddings(handle.sql, 4);
-      expect(await embeddingIndexExists(handle.sql)).toBe(false);
-      await createEmbeddingIndex(handle.sql);
-      expect(await embeddingIndexExists(handle.sql)).toBe(true);
     });
   });
 

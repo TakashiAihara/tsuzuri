@@ -1,5 +1,5 @@
-import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SubscriptionEvent } from "@tsuzuri/core";
@@ -63,6 +63,7 @@ const source = {
   labels: ["news", "技術"],
   consecutiveFailures: 0,
   lastSuccessAt: null,
+  config: { fields: { title: { from: ["a", "b"] } } },
 };
 let importResponse: unknown = { imported: 0, skipped: 0, relabelled: 0, rejected: [], sources: [] };
 /** Every path the stub was asked for, with the body it was given. */
@@ -80,6 +81,22 @@ const daemon = Bun.serve({
     if (url.pathname === "/sources/import-opml") return Response.json(importResponse);
     if (url.pathname === "/sources/export-opml") {
       return new Response("<opml>\n</opml>\n", { headers: { "content-type": "text/x-opml" } });
+    }
+    if (url.pathname === "/sources/preview") {
+      return Response.json({
+        items: [
+          {
+            url: "https://a.example/1",
+            title: "One",
+            author: null,
+            publishedAt: "2026-12-31T00:00:00.000Z",
+            publishedAtEstimated: true,
+            summary: null,
+            imageUrl: "https://a.example/1.png",
+            contentHtml: null,
+          },
+        ],
+      });
     }
     if (url.pathname === "/sources") {
       return request.method === "GET"
@@ -140,6 +157,45 @@ async function run(
   ]);
   return { stdout, stderr, code: await proc.exited };
 }
+
+test("asks for another token once when the first is refused", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tsuzuri-cli-token-"));
+  const seen: (string | null)[] = [];
+  let accepted = "Bearer xx";
+  const guard = Bun.serve({
+    port: 0,
+    fetch(request) {
+      const token = request.headers.get("authorization");
+      seen.push(token);
+      return token === accepted
+        ? Response.json({ sources: [source] })
+        : Response.json({ error: "who are you" }, { status: 401 });
+    },
+  });
+  // Prints x, then xx, then xxx.
+  const env = {
+    TSUZURI_ENDPOINT: `http://127.0.0.1:${guard.port}`,
+    TSUZURI_TOKEN_COMMAND: `printf x >> ${join(dir, "token")}; cat ${join(dir, "token")}`,
+  };
+  try {
+    const { stdout, code } = await run(["--json", "feed", "list"], env);
+    expect(seen).toEqual(["Bearer x", "Bearer xx"]);
+    expect(stdout).toContain(source.url);
+    expect(code).toBe(0);
+
+    accepted = "nobody";
+    const refused = await run(["feed", "list"], env);
+    expect(seen).toHaveLength(4);
+    expect(refused.stderr).toContain("request failed (401)");
+    expect(refused.code).toBe(1);
+
+    await run(["feed", "list"], { ...env, TSUZURI_TOKEN_COMMAND: "" });
+    expect(seen).toHaveLength(5);
+  } finally {
+    guard.stop(true);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 const hit = (overrides: Record<string, unknown> = {}) => ({
   id: `aa11bb22${"0".repeat(56)}`,
@@ -726,6 +782,111 @@ describe("feed", () => {
     expect(stderr).toContain("request failed (404)");
     expect(code).toBe(1);
   });
+});
+
+describe("feed rules", () => {
+  const lastRequest = () => requests.at(-1);
+  let dir: string;
+  const file = (name: string) => join(dir, name);
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "tsuzuri-rules-"));
+    await writeFile(
+      file("feed.yaml"),
+      [
+        `url: ${source.url}`,
+        "title: From the file",
+        "labels: [news]",
+        "fields:",
+        "  title: media:title",
+        "  image: ['media:thumbnail/@url', 'enclosure/@url']",
+      ].join("\n"),
+    );
+    await writeFile(file("other.yaml"), "url: https://b.example/\nfields: { title: a }\n");
+    await writeFile(file("page.yaml"), "rows: { type: xpath, each: //li }\n");
+    await writeFile(
+      file("ignore.yaml"),
+      "fetch: { robots: ignore }\nrows: { type: xpath, each: //li }\n",
+    );
+    await writeFile(file("broken.yaml"), "a: [1\n");
+    await writeFile(file("list.yaml"), "- 1\n");
+  });
+  afterAll(() => rm(dir, { recursive: true, force: true }));
+  const config = {
+    fields: { title: "media:title", image: ["media:thumbnail/@url", "enclosure/@url"] },
+  };
+
+  test("add takes everything from the file, and the flags win", async () => {
+    await run(["feed", "add", "--rule", file("feed.yaml")]);
+    expect(lastRequest()?.body).toEqual({
+      url: source.url,
+      kind: "feed",
+      config,
+      title: "From the file",
+      labels: ["news"],
+    });
+    await run([
+      ...["feed", "add", "https://c.example/", "--rule", file("feed.yaml")],
+      ...["--title", "Mine", "--label", "x"],
+    ]);
+    expect(lastRequest()?.body).toMatchObject({
+      url: "https://c.example/",
+      title: "Mine",
+      labels: ["x"],
+    });
+  });
+
+  test("a rule with rows is for a page, and needs a URL from somewhere", async () => {
+    await run(["feed", "add", "https://c.example/", "--rule", file("page.yaml")]);
+    expect(lastRequest()?.body).toEqual({
+      url: "https://c.example/",
+      kind: "rule",
+      config: { rows: { type: "xpath", each: "//li" } },
+    });
+    const before = requests.length;
+    const { stderr, code } = await run(["feed", "add", "--rule", file("page.yaml")]);
+    expect([code, stderr]).toEqual([2, expect.stringMatching(/has no url/)]);
+    expect(requests).toHaveLength(before);
+  });
+
+  test("a rule that ignores robots.txt is pointed out, one that does not is not", async () => {
+    const add = (name: string) => run(["feed", "add", "https://c.example/", "--rule", file(name)]);
+    expect((await add("ignore.yaml")).stderr).toMatch(/whatever its robots\.txt says/);
+    expect((await add("page.yaml")).stderr).not.toMatch(/robots/);
+  });
+
+  test("preview shows the articles and subscribes to nothing", async () => {
+    const { stdout, stderr } = await run(["feed", "preview", "--rule", file("feed.yaml")]);
+    expect(lastRequest()).toMatchObject({
+      path: "/sources/preview",
+      body: { url: source.url, kind: "feed", config },
+    });
+    expect(stdout).toMatch(/^no date +One\n +url +https:\/\/a\.example\/1\n +image/);
+    expect(stderr.trim()).toBe("1 articles");
+  });
+
+  test("rule prints what can be given back, replaces, and clears", async () => {
+    const { stdout } = await run(["feed", "rule", source.id]);
+    await writeFile(file("printed.yaml"), stdout);
+    await run(["feed", "rule", source.id, file("printed.yaml")]);
+    expect(lastRequest()).toMatchObject({ method: "PATCH", body: { config: source.config } });
+
+    await run(["feed", "rule", source.id, "--clear"]);
+    expect(lastRequest()).toMatchObject({ method: "PATCH", body: { config: {} } });
+  });
+
+  test("rule refuses a file that is for another page", async () => {
+    const { stderr, code } = await run(["feed", "rule", source.id, file("other.yaml")]);
+    expect([code, stderr]).toEqual([2, expect.stringMatching(/is for https:\/\/b\.example/)]);
+    expect(lastRequest()?.method).toBe("GET");
+  });
+
+  test.each(["broken.yaml", "list.yaml", "missing.yaml"])(
+    "says so when %s is no rule",
+    async (name) => {
+      const { stderr, code } = await run(["feed", "add", "--rule", file(name)]);
+      expect([code, stderr]).toEqual([2, expect.stringContaining(name)]);
+    },
+  );
 });
 
 describe("collect", () => {

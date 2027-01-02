@@ -1,7 +1,7 @@
 /**
  * Turning a search snippet back into text.
  *
- * PGroonga's pgroonga_snippet_html() escapes the article text and then wraps
+ * searchSnippet() escapes the article text and then wraps
  * the matched terms in a <span>, which is right for a browser and wrong for
  * everything else this project has. Stripping the tags alone is not enough: a
  * title containing `&` arrives as `&amp;` and would reach a terminal, or an

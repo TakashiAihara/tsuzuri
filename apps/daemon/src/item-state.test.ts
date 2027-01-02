@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { foldItemStates, type ItemState } from "@tsuzuri/core";
@@ -321,6 +321,102 @@ describeIfDb("item states", () => {
     });
   });
 
+  describe("without a spool", () => {
+    beforeEach(() => {
+      states = start({ spooled: false });
+    });
+
+    test("a change is in storage when the request is answered, and nothing is left on disk", async () => {
+      await states.mark(A, { read: true }, [B]);
+      expect(await recorded()).toEqual(await shown());
+      expect(await shown()).toHaveLength(2);
+      await states.stop();
+      expect(await storage.list("events/")).toHaveLength(1);
+      expect(await readdir(dir)).toEqual(["storage"]);
+    });
+
+    test("marks that an earlier daemon left in its spool are pointed out", async () => {
+      const before = start();
+      await before.open();
+      await before.mark(A, { read: true });
+      await states.start();
+      expect(logged.join()).toContain("start the daemon once with SPOOL_ENABLED=true");
+    });
+
+    test("so are those made with another storage, and how to have them read", async () => {
+      await mkdir(join(dir, "spool"));
+      await writeFile(join(dir, "spool", "item-state-0123456789ab.jsonl"), "{}\n");
+      await states.start();
+      expect(logged.join()).toContain("made with another TSUZURI_STORAGE");
+      expect(logged.join()).toContain("start the daemon once with SPOOL_ENABLED=true and run");
+    });
+
+    test("a directory that cannot be read is pointed out, and no directory is not", async () => {
+      await states.start();
+      expect(logged).toEqual([]);
+      await states.stop();
+      // Leads to itself, which also root cannot read.
+      await symlink("spool", join(dir, "spool"));
+      await start({ spooled: false }).start();
+      expect(logged.join()).toContain("cannot tell whether");
+    });
+
+    test("so is a file that cannot be read, and the others are looked at all the same", async () => {
+      await mkdir(join(dir, "spool"));
+      const loop = "item-state-000000000000.jsonl";
+      await symlink(loop, join(dir, "spool", loop));
+      await symlink("nowhere", join(dir, "spool", "item-state-111111111111.jsonl"));
+      await writeFile(join(dir, "spool", "item-state-222222222222.jsonl"), "{}\n");
+      await states.start();
+      expect(logged).toHaveLength(2);
+      expect(logged.join()).toContain(`${loop} holds reads, stars and skips from before`);
+      expect(logged.join()).toContain(
+        "item-state-222222222222.jsonl holds reads, stars and skips that were made",
+      );
+    });
+
+    test("a change that storage does not take is refused and not shown", async () => {
+      let down = false;
+      states = start({
+        spooled: false,
+        storage: {
+          ...storage,
+          put: (key, data) =>
+            down ? Promise.reject(new Error("storage is down")) : storage.put(key, data),
+        },
+      });
+      await states.mark(A, { read: true });
+      down = true;
+      await expect(states.mark(B, { read: true })).rejects.toBeInstanceOf(SpoolError);
+      expect((await shown()).map((state) => state.itemId)).toEqual([A]);
+      down = false;
+      await states.mark(B, { read: true });
+      expect(await recorded()).toEqual(await shown());
+    });
+
+    test("marks from before there were events get there before the first change", async () => {
+      await seed(A, "read_at", minutes(-60));
+      await states.mark(B, { read: true });
+      expect(await kinds()).toEqual(["read a", "read b"]);
+      expect(await recorded()).toEqual(await shown());
+    });
+
+    test("an empty table is filled before the first change", async () => {
+      await states.mark(A, { read: true });
+      await handle.sql`TRUNCATE item_state`;
+      const next = start({ spooled: false });
+      await next.mark(B, { starred: true });
+      expect((await shown()).map((state) => state.itemId)).toEqual([A, B]);
+    });
+
+    test("a change made during a rebuild is not lost to it", async () => {
+      await states.mark(A, { read: true });
+      await Promise.all([states.rebuild(), states.mark(B, { read: true }), states.rebuild()]);
+      expect((await shown()).map((state) => state.itemId)).toEqual([A, B]);
+      expect(await recorded()).toEqual(await shown());
+    });
+  });
+
   test("events that storage took but the spool could not let go are not written twice", async () => {
     await states.open();
     await states.mark(A, { read: true });
@@ -493,10 +589,16 @@ describeIfDb("item states", () => {
       expect(await recorded()).toEqual(await shown());
     });
 
-    for (const commits of [true, false]) {
-      test(`one that was recorded but whose commit ${commits ? "was not confirmed" : "failed"} is shown by the next`, async () => {
+    test.each([
+      { commits: true, spooled: true },
+      { commits: false, spooled: true },
+      { commits: true, spooled: false },
+      { commits: false, spooled: false },
+    ])(
+      "one that was recorded but not seen to be committed is shown by the next: %o",
+      async ({ commits, spooled }) => {
         await seed(C, "read_at", minutes(-60));
-        states = start({ sql: failingCommit(commits) });
+        states = start({ sql: failingCommit(commits), spooled });
         await states.open();
         armed = true;
         await expect(states.mark(A, { read: true })).rejects.toThrow("connection lost");
@@ -505,8 +607,22 @@ describeIfDb("item states", () => {
         expect((await shown()).map((state) => state.itemId)).toEqual([A, B, C]);
         await states.flush();
         expect(await recorded()).toEqual(await shown());
-      });
-    }
+      },
+    );
+
+    test.each([true, false])(
+      "nor does it wait for a next one to be shown, with a spool: %p",
+      async (spooled) => {
+        await seed(C, "read_at", minutes(-60));
+        states = start({ sql: failingCommit(false), spooled, flushIntervalMs: 5 });
+        await states.open();
+        armed = true;
+        await expect(states.mark(A, { read: true })).rejects.toThrow("connection lost");
+        while ((await shown()).length < 2) await Bun.sleep(5);
+        await states.flush();
+        expect(await recorded()).toEqual(await shown());
+      },
+    );
   });
 
   describe("the first start", () => {

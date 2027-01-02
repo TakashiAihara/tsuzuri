@@ -1,11 +1,11 @@
 import { readdir, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { type EventStamp, sha256 } from "@tsuzuri/core";
 import type { Storage } from "@tsuzuri/store";
 import type postgres from "postgres";
 import type { z } from "zod";
 
-import { createSpool } from "./spool.ts";
+import { createSpool, createWriteThrough } from "./spool.ts";
 
 /**
  * How what a person does with articles is recorded: item state and tags.
@@ -16,6 +16,8 @@ import { createSpool } from "./spool.ts";
  * (the spool) and the rows to PostgreSQL before the request is answered, and
  * what has gathered in the spool is written to storage as one object at most
  * once a minute.
+ *
+ * Without a disk to spool to, it does wait for storage. See createWriteThrough().
  */
 
 export type JournalDeps = {
@@ -23,6 +25,8 @@ export type JournalDeps = {
   storage: Storage;
   /** Where events wait for storage. On a disk that outlives the process. */
   spoolDir: string;
+  /** False when there is no such disk: each change then goes to storage right away. */
+  spooled?: boolean;
   log: (message: string) => void;
   now?: () => Date;
   flushIntervalMs?: number | undefined;
@@ -68,17 +72,21 @@ export function createJournal<E extends EventStamp & { kind: string }>(
   const flushIntervalMs = deps.flushIntervalMs ?? FLUSH_INTERVAL_MS;
   // Named after the storage, so that a daemon started on another one from the
   // same directory neither takes these events there nor drops them.
-  const spoolPath = join(
-    deps.spoolDir,
-    `${kind.name}-${sha256(storage.describe()).slice(0, 12)}.jsonl`,
-  );
-  const spool = createSpool(spoolPath, kind.line);
+  const { spoolDir, spooled = true } = deps;
+  const spoolName = `${kind.name}-${sha256(storage.describe()).slice(0, 12)}.jsonl`;
+  const spool = spooled
+    ? createSpool(join(spoolDir, spoolName), kind.line)
+    : createWriteThrough<E>(storage.describe(), (events) =>
+        inStorage.append(storage, events, now()),
+      );
 
   /**
    * Two queues. `local` holds what touches the spool or the tables, and never
    * waits for storage: a click must not. `remote` holds what reads or writes
    * the events in storage, and queues its own local parts. So while something
    * in `remote` runs, no event leaves the spool but by its hand.
+   *
+   * Without a spool `local` does wait for storage, and with it the next click.
    */
   const local = createQueue();
   const remote = createQueue();
@@ -86,6 +94,8 @@ export function createJournal<E extends EventStamp & { kind: string }>(
   let loaded = false;
   /** False while an event in the spool may be missing from the tables. */
   let shown = false;
+  /** Without a spool: what is in storage although its commit failed. */
+  let unshown: E[] = [];
   let opened = false;
   /** How many of the oldest events in the spool are in storage already. */
   let written = 0;
@@ -102,8 +112,9 @@ export function createJournal<E extends EventStamp & { kind: string }>(
     // The process may have ended, or the commit failed, between recording an
     // event and showing it.
     if (await mayLackEverything()) return;
-    const events = [...spool.pending()];
+    const events = [...spool.pending(), ...unshown];
     if (events.length > 0) await sql.begin((tx) => inPostgres.show(tx, events));
+    unshown = [];
     shown = true;
   };
 
@@ -122,21 +133,42 @@ export function createJournal<E extends EventStamp & { kind: string }>(
    */
   const reportOtherSpools = async (): Promise<void> => {
     const other = new RegExp(`^${kind.name}-[0-9a-f]{12}\\.jsonl$`);
-    for (const name of await readdir(deps.spoolDir)) {
-      if (name === basename(spoolPath) || !other.test(name)) continue;
-      const path = join(deps.spoolDir, name);
-      if ((await stat(path)).size === 0) continue;
+    // Without a spool there is usually no directory either. What cannot be read
+    // is no reason not to start then, but there may be something in it.
+    const unlessSpooled = (path: string) => (error: NodeJS.ErrnoException) => {
+      if (spooled) throw error;
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") {
+        log(`cannot tell whether ${path} holds ${things} from before: ${error.message}`);
+      }
+      return null;
+    };
+    const names = (await readdir(spoolDir).catch(unlessSpooled(spoolDir))) ?? [];
+    for (const name of names) {
+      if ((spooled && name === spoolName) || !other.test(name)) continue;
+      const path = join(spoolDir, name);
+      const file = await stat(path).catch(unlessSpooled(path));
+      if (!file || file.size === 0) continue;
+      if (name === spoolName) {
+        log(
+          `${path} holds ${things} that are not in ${storage.describe()} yet, and SPOOL_ENABLED is false; ` +
+            "start the daemon once with SPOOL_ENABLED=true to write them",
+        );
+        continue;
+      }
       log(
         `${path} holds ${things} that were made with another TSUZURI_STORAGE and are not in it yet; ` +
-          `if it is this one under a new name, stop the daemon, append the file to ${basename(spoolPath)}, delete it, start the daemon and run tsuzuri rebuild`,
+          `if it is this one under a new name, stop the daemon, append the file to ${spoolName}, delete it, start the daemon${spooled ? "" : " once with SPOOL_ENABLED=true"} and run tsuzuri rebuild`,
       );
     }
   };
 
   /** In `remote`. Write the tables anew from every event there is. */
   const project = async (): Promise<number> => {
-    const events = await inStorage.read(storage);
+    // Read before `local`, so that no click waits for it: what is changed in
+    // the meantime is still in the spool. Without a spool it would be in neither.
+    const before = spooled ? await inStorage.read(storage) : null;
     return local(async () => {
+      const events = before ?? (await inStorage.read(storage));
       const all = [...events, ...spool.pending()];
       const recorded = new Set(all.map(kind.aboutOf));
       const lost = (await inPostgres.asEvents(sql)).filter(
@@ -186,7 +218,7 @@ export function createJournal<E extends EventStamp & { kind: string }>(
   let stopped = false;
 
   const schedule = (): void => {
-    if (timer || stopped || spool.pending().length === 0) return;
+    if (timer || stopped || spool.pending().length + unshown.length === 0) return;
     timer = setTimeout(() => {
       timer = null;
       flush().catch((error: unknown) => {
@@ -254,8 +286,10 @@ export function createJournal<E extends EventStamp & { kind: string }>(
         stampAfter: (last: Iterable<Date>) => Date,
       ) => Promise<{ events: E[]; result: T }>,
     ): Promise<T> => {
-      // The one case in which a change waits for storage.
-      if (await mayLackEverything()) {
+      // The one case in which a change waits for storage. Without a spool every
+      // one does, and the first must not get there before what is from before
+      // there were events: see settle().
+      if (!spooled || (await mayLackEverything())) {
         await open().catch((error: unknown) => {
           throw new NotReadyError(
             `nothing can be changed before earlier ${things} were looked for in ${storage.describe()}: ${describe(error)}`,
@@ -275,12 +309,16 @@ export function createJournal<E extends EventStamp & { kind: string }>(
             });
             // Last, so that an event is recorded only for a change PostgreSQL
             // takes, and shown only once it is recorded.
-            if (done.events.length > 0) await spool.append(done.events);
+            if (done.events.length === 0) return;
+            await spool.append(done.events);
+            if (!spooled) unshown = done.events;
           });
+          unshown = [];
         } catch (error) {
           // It may be recorded all the same, when the commit is what failed.
-          // The next one then shows it.
+          // The next change or flush then shows it.
           shown = false;
+          schedule();
           throw error;
         }
         schedule();

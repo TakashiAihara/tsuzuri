@@ -110,6 +110,8 @@ export type ItemDetails = {
   sourceIds: string[];
   readAt: string | null;
   starredAt: string | null;
+  /** The picture the subscription names for it. */
+  imageUrl: string | null;
   /** The first <img> tags of the body, as they stand in it. */
   imageTags: string[];
 };
@@ -125,6 +127,7 @@ export async function itemDetails(
                  ORDER BY s.first_seen_at, s.source_id) AS "sourceIds",
            st.read_at AS "readAt",
            st.starred_at AS "starredAt",
+           i.image_url AS "imageUrl",
            -- Only the start of the body. A picture that stands for the article
            -- is there, and a listing should not have to read whole books.
            ARRAY(SELECT m[1] FROM regexp_matches(left(i.content_html, 50000), '<img\\s[^>]*>', 'gi') AS m
