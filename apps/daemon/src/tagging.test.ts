@@ -339,6 +339,17 @@ describeIfDb("tagging", () => {
       ]);
       await expectRecorded();
     });
+
+    test("undoing an approval takes the tag off what the model put it on, and once more puts it back", async () => {
+      const { op } = await tagging.approve("wasm");
+      await attachModelTags(handle.sql, A, ["rust", "wasm"]);
+      const undone = await tagging.undo(op as string);
+      expect(undone.changed).toBe(1);
+      expect(await shown()).toEqual({ rust: "ab" });
+      await tagging.undo(undone.op as string);
+      expect(await shown()).toEqual({ rust: "ab", wasm: "a" });
+      await expectRecorded();
+    });
   });
 
   test("tags from before there were events are recorded, and the same after a rebuild", async () => {
