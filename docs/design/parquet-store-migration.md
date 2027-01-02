@@ -5,7 +5,7 @@ Status: steps 1 to 4 are built; step 5 onward is plan. The open decisions listed
 ## Summary
 
 - tsuzuri moves from "PostgreSQL is the only store" to three roles: a collector that fetches and appends Parquet files to object storage, the object storage itself as the store of record, and a viewer (daemon, CLI, MCP, Web UI) that reads a PostgreSQL database derived from those files.
-- PostgreSQL stays required. It holds the search indexes (PGroonga, pgvector) and everything P2 and P3 built, but every row in it can be rebuilt from storage. Dropping the database and running `tsuzuri rebuild` gives the same reader.
+- PostgreSQL stays required. It holds the search indexes (full text, pgvector) and everything P2 and P3 built, but every row in it can be rebuilt from storage. Dropping the database and running `tsuzuri rebuild` gives the same reader.
 - RSS, Atom, JSON Feed and RDF stay, as one way the collector fetches. Other producers can append items in the same Parquet schema to an inbox, and the viewer picks them up the same way.
 - The move is done in seven steps, each one a PR that leaves `main` working. Nothing is rewritten from scratch: ingest changes where it writes, and a loader takes over the writes to PostgreSQL.
 

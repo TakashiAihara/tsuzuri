@@ -26,6 +26,7 @@ export {
 } from "./embedding.ts";
 export { compareEvents, type EventStamp } from "./event.ts";
 export { contentHash, itemIdentity, sha256 } from "./hash.ts";
+export { type SnippetOptions, searchSnippet } from "./highlight.ts";
 export {
   affinity,
   clusterCount,
@@ -87,7 +88,7 @@ export {
   type PageRule,
   pageRuleSchema,
 } from "./rule.ts";
-export { RRF_K, reciprocalRankFusion, searchTerms } from "./search-query.ts";
+export { capMarks, RRF_K, reciprocalRankFusion, searchTerms } from "./search-query.ts";
 export { fillSecrets, secretReferences } from "./secret.ts";
 export { hammingDistance, simhash } from "./simhash.ts";
 export { snippetToText } from "./snippet.ts";

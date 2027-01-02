@@ -566,7 +566,7 @@ program
         out(
           `${hit.id.slice(0, 8)}  ${formatAge(hit.publishedAt).padEnd(5)} ${hit.title ?? hit.url}`,
         );
-        // pgroonga_snippet_html escapes the text and then wraps matches in a
+        // The daemon escapes the text and then wraps matches in a
         // span, so tags and entities both have to go. Shared with the MCP
         // server, which renders the same snippets.
         const snippet = snippetToText(hit.snippet);

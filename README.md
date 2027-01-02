@@ -18,14 +18,11 @@ Most readers treat AI as an add-on and the browser as the only way in. tsuzuri i
 ## Requirements
 
 - [Bun](https://bun.sh) 1.3+
-- Docker (for PostgreSQL)
+- PostgreSQL 17 or later with [pgvector](https://github.com/pgvector/pgvector), or Docker to run the bundled one
 
-PostgreSQL needs two extensions, so the bundled image is not interchangeable with a stock one:
+Nothing else is needed from PostgreSQL, so a managed one that offers pgvector will do. The tests run on 17 and 18.
 
-- **PGroonga** — full-text search that segments Japanese and other CJK text. PostgreSQL's built-in `tsvector` tokenizer splits on whitespace, so searching for `機械学習` inside `機械学習の論文` finds nothing.
-- **pgvector** — embedding storage for relevance scoring.
-
-Managed PostgreSQL (RDS, Neon, Supabase) is **not supported**, because PGroonga cannot be installed there.
+**Coming from a version that searched with PGroonga**, start the daemon once on the database as it is. It builds the new index and drops the old one, which PGroonga has to be there for. After that PGroonga is not used, and `VACUUM items; DROP EXTENSION pgroonga;` removes it. The bundled image still has it for this reason only.
 
 ## Quick start
 
@@ -34,7 +31,7 @@ git clone https://github.com/TakashiAihara/tsuzuri
 cd tsuzuri
 bun install
 
-# PostgreSQL with PGroonga + pgvector
+# PostgreSQL with pgvector
 docker compose up -d postgres
 
 # The daemon migrates on boot and starts polling
@@ -124,21 +121,21 @@ Only one collector may write to a storage at a time. Two overwrite each other's 
 
 `tsuzuri search <query>` runs one query through two retrievers and fuses the results.
 
-- PGroonga finds the exact string, which is what proper nouns and product names need, and what makes `機械学習` match inside `機械学習の論文まとめ`.
+- Full text finds the exact string, which is what proper nouns and product names need, and what makes `機械学習` match inside `機械学習の論文まとめ`. Words written with spaces around them match whole: `AI` does not find `said`. Only when nothing has the whole word is it allowed to go on, so `rus` finds Rust.
 - pgvector finds articles that mean the same thing without sharing a word.
 
 Neither is a fallback for the other: vector similarity buries exact names among their conceptual neighbours, and term matching misses paraphrase entirely. The two are combined by Reciprocal Rank Fusion, which ranks by agreement between them rather than by scores that are not comparable.
 
-With no embedding model configured, search runs on PGroonga alone and says so — the response carries a `mode` of `text-only` and the reason, so an empty result is never mistaken for a disabled half.
+With no embedding model configured, search runs on full text alone and says so — the response carries a `mode` of `text-only` and the reason, so an empty result is never mistaken for a disabled half.
 
 ```bash
 tsuzuri search "Next.js 16" --since 7d --unread
 tsuzuri search 機械学習 --json          # includes per-arm ranks and the fused score
 ```
 
-Two adjustments exist because of how the underlying tools behave, and both are visible in `--json` output:
+Two adjustments exist because of what the raw numbers mean, and both are visible in `--json` output:
 
-- PGroonga scores raw term frequency, with no length normalisation, so a long article mentioning a term once would otherwise outrank a short article about it. Scores are divided by the square root of the document length.
+- Full text counts how often the terms occur, so a long article mentioning a term in passing would otherwise outrank a short article about it. Counts are divided by the square root of the document length.
 - The vector side returns its nearest matches however far away they are, so a query that few documents match textually would fill its results with whatever exists. `SEARCH_MAX_DISTANCE` bounds it.
 
 ### Embeddings
@@ -388,7 +385,7 @@ CLI ─┐
 Web ─┼─ HTTP/JSON ─→ daemon ─┬─ ingest  ─→ source layer (feed / rule / plugin / external)
 MCP ─┘                       └─ enrich  ─→ LLM + embedding providers (optional)
                                    │
-                             PostgreSQL + pgvector + PGroonga
+                             PostgreSQL + pgvector
 ```
 
 Two decisions shape everything else:
@@ -423,7 +420,7 @@ This narrows the exposure rather than eliminating it. The address is checked by 
 | Phase | Scope | State |
 | --- | --- | --- |
 | P1 | Ingest (RSS/Atom/JSON Feed), storage, CLI, OPML import | done |
-| P2 | Embeddings, hybrid search (pgvector + PGroonga), MCP server | done |
+| P2 | Embeddings, hybrid search (full text + pgvector), MCP server | done |
 | P3 | Interest scoring, summarisation, translation, tagging, article duplicate clustering, digests | in progress |
 | P4 | Web UI (React + TanStack + shadcn/ui), packaging | in progress |
 | P5 | Source plugins: declarative YAML rules, TypeScript plugins, external generators | rules with XPath and JSON paths done |

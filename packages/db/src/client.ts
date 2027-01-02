@@ -15,8 +15,8 @@ export type CreateDatabaseOptions = {
 /**
  * Open a connection pool and a Drizzle handle over it.
  *
- * Returns the raw postgres.js client too: pgroonga's operators and pgvector's
- * distance functions are expressed as raw SQL, and having the client to hand
+ * Returns the raw postgres.js client too: the search functions and pgvector's
+ * distances are expressed as raw SQL, and having the client to hand
  * avoids wrapping everything in Drizzle's sql`` template just to get there.
  *
  * The caller owns the lifetime and must call close().

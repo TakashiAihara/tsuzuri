@@ -15,7 +15,7 @@ export type MigrationResult = {
  * Apply pending SQL migrations in filename order.
  *
  * Hand-written SQL rather than generated migrations because the schema needs
- * things a generator will not emit: CREATE EXTENSION, a pgroonga index, and
+ * things a generator will not emit: CREATE EXTENSION, functions, and
  * CHECK constraints. Each file runs inside a transaction, so a failure leaves
  * the database on the last complete migration rather than half-way through one.
  */

@@ -22,12 +22,8 @@ jobs:
       - run: bun run lint
       - run: bun run typecheck
 
-      # PostgreSQL is started by hand rather than as a `services:` container
-      # because the image needs building: no published image carries both
-      # PGroonga and pgvector.
-      - name: Build the PostgreSQL image
-        run: docker build -t tsuzuri-postgres ./docker/postgres
-
+      # A stock image with pgvector and nothing else, so that anything more the
+      # code came to need would fail here.
       - name: Start PostgreSQL
         run: |
           docker run -d --name tsuzuri-postgres \
@@ -35,7 +31,7 @@ jobs:
             -e POSTGRES_PASSWORD=tsuzuri \
             -e POSTGRES_DB=tsuzuri \
             -p 5432:5432 \
-            tsuzuri-postgres
+            pgvector/pgvector:pg18
           # Over TCP: the image first runs a temporary server that only listens
           # on the socket, and asking there says ready before the real one is up.
           for i in $(seq 1 60); do
