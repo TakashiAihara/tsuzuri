@@ -188,7 +188,7 @@ Decided 2026-11-08: AI outputs are kept in storage. Enrichments (summary, transl
 | #17 single-binary distribution | Constrains the Parquet library choice in step 1 |
 | #8 Web UI | Unchanged in shape; reads PostgreSQL. Not started before step 4 so it does not have to change its write path twice |
 | #30 per-user scoping | Unchanged; events carry `user_id` |
-| #14 robots.txt | Moves into the collector unchanged |
+| #14 robots.txt | In the collector's fetcher, for every kind of subscription but feeds |
 | #11, #12, #13 source layers | Run inside the collector. Whether layer 2 (TypeScript plugins) is kept is decided when it is implemented, after counting how much of it other producers writing to the inbox already cover |
 
 ## Glossary changes

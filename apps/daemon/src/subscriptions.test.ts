@@ -33,6 +33,7 @@ const B = "https://b.example/feed.xml";
 const draft = (url: string, extra: Partial<NewSubscription> = {}): NewSubscription => ({
   url,
   kind: "feed",
+  config: {},
   title: null,
   siteUrl: null,
   fetchIntervalSeconds: 3600,

@@ -59,7 +59,7 @@ export {
   sphericalKMeans,
 } from "./kmeans.ts";
 export { changeLabels, type LabelChange, normalizeLabel, normalizeLabels } from "./label.ts";
-export { leadImage } from "./lead-image.ts";
+export { leadImage, MIN_PICTURE_SIZE } from "./lead-image.ts";
 export { type NormalizeOptions, normalizeItem } from "./normalize.ts";
 export {
   BODY_TRANSLATION_PROMPT_VERSION,
@@ -78,14 +78,27 @@ export {
   translationPrompt,
   translationReplySchema,
 } from "./prompts.ts";
+export {
+  type FeedRule,
+  type FieldRule,
+  type FieldRules,
+  feedRuleSchema,
+  ITEM_FIELDS,
+  type ItemField,
+  type PageRule,
+  pageRuleSchema,
+} from "./rule.ts";
 export { capMarks, RRF_K, reciprocalRankFusion, searchTerms } from "./search-query.ts";
+export { fillSecrets, secretReferences } from "./secret.ts";
 export { hammingDistance, simhash } from "./simhash.ts";
 export { snippetToText } from "./snippet.ts";
 export {
   defineSource,
   type FetchState,
+  type RequestAdditions,
   type Source,
   type SourceContext,
+  type SourceRequestInit,
 } from "./source.ts";
 export {
   foldSubscriptions,
@@ -94,6 +107,7 @@ export {
   type SubscriptionEvent,
 } from "./subscription.ts";
 export {
+  type FetchedItem,
   type FetchResult,
   type NormalizedItem,
   type OpmlOutline,
@@ -105,4 +119,4 @@ export {
   sourceKindSchema,
   sourceStatusSchema,
 } from "./types.ts";
-export { absolutizeHtml, canonicalUrl, resolveUrl } from "./url.ts";
+export { absolutizeHtml, canonicalUrl, resolveImageUrl, resolveUrl } from "./url.ts";

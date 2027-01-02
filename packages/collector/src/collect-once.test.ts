@@ -219,4 +219,63 @@ describe("collectOnce", () => {
     await expect(run()).rejects.toThrow(/broken\.parquet/);
     expect(fetched).toEqual([]);
   });
+
+  test("a key an API is asked with, and repeats, is in nothing that is written", async () => {
+    const secret = "k3y-of-mine";
+    const reference = ["$", "{WORKS}"].join("");
+    let status = 200;
+    const asked: string[] = [];
+    const api = Bun.serve({
+      port: 0,
+      fetch(request) {
+        asked.push(request.url);
+        if (new URL(request.url).pathname === "/robots.txt")
+          return new Response("", { status: 404 });
+        const link = `/works/1?from=${encodeURIComponent(request.url)}`;
+        return Response.json(
+          { works: [{ link, name: `Work for ${secret}` }], asked: request.url },
+          { status, headers: { etag: `"${secret}"` } },
+        );
+      },
+    });
+    try {
+      const origin = `http://127.0.0.1:${api.port}`;
+      const works = subscription("a", {
+        kind: "rule",
+        url: `${origin}/works`,
+        config: {
+          fetch: { query: { api_key: reference } },
+          rows: { type: "json", each: "works[*]" },
+          fields: { url: "link", title: "name" },
+        },
+      });
+      await appendSubscriptionEvents(storage, [recorded(0, works)]);
+      const own = {
+        config: { ...config, FETCH_ALLOW_PRIVATE_TARGETS: true, HOST_MIN_INTERVAL_MS: 0 },
+        secrets: new Map([["WORKS", { value: secret, origin }]]),
+        all: true,
+      };
+      const collect = () => collectOnce({ storage, ...own });
+
+      expect((await collect()).results).toMatchObject([{ status: "fetched", written: 1 }]);
+      expect(asked.at(-1)).toBe(`${origin}/works?api_key=${secret}`);
+      const [item] = await items();
+      expect(item).toMatchObject({ title: "Work for ***" });
+      status = 500;
+      expect((await collect()).results).toMatchObject([{ status: "failed", error: "HTTP 500" }]);
+
+      let read = "";
+      for (const key of await storage.list("")) {
+        const data = (await storage.get(key)) as Uint8Array;
+        read += key.endsWith(".parquet")
+          ? Bun.inspect(await readParquet(data), { depth: 10 })
+          : Buffer.from(data).toString();
+      }
+      expect(read).toContain("Work for ***");
+      expect(read).toContain("WORKS");
+      expect(read).not.toContain(secret);
+    } finally {
+      api.stop(true);
+    }
+  });
 });
