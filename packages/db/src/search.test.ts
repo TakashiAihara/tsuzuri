@@ -4,7 +4,7 @@ import { createDatabase } from "./client.ts";
 import { ensureItemEmbeddings, insertEmbeddings } from "./embeddings.ts";
 import { migrate } from "./migrate.ts";
 import { DEFAULT_USER_ID } from "./schema.ts";
-import { hybridSearch, textScores } from "./search.ts";
+import { hybridSearch, itemIdsWithTerms, textScores } from "./search.ts";
 
 /**
  * Ranking is the part of this feature most likely to be quietly wrong, so these
@@ -263,6 +263,39 @@ describeIfDb("hybridSearch", () => {
       } finally {
         await handle.sql`DELETE FROM items WHERE id = ANY(${ids}::text[])`;
       }
+    });
+  });
+
+  describe("everything with all of the words", () => {
+    const ids = async (...terms: string[]) =>
+      (
+        await itemIdsWithTerms(handle.sql, {
+          terms,
+          userId: DEFAULT_USER_ID,
+          sourceIds: null,
+          tagId: null,
+          until: "2100-01-01T00:00:00Z",
+        })
+      ).toSorted();
+
+    test("has every word, in whatever order and case", async () => {
+      expect(await ids("rust")).toEqual(["long-mentions-rust", "short-rust"]);
+      expect(await ids("CHECKER", "rust", "Rust")).toEqual(["short-rust"]);
+      expect(await ids("機械学習", "話題")).toEqual(["ja-ml"]);
+      expect(await ids("rust", "sourdough")).toEqual([]);
+    });
+
+    test("an operator is a word like any other, and no words are nothing", async () => {
+      expect(await ids("rust", "OR", "sourdough")).toEqual([]);
+      expect(await ids("rust", "|", "sourdough")).toEqual([]);
+      expect(await ids("!!!")).toEqual([]);
+      expect(await ids()).toEqual([]);
+    });
+
+    test("an unfinished word goes on only when no article has it as it is", async () => {
+      expect(await ids("sourd")).toEqual(["unrelated"]);
+      expect(await ids("rust", "check")).toEqual(["short-rust"]);
+      expect(await ids("how", "a")).toEqual([]);
     });
   });
 

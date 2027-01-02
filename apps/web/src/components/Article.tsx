@@ -90,7 +90,7 @@ function Body({ item }: { item: ReaderItem }) {
       </p>
     );
   }
-  const { enrichment } = data;
+  const { enrichment, tags } = data;
   const summary = data.item.summary;
   return (
     <>
@@ -117,11 +117,11 @@ function Body({ item }: { item: ReaderItem }) {
           </p>
         </div>
       )}
-      {enrichment.tags.length > 0 && (
+      {tags.length > 0 && (
         <ul className="mt-6 flex flex-wrap gap-1.5 text-muted-foreground text-xs">
-          {enrichment.tags.map((tag) => (
-            <li key={tag} className="rounded-full bg-muted px-2.5 py-1">
-              {tag}
+          {tags.map((tag) => (
+            <li key={tag.id} className="rounded-full bg-muted px-2.5 py-1">
+              {tag.name}
             </li>
           ))}
         </ul>

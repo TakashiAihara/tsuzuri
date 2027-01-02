@@ -88,7 +88,13 @@ export {
   type PageRule,
   pageRuleSchema,
 } from "./rule.ts";
-export { capMarks, RRF_K, reciprocalRankFusion, searchTerms } from "./search-query.ts";
+export {
+  capMarks,
+  MAX_SEARCH_TERMS,
+  RRF_K,
+  reciprocalRankFusion,
+  searchTerms,
+} from "./search-query.ts";
 export { fillSecrets, secretReferences } from "./secret.ts";
 export { hammingDistance, simhash } from "./simhash.ts";
 export { snippetToText } from "./snippet.ts";
@@ -106,6 +112,24 @@ export {
   type Subscription,
   type SubscriptionEvent,
 } from "./subscription.ts";
+export {
+  foldTagging,
+  isTagged,
+  normalizeTagName,
+  TAG_ITEM_KINDS,
+  type Tag,
+  type TagChange,
+  type TagDecision,
+  type TagDecisionState,
+  type TagEvent,
+  type Tagging,
+  type TagItemEvent,
+  type TagState,
+  type TagValue,
+  tagKey,
+  undoneDecision,
+  undoneTag,
+} from "./tag.ts";
 export {
   type FetchedItem,
   type FetchResult,

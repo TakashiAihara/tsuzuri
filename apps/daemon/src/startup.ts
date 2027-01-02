@@ -46,7 +46,7 @@ export async function startParts(
   console.error(
     `storage: ${process.env.TSUZURI_STORAGE ?? "file://./data"} (cwd ${process.cwd()})`,
   );
-  const { subscriptions, itemStates, collector, loads, preview } = createIngestion({
+  const { subscriptions, itemStates, tagging, collector, loads, preview } = createIngestion({
     sql,
     storage,
     fetcher,
@@ -72,10 +72,16 @@ export async function startParts(
     // to, or with marks in it that cannot be read, reads and stars would be lost
     // one by one.
     await itemStates.start();
+    await tagging.start();
     try {
       await itemStates.open();
     } catch (error) {
       console.error("item state could not be compared with storage:", error);
+    }
+    try {
+      await tagging.open();
+    } catch (error) {
+      console.error("tags could not be compared with storage:", error);
     }
   }
 
@@ -166,6 +172,7 @@ export async function startParts(
     sql,
     subscriptions,
     itemStates,
+    tagging,
     collector,
     loads,
     preview,

@@ -7,7 +7,8 @@ import { createDatabase, DEFAULT_USER_ID, migrate, readItemStates } from "@tsuzu
 import { fileStorage, readItemStateEvents, type Storage } from "@tsuzuri/store";
 import type postgres from "postgres";
 
-import { createItemStates, type ItemStates, ItemStatesNotReadyError } from "./item-state.ts";
+import { createItemStates, type ItemStates } from "./item-state.ts";
+import { NotReadyError } from "./journal.ts";
 import { SpoolError } from "./spool.ts";
 
 /**
@@ -286,7 +287,7 @@ describeIfDb("item states", () => {
       down = true;
       const next = start({ storage: flaky });
       await expect(next.open()).rejects.toThrow("storage is down");
-      await expect(next.mark(B, { starred: true })).rejects.toBeInstanceOf(ItemStatesNotReadyError);
+      await expect(next.mark(B, { starred: true })).rejects.toBeInstanceOf(NotReadyError);
       await expect(start({ storage: flaky }).mark(B, { starred: true })).rejects.toThrow(
         "storage is down",
       );
@@ -368,8 +369,10 @@ describeIfDb("item states", () => {
       await writeFile(join(dir, "spool", "item-state-222222222222.jsonl"), "{}\n");
       await states.start();
       expect(logged).toHaveLength(2);
-      expect(logged.join()).toContain(`${loop} holds marks from before`);
-      expect(logged.join()).toContain("item-state-222222222222.jsonl holds marks that were made");
+      expect(logged.join()).toContain(`${loop} holds reads, stars and skips from before`);
+      expect(logged.join()).toContain(
+        "item-state-222222222222.jsonl holds reads, stars and skips that were made",
+      );
     });
 
     test("a change that storage does not take is refused and not shown", async () => {

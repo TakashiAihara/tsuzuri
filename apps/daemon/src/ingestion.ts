@@ -14,6 +14,7 @@ import { createLoader } from "./load/loader.ts";
 import { createLoadRunner } from "./load/runner.ts";
 import { ifFree, whenFree } from "./lock.ts";
 import { createSubscriptions } from "./subscriptions.ts";
+import { createTagging } from "./tagging.ts";
 
 export type IngestionDeps = {
   sql: postgres.Sql;
@@ -35,7 +36,7 @@ export type IngestionDeps = {
   /** Ends loading between two objects. A daemon has none: it loads to the end. */
   loadSignal?: AbortSignal | undefined;
   /**
-   * Whether this process looks after item_state. A round does not: the daemon
+   * Whether this process looks after item_state and the tags. A round does not: the daemon
    * beside it may be writing what somebody marks just then. On a new database
    * articles therefore show as unread until the daemon has started on it.
    */
@@ -46,7 +47,7 @@ export type IngestionDeps = {
 export type CollectorHandle = Pick<ReturnType<typeof createCollector>, "tick" | "flush">;
 
 /**
- * The subscription list, what was read and starred, the collector and the
+ * The subscription list, what was read, starred and tagged, the collector and the
  * loader as the daemon runs them: every collector flush that had something to
  * write (an empty one does not call onFlush) is followed by a load, on the
  * runner's one chain. The tests build the same thing, so what they check is
@@ -71,18 +72,29 @@ export function createIngestion(deps: IngestionDeps) {
     spooled: deps.config.SPOOL_ENABLED,
     log: (message) => deps.log(`item state: ${message}`),
   });
+  const tagging = createTagging({
+    sql: deps.sql,
+    storage: deps.storage,
+    spoolDir: deps.config.SPOOL_DIR,
+    spooled: deps.config.SPOOL_ENABLED,
+    log: (message) => deps.log(`tags: ${message}`),
+  });
   // A row's link to its subscription is made when its object loads and not
   // again, so `sources` has to hold the list before anything does. item_state
   // goes first so that no article is shown as unread that was read.
   const loads = createLoadRunner({
     loadPending: async () => {
       await subscriptions.list();
-      if (deps.marks ?? true) await itemStates.open();
+      if (deps.marks ?? true) {
+        await itemStates.open();
+        await tagging.open();
+      }
       return whenFree(deps.sql, "loader", () => loader.loadPending());
     },
     reload: async () => {
       await subscriptions.rebuild();
       await itemStates.rebuild();
+      await tagging.rebuild();
       return whenFree(deps.sql, "loader", () => loader.reload());
     },
     // Also alone: what was read before another process wrote must not be written
@@ -140,5 +152,5 @@ export function createIngestion(deps: IngestionDeps) {
       signal: deps.signal,
     });
 
-  return { subscriptions, itemStates, collector, loads, preview };
+  return { subscriptions, itemStates, tagging, collector, loads, preview };
 }

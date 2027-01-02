@@ -10,6 +10,7 @@ import {
   writeEnrichment,
   writeInterestProfile,
 } from "@tsuzuri/db";
+import { writeTags } from "@tsuzuri/db/testing";
 import type postgres from "postgres";
 
 import { loadConfig } from "../config.ts";
@@ -240,7 +241,7 @@ describeIfDb("createEnrichmentService", () => {
     // the same fixture URL, so truncating them here would delete rows another
     // file's fixture is still pointing at.
     await handle.sql.unsafe(
-      "TRUNCATE items, item_state, item_sources, enrichments, enrichment_failures, item_tags, tag_vocabulary RESTART IDENTITY CASCADE",
+      "TRUNCATE items, item_state, item_sources, enrichments, enrichment_failures, item_tags, tag_vocabulary, tags RESTART IDENTITY CASCADE",
     );
     // A profile left by an earlier test would make ranking available to a test
     // that means to run without it.
@@ -323,11 +324,12 @@ describeIfDb("createEnrichmentService", () => {
     expect((await service(null).status()).enabled).toBe(false);
   });
 
-  test("tags: approved slugs are attached and the rest only suggested", async () => {
+  test("tags: those it may use are attached and the rest only suggested", async () => {
     await seedItem("a");
+    const { Databases } = await writeTags(handle.sql, [{ name: "Databases", byModel: true }]);
     await handle.sql`
       INSERT INTO tag_vocabulary (slug, label, status, observations)
-      VALUES ('databases', 'Databases', 'approved', 0), ('cooking', 'Cooking', 'rejected', 0)
+      VALUES ('cooking', 'Cooking', 'rejected', 0)
     `;
     const { chat } = stubChat(
       answerEachPrompt({
@@ -338,20 +340,15 @@ describeIfDb("createEnrichmentService", () => {
     const result = await service(chat, { ENRICH_TAGS: "true" }).runPass();
 
     expect(result.tagged).toBe(1);
-    const attached = await handle.sql<Array<{ slug: string; source: string }>>`
-      SELECT t.slug, it.source FROM item_tags it
-      JOIN tag_vocabulary t ON t.id = it.tag_id
-    `;
-    // A rejected slug and one the model made up are both just suggestions:
-    // only approved tags are tags.
-    expect([...attached]).toEqual([{ slug: "databases", source: "model" }]);
+    const attached = await handle.sql<Array<{ tag_id: string }>>`SELECT tag_id FROM item_tags`;
+    // A rejected word and one the model made up are both just suggestions.
+    expect([...attached]).toEqual([{ tag_id: Databases as string }]);
 
     const vocabulary = await handle.sql<Array<{ slug: string; status: string; n: number }>>`
       SELECT slug, status, observations AS n FROM tag_vocabulary ORDER BY slug
     `;
     expect([...vocabulary]).toEqual([
       { slug: "cooking", status: "rejected", n: 0 },
-      { slug: "databases", status: "approved", n: 0 },
       { slug: "query-planners", status: "candidate", n: 1 },
     ]);
   });
@@ -1474,47 +1471,52 @@ describeIfDb("createEnrichmentService", () => {
     }
     const { chat } = stubChat(answerEachPrompt());
 
-    const review = await service(chat, { TAG_CANDIDATE_PROMOTION_THRESHOLD: "4" }).tagsForReview();
+    const review = await service(chat, {
+      TAG_CANDIDATE_PROMOTION_THRESHOLD: "4",
+    }).suggestionsForReview();
 
     expect(review.map((tag) => tag.slug)).toEqual(["ubiquitous", "common"]);
   });
 
-  test("approving a candidate makes it a tag, rejecting answers it", async () => {
+  test("the model attaches tags it was given, and suggests only words nobody has decided about", async () => {
     await seedItem("a");
-    for (const slug of ["wanted", "unwanted"]) {
-      await handle.sql`
-        INSERT INTO tag_vocabulary (slug, label, status, observations)
-        VALUES (${slug}, ${slug}, 'candidate', 7)
-      `;
-    }
-    const { chat } = stubChat(answerEachPrompt());
-    const enrichment = service(chat);
+    const ids = await writeTags(handle.sql, [
+      { name: "Wanted", byModel: true },
+      { name: "kept to myself" },
+      { name: "deleted", byModel: true, deleted: { mergedInto: null } },
+    ]);
+    await writeTags(handle.sql, [
+      { name: "old name", byModel: true, deleted: { mergedInto: ids.Wanted as string } },
+    ]);
+    await handle.sql`
+      INSERT INTO tag_vocabulary (slug, label, status, observations)
+      VALUES ('unwanted', 'unwanted', 'rejected', 7)
+    `;
 
-    expect(await enrichment.setTagStatus("wanted", "approved")).toBe(true);
-    expect(await enrichment.setTagStatus("unwanted", "rejected")).toBe(true);
-    expect(await enrichment.setTagStatus("never-suggested", "approved")).toBe(false);
-
-    // The next pass is offered only the approved slug, and the two it names
-    // that the vocabulary does not hold are suggestions rather than tags.
-    const pass = stubChat(
+    const { chat, asked } = stubChat(
       answerEachPrompt({
-        tags: '{"tags": ["wanted", "unwanted", "never-heard-of-it"], "candidates": []}',
+        tags: JSON.stringify({
+          tags: ["old-name", "kept-to-myself", "deleted", "unwanted", "never-heard-of-it"],
+          candidates: ["wanted"],
+        }),
       }),
     );
-    await service(pass.chat, { ENRICH_TAGS: "true" }).runPass();
+    await service(chat, { ENRICH_TAGS: "true" }).runPass();
 
-    const attached = await handle.sql<Array<{ slug: string }>>`
-      SELECT t.slug FROM item_tags it JOIN tag_vocabulary t ON t.id = it.tag_id
-    `;
-    expect([...attached]).toEqual([{ slug: "wanted" }]);
+    // The one it may use, under the name that stands for it now.
+    const attached = await handle.sql<Array<{ tag_id: string }>>`SELECT tag_id FROM item_tags`;
+    expect([...attached]).toEqual([{ tag_id: ids.Wanted as string }]);
     const vocabulary = await handle.sql<Array<{ slug: string; status: string }>>`
       SELECT slug, status FROM tag_vocabulary ORDER BY slug
     `;
     expect([...vocabulary]).toEqual([
       { slug: "never-heard-of-it", status: "candidate" },
       { slug: "unwanted", status: "rejected" },
-      { slug: "wanted", status: "approved" },
     ]);
+    // A tag kept to oneself may say something about its owner, and is not sent.
+    const prompt = asked.map(({ system }) => system).join();
+    expect(prompt).toContain("wanted");
+    expect(prompt).not.toContain("kept");
   });
 
   test("the summaries a response carries come from the model when it has one", async () => {
@@ -1532,32 +1534,22 @@ describeIfDb("createEnrichmentService", () => {
     expect([...summaries]).toEqual([["a", "The model said this."]]);
   });
 
-  test("what a response carries about an item is its summary, translation and tags", async () => {
-    // Writing a translation and a set of tags nothing reads is not enrichment,
-    // it is cost.
+  test("what a response carries about an item is its summary and translation", async () => {
+    // Writing a translation nothing reads is not enrichment, it is cost.
     await seedItem("a", { title: "The plan", summary: "A feed summary." });
     // Outside the window, so the pass leaves it and it stands for an article no
     // model has been asked about.
     await seedItem("untouched", { summary: "A feed summary.", hoursAgo: 24 * 10 });
-    await handle.sql`
-      INSERT INTO tag_vocabulary (slug, label, status)
-      VALUES ('rust', 'Rust', 'approved')
-    `;
     const { chat } = stubChat(answerEachPrompt());
     const enrichment = service(chat, { ENRICH_TRANSLATE_TO: "Japanese" });
 
     await enrichment.runPass();
-    await handle.sql`
-      INSERT INTO item_tags (item_id, tag_id, source)
-      SELECT 'a', id, 'model' FROM tag_vocabulary WHERE slug = 'rust'
-    `;
 
     const carried = await enrichment.currentForItems(["a", "untouched"]);
     expect(carried.get("a")).toEqual({
       summary: "The model said this.",
       summarySource: "model",
       translation: { lang: "Japanese", title: "題", text: "要約" },
-      tags: ["rust"],
     });
     // An item no model has touched still answers, saying which of the two
     // summaries is on offer rather than being absent from the map.
@@ -1565,30 +1557,17 @@ describeIfDb("createEnrichmentService", () => {
       summary: null,
       summarySource: "feed",
       translation: null,
-      tags: [],
     });
   });
 
   test("what a response carries is empty of model answers with no model configured", async () => {
     await seedItem("a");
-    await handle.sql`
-      INSERT INTO tag_vocabulary (slug, label, status)
-      VALUES ('rust', 'Rust', 'approved'), ('go', 'Go', 'approved')
-    `;
-    await handle.sql`
-      INSERT INTO item_tags (item_id, tag_id, source)
-      SELECT 'a', id, 'manual' FROM tag_vocabulary
-    `;
-
     const carried = await service(null).currentForItems(["a"]);
 
-    // Tags a person attached survive with no chat model configured: they are
-    // rows in the store, not something the model has to be switched on for.
     expect(carried.get("a")).toEqual({
       summary: null,
       summarySource: "feed",
       translation: null,
-      tags: ["go", "rust"],
     });
   });
 
@@ -1633,7 +1612,7 @@ describeIfDb("createEnrichmentService", () => {
 
     // The threshold is about how many articles a tag has come up for, so five
     // runs over one of them must not be enough to reach a decision about it.
-    const review = await enrichment.tagsForReview();
+    const review = await enrichment.suggestionsForReview();
     expect(review).toEqual([]);
     const [candidate] = await handle.sql<Array<{ observations: number }>>`
       SELECT observations FROM tag_vocabulary WHERE slug = 'compilers'

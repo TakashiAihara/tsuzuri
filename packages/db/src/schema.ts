@@ -248,39 +248,66 @@ export const enrichmentFailures = pgTable(
   ],
 );
 
-/**
- * The closed set of tags a model may choose from.
- *
- * Deliberately not seeded: an empty vocabulary runs tagging in suggest-only
- * mode until somebody approves its first tags (D28).
- */
+/** Words a model suggested as tags and nobody has taken up. */
 export const tagVocabulary = pgTable(
   "tag_vocabulary",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     slug: text("slug").notNull(),
     label: text("label").notNull(),
-    status: text("status")
-      .$type<"approved" | "candidate" | "rejected">()
-      .notNull()
-      .default("candidate"),
+    status: text("status").$type<"candidate" | "rejected">().notNull().default("candidate"),
     observations: integer("observations").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    approvedAt: timestamp("approved_at", { withTimezone: true }),
   },
   (table) => [unique("tag_vocabulary_slug_key").on(table.slug)],
 );
 
+/** The tags there are and were. Derived from the tag events in storage. */
+export const tags = pgTable("tags", {
+  id: uuid("id").primaryKey(),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  key: text("key").notNull(),
+  byModel: boolean("by_model").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  deleted: boolean("deleted").notNull().default(false),
+  mergedInto: uuid("merged_into"),
+  changedAt: timestamp("changed_at", { withTimezone: true }).notNull(),
+  op: text("op").notNull(),
+  before: jsonb("before").$type<unknown>(),
+});
+
+/** What a person decided about a tag on an item. Derived like `tags`. */
+export const tagDecisions = pgTable(
+  "tag_decisions",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tagId: uuid("tag_id").notNull(),
+    itemId: text("item_id").notNull(),
+    decision: text("decision").$type<"on" | "off">(),
+    changedAt: timestamp("changed_at", { withTimezone: true }).notNull(),
+    op: text("op").notNull(),
+    before: text("before").$type<"on" | "off">(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.tagId, table.itemId] }),
+    index("tag_decisions_by_item").on(table.itemId),
+    index("tag_decisions_by_op").on(table.op),
+  ],
+);
+
+/** The tags a model attached. What a person decided goes before it. */
 export const itemTags = pgTable(
   "item_tags",
   {
     itemId: text("item_id")
       .notNull()
       .references(() => items.id, { onDelete: "cascade" }),
-    tagId: uuid("tag_id")
-      .notNull()
-      .references(() => tagVocabulary.id, { onDelete: "cascade" }),
-    source: text("source").$type<"model" | "manual">().notNull(),
+    tagId: uuid("tag_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [

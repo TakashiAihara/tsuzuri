@@ -5,6 +5,9 @@ import {
   type Subscription,
   type SubscriptionEvent,
   sourceKindSchema,
+  TAG_ITEM_KINDS,
+  type Tag,
+  type TagEvent,
 } from "@tsuzuri/core";
 import { z } from "zod";
 
@@ -21,7 +24,8 @@ export const EVENT_SCHEMA_VERSION = 1;
  * One table for every kind of event (docs/parquet-schema.md), so that what a
  * person did is one ordered record. Which columns are filled depends on
  * `kind`: subscription events use `source_id` and `payload`, item-state events
- * `item_id`.
+ * `item_id`, and tag events `tag` and `payload`, with `item_id` when they are
+ * about the tag on one item.
  */
 export const EVENT_SCHEMA: Schema = {
   event_id: "STRING",
@@ -44,6 +48,8 @@ const EVENTS_PREFIX = "events/";
  * `tsuzuri collect`, which only wants the subscriptions.
  */
 const ITEM_STATE_SUFFIX = "-item-state.parquet";
+/** The same for tag events: tagging five thousand articles is five thousand rows. */
+const TAGS_SUFFIX = "-tags.parquet";
 /** Objects read at once. Each is small; the round trips are what adds up on S3. */
 const READ_CONCURRENCY = 16;
 
@@ -81,10 +87,21 @@ const commonSchema = z.object({
   at: z.date(),
 });
 const subscriptionRowSchema = commonSchema.extend({ source_id: z.guid() });
+const itemIdSchema = z.string().regex(/^[0-9a-f]{64}$/, "must be 64 lowercase hex characters");
 const itemStateRowSchema = commonSchema.extend({
   kind: z.enum(ITEM_STATE_KINDS),
-  item_id: z.string().regex(/^[0-9a-f]{64}$/, "must be 64 lowercase hex characters"),
+  item_id: itemIdSchema,
 });
+
+const tagRowSchema = commonSchema.extend({ tag: z.guid(), payload: z.string() });
+const tagItemKindSchema = z.enum(TAG_ITEM_KINDS);
+const tagPayloadSchema = z.object({ op: z.string().min(1) });
+const tagBodyPayloadSchema = tagPayloadSchema.extend({
+  name: z.string().min(1),
+  by_model: z.boolean(),
+  created_at: z.iso.datetime(),
+});
+const tagDeletedPayloadSchema = tagPayloadSchema.extend({ merged_into: z.guid().nullable() });
 
 function toSubscriptionRow(event: SubscriptionEvent): Record<string, unknown> {
   const common = {
@@ -166,6 +183,64 @@ function fromItemStateRow(raw: Record<string, unknown>): ItemStateEvent {
   };
 }
 
+function toTagRow(event: TagEvent): Record<string, unknown> {
+  const { op } = event;
+  const row = {
+    event_id: event.eventId,
+    kind: event.kind,
+    user_id: event.userId,
+    at: event.at,
+    tag: event.tagId,
+    schema_version: EVENT_SCHEMA_VERSION,
+  };
+  const withPayload = (payload: object, itemId?: string) => ({
+    ...row,
+    ...(itemId === undefined ? {} : { item_id: itemId }),
+    payload: JSON.stringify(payload),
+  });
+  switch (event.kind) {
+    case "create_tag":
+    case "update_tag": {
+      const { name, byModel, createdAt } = event.tag;
+      return withPayload({ op, name, by_model: byModel, created_at: createdAt.toISOString() });
+    }
+    case "delete_tag":
+      return withPayload({ op, merged_into: event.mergedInto });
+    default:
+      return withPayload({ op }, event.itemId);
+  }
+}
+
+function fromTagRow(raw: Record<string, unknown>): TagEvent {
+  const row = tagRowSchema.parse(raw);
+  const payload: unknown = JSON.parse(row.payload);
+  const common = {
+    eventId: row.event_id,
+    at: row.at,
+    userId: row.user_id,
+    op: tagPayloadSchema.parse(payload).op,
+    tagId: row.tag,
+  };
+  if (raw.kind === "create_tag" || raw.kind === "update_tag") {
+    const body = tagBodyPayloadSchema.parse(payload);
+    const tag: Tag = {
+      name: body.name,
+      byModel: body.by_model,
+      createdAt: new Date(body.created_at),
+    };
+    return { ...common, kind: raw.kind, tag };
+  }
+  if (raw.kind === "delete_tag") {
+    const { merged_into } = tagDeletedPayloadSchema.parse(payload);
+    return { ...common, kind: "delete_tag", mergedInto: merged_into };
+  }
+  return {
+    ...common,
+    kind: tagItemKindSchema.parse(raw.kind),
+    itemId: itemIdSchema.parse(raw.item_id),
+  };
+}
+
 /**
  * Append one batch of subscription events as one object, so the batch is
  * recorded whole or not at all. Returns the key it was written to.
@@ -195,6 +270,17 @@ export async function appendItemStateEvents(
   return putBatch(storage, rows, writtenAt, ITEM_STATE_SUFFIX);
 }
 
+/** The same for tag events. */
+export async function appendTagEvents(
+  storage: Storage,
+  events: [TagEvent, ...TagEvent[]],
+  writtenAt: Date,
+): Promise<string> {
+  const rows = events.map(toTagRow);
+  for (const row of rows) fromTagRow(row);
+  return putBatch(storage, rows, writtenAt, TAGS_SUFFIX);
+}
+
 async function putBatch(
   storage: Storage,
   rows: Record<string, unknown>[],
@@ -218,9 +304,12 @@ async function putBatch(
  * one that was removed, without anybody noticing.
  */
 export async function readSubscriptionEvents(storage: Storage): Promise<SubscriptionEvent[]> {
-  const keys = await eventKeys(storage, (key) => !key.endsWith(ITEM_STATE_SUFFIX));
+  const keys = await eventKeys(
+    storage,
+    (key) => !key.endsWith(ITEM_STATE_SUFFIX) && !key.endsWith(TAGS_SUFFIX),
+  );
   return readObjects(storage, keys, (rows) =>
-    // Tag events share the table and are not this reader's.
+    // A kind this version does not know is some later reader's.
     rows.filter((row) => SUBSCRIPTION_KINDS.has(row.kind)).map(fromSubscriptionRow),
   );
 }
@@ -240,6 +329,20 @@ export async function hasItemStateEvents(storage: Storage): Promise<boolean> {
  */
 export async function readItemStateEvents(storage: Storage): Promise<ItemStateEvent[]> {
   return readObjects(storage, await itemStateKeys(storage), (rows) => rows.map(fromItemStateRow));
+}
+
+/** The objects that hold tag events, without opening any. */
+function tagKeys(storage: Storage): Promise<string[]> {
+  return eventKeys(storage, (key) => key.endsWith(TAGS_SUFFIX));
+}
+
+export async function hasTagEvents(storage: Storage): Promise<boolean> {
+  return (await tagKeys(storage)).length > 0;
+}
+
+/** Every tag event in storage, in no particular order. As strict as the readers above. */
+export async function readTagEvents(storage: Storage): Promise<TagEvent[]> {
+  return readObjects(storage, await tagKeys(storage), (rows) => rows.map(fromTagRow));
 }
 
 async function eventKeys(storage: Storage, wanted: (key: string) => boolean): Promise<string[]> {

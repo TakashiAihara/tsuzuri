@@ -2,6 +2,7 @@ import { searchSnippet } from "@tsuzuri/core";
 import type postgres from "postgres";
 
 import { itemEmbeddingsExists } from "./embeddings.ts";
+import { itemsTagged } from "./tags.ts";
 
 /**
  * Hybrid search: full text and pgvector, fused with Reciprocal Rank Fusion.
@@ -33,6 +34,8 @@ export type SearchFilters = {
   since?: Date | null;
   /** Only items delivered by one of these subscriptions. */
   sourceIds?: readonly string[] | null;
+  /** Only items that carry this tag. */
+  tagId?: string | null;
   /** Exclude items already read by the user. */
   unreadOnly?: boolean;
   userId: string;
@@ -184,21 +187,36 @@ export async function hybridSearch(
   if (!query) return { mode, hits: [] };
   const { hits, matched } = await runSearch(sql, options, query, nearest);
 
-  // Whole words first. Only when no article has a term is its last word allowed
-  // to go on: `ai` should not bring up `aid` as long as there are articles about
-  // AI, but an unfinished word should not come back empty.
-  const unfinished = options.terms.filter((_, n) => {
-    const key = query.termKeys[n] ?? "";
-    return key.endsWith(MARK) && !matched.has(key);
-  });
+  const unfinished = unfinishedTerms(options.terms, query, matched);
   if (unfinished.length === 0) return { mode, hits };
   const longer = await buildQuery(sql, options.terms, unfinished);
   if (!longer) return { mode, hits };
   return { mode, hits: (await runSearch(sql, options, longer, nearest, unfinished)).hits };
 }
 
+/**
+ * Whole words first. Only when no article has a term is its last word allowed
+ * to go on: `ai` should not bring up `aid` as long as there are articles about
+ * AI, but an unfinished word should not come back empty.
+ */
+function unfinishedTerms(terms: string[], query: TextQuery, matched: Set<string>): string[] {
+  return terms.filter((_, n) => {
+    const key = query.termKeys[n] ?? "";
+    return key.endsWith(MARK) && !matched.has(key);
+  });
+}
+
+/** Of a TextQuery, the terms that any of the items in `matching` has. */
+function matchedKeys(sql: postgres.Sql, query: TextQuery) {
+  return sql`ARRAY(
+    SELECT DISTINCT t.key
+    FROM matching m, unnest(${query.keys}::text[], m.counts) AS t (key, n)
+    WHERE t.n > 0
+  )`;
+}
+
 /** The filters of a search, on an item `i`. */
-function filters(sql: postgres.Sql, options: SearchOptions): postgres.Fragment {
+function filters(sql: postgres.Sql, options: SearchFilters): postgres.Fragment {
   const since = options.since ? options.since.toISOString() : null;
   const anySource = !options.sourceIds;
   const sourceIds = [...(options.sourceIds ?? [])];
@@ -209,6 +227,7 @@ function filters(sql: postgres.Sql, options: SearchOptions): postgres.Fragment {
       SELECT 1 FROM item_sources s
       WHERE s.item_id = i.id AND s.source_id = ANY(${sourceIds}::uuid[])
     ))
+    ${options.tagId ? sql`AND i.id IN ${itemsTagged(sql, options.userId, options.tagId)}` : sql``}
     AND (NOT ${unreadOnly}::boolean OR NOT EXISTS (
       SELECT 1 FROM item_state st
       WHERE st.item_id = i.id AND st.user_id = ${options.userId}::uuid
@@ -290,11 +309,7 @@ async function runSearch(
       f.text_rank::int AS "textRank",
       f.vector_rank::int AS "vectorRank",
       -- The terms that any article has. Not from the hits, which are limited.
-      ARRAY(
-        SELECT DISTINCT t.key
-        FROM matching m, unnest(${query.keys}::text[], m.counts) AS t (key, n)
-        WHERE t.n > 0
-      ) AS matched
+      ${matchedKeys(sql, query)} AS matched
     FROM fused f
     JOIN items i ON i.id = f.id
     ORDER BY f.rrf DESC, i.published_at DESC
@@ -308,6 +323,48 @@ async function runSearch(
     })),
     matched: new Set(rows[0]?.matched),
   };
+}
+
+/**
+ * Every item whose text holds all of the terms, for doing something to all of
+ * them at once.
+ *
+ * Not the results of hybridSearch: those are the best of many, and what is near
+ * in meaning has no end where it stops being about the query. This has one: the
+ * words are there or they are not. What counts as a word is the same in both,
+ * so that an unfinished one finds here what it finds there.
+ */
+export async function itemIdsWithTerms(
+  sql: postgres.Sql,
+  options: {
+    terms: string[];
+    userId: string;
+    sourceIds: readonly string[] | null;
+    tagId: string | null;
+    /** Leave out what was stored at or after this instant. */
+    until: string;
+  },
+): Promise<string[]> {
+  const where = sql`
+    i.created_at < ${options.until}::timestamptz AND ${filters(sql, options)}
+  `;
+  const find = async (query: TextQuery) => {
+    const [row] = await sql<{ ids: string[]; matched: string[] }[]>`
+      WITH matching AS MATERIALIZED (${matchingItems(sql, query, where)})
+      SELECT
+        ARRAY(SELECT id FROM matching WHERE 0 <> ALL (counts)) AS ids,
+        ${matchedKeys(sql, query)} AS matched
+    `;
+    return { ids: row?.ids ?? [], matched: new Set(row?.matched) };
+  };
+
+  const query = await buildQuery(sql, options.terms);
+  if (!query) return [];
+  const { ids, matched } = await find(query);
+  const unfinished = unfinishedTerms(options.terms, query, matched);
+  if (unfinished.length === 0) return ids;
+  const longer = await buildQuery(sql, options.terms, unfinished);
+  return longer ? (await find(longer)).ids : ids;
 }
 
 /** How often each item contains the terms, for tests and for diagnosis. */

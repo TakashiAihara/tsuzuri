@@ -8,7 +8,7 @@ import { createUi } from "./ui.ts";
 const config = loadConfig();
 const shutdown = new AbortController();
 const parts = await startParts(config, shutdown.signal);
-const { subscriptions, itemStates, collector, loads, preview } = parts;
+const { subscriptions, itemStates, tagging, collector, loads, preview } = parts;
 const { embeddings, interest, clustering, enrichment } = parts;
 
 async function loadAndLog(): Promise<boolean> {
@@ -72,6 +72,7 @@ const app = createApi({
   enrichment,
   subscriptions,
   itemStates,
+  tagging,
   collector,
   loads,
   preview,
@@ -115,16 +116,21 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       // SPOOL_DIR and go with the first flush after the next start. Without one
       // they are in storage, and a change that PostgreSQL did not take is shown
       // by a rebuild.
-      try {
-        await itemStates.stop();
-      } catch (error) {
-        console.error(
-          config.SPOOL_ENABLED
-            ? "reads and stars not written to storage yet:"
-            : "the last change to reads and stars may not show until tsuzuri rebuild has run:",
-          error,
-        );
-        code = 1;
+      for (const [what, journal] of [
+        ["reads and stars", itemStates],
+        ["tags", tagging],
+      ] as const) {
+        try {
+          await journal.stop();
+        } catch (error) {
+          console.error(
+            config.SPOOL_ENABLED
+              ? `${what} not written to storage yet:`
+              : `the last change to ${what} may not show until tsuzuri rebuild has run:`,
+            error,
+          );
+          code = 1;
+        }
       }
       await inFlight;
       // A storage failure here loses only what this flush held, and the

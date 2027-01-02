@@ -13,15 +13,14 @@ import {
   summaryReplySchema,
   TAGS_PROMPT_VERSION,
   TRANSLATION_PROMPT_VERSION,
+  tagKey,
   tagsPrompt,
   tagsReplySchema,
   translationPrompt,
   translationReplySchema,
 } from "@tsuzuri/core";
 import {
-  approvedTagIds,
-  approvedTags,
-  attachTags,
+  attachModelTags,
   clearEnrichmentFailure,
   currentEnrichments,
   DEFAULT_USER_ID,
@@ -34,14 +33,12 @@ import {
   enrichmentInputs,
   inBackoff,
   pruneEnrichments,
+  readModelVocabulary,
   recordEnrichmentFailure,
+  type SuggestionRow,
   scoreItems,
-  setTagStatus,
+  suggestionsForReview,
   suggestTag,
-  type TagRow,
-  type TagStatus,
-  tagsForReview,
-  tagsOfItems,
   type WantedEnrichment,
   writeEnrichment,
 } from "@tsuzuri/db";
@@ -194,8 +191,6 @@ export type ItemEnrichment = {
   summarySource: "feed" | "model";
   /** Title and summary translated, with the language they are in. */
   translation: { lang: string; title: string; text: string } | null;
-  /** Slugs of the tags attached to this article. */
-  tags: string[];
 };
 
 export type EnrichmentService = {
@@ -216,8 +211,7 @@ export type EnrichmentService = {
   prune: () => Promise<number>;
   /** One body, translated on request. */
   translateBody: (itemId: string) => Promise<BodyTranslation>;
-  tagsForReview: () => Promise<TagRow[]>;
-  setTagStatus: (slug: string, status: TagStatus) => Promise<boolean>;
+  suggestionsForReview: () => Promise<SuggestionRow[]>;
   /** The current model summary per item, for the summaries a response carries. */
   currentSummaries: (itemIds: readonly string[]) => Promise<Map<string, string>>;
   /** The model summary, translation and tags of these items, per id. */
@@ -252,23 +246,6 @@ function messageOf(error: unknown): string {
 }
 
 /**
- * Normalise a suggested tag into a slug.
- *
- * Only case and spacing are touched. Stripping everything outside ASCII would
- * throw away every Japanese topic a model suggests, and a vocabulary that
- * cannot name what you read is not a vocabulary.
- */
-function toTagSlug(name: string): string | null {
-  const slug = name
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
-  return slug.length > 0 ? slug : null;
-}
-
-/**
  * What one run may still spend, in calls.
  *
  * Shared by every item the run spends on and decremented by the provider
@@ -288,7 +265,6 @@ const UNENRICHED: ItemEnrichment = {
   summary: null,
   summarySource: "feed",
   translation: null,
-  tags: [],
 };
 
 export function createEnrichmentService(deps: {
@@ -447,52 +423,50 @@ export function createEnrichmentService(deps: {
   }
 
   /**
-   * Classify against the approved vocabulary, and record what else it saw.
+   * Classify against the tags a model may use, and record what else it saw.
    *
-   * The approved tags are attached and everything else is only suggested: a tag
-   * the model invented would be a filter over one article rather than a word
-   * anybody chose. Only approved tags reach item_tags, and attachTags checks
-   * that again in SQL, because the vocabulary can change between the prompt and
-   * the write.
+   * Those tags are attached and everything else is only suggested: a tag the
+   * model invented would be a filter over one article rather than a word
+   * anybody chose. A word the person has kept for themselves, or taken away, is
+   * neither. attachModelTags looks them up again, because the tags can change
+   * between the prompt and the write.
    *
    * The row is written before the suggestions are counted, because the count is
    * read back out of it: an observation is one article that named this tag, and
    * this is the article that just did.
    */
   async function tag(chat: ChatProvider, item: EnrichmentInput): Promise<void> {
-    const vocabulary = await approvedTags(sql);
+    const { offered } = await readModelVocabulary(sql);
     const reply = await completeJson(
       chat,
-      request(tagsPrompt(vocabulary).system, articleText(item)),
+      request(tagsPrompt(offered).system, articleText(item)),
       tagsReplySchema,
       inFlight.signal,
     );
 
-    const approved = new Set(vocabulary);
-    const chosen = reply.tags.map(toTagSlug).filter((slug) => slug !== null);
-    // A named tag the vocabulary does not hold is a suggestion whether the
-    // model put it under `tags` or under `candidates`. Discarding it would
-    // throw away the one piece of evidence that it thought the topic worth
-    // having a word for; attaching it would widen the vocabulary by asking
-    // twice. Only somebody approving it makes it a tag.
-    const suggested = [...chosen, ...reply.candidates.map(toTagSlug)]
-      .filter((slug) => slug !== null)
-      .filter((slug) => !approved.has(slug));
+    const { words } = await readModelVocabulary(sql);
+    const named = (list: string[]) => [
+      ...new Set(list.map(tagKey).filter((word) => word !== null)),
+    ];
+    const chosen = named(reply.tags);
+    // A word nobody has decided about is a suggestion whether the model put it
+    // under `tags` or under `candidates`. Discarding it would throw away the
+    // one piece of evidence that it thought the topic worth having a word for;
+    // attaching it would widen the vocabulary by asking twice. Only somebody
+    // approving it makes it a tag.
+    const suggested = named([...chosen, ...reply.candidates]).filter((word) => !words.has(word));
+    const attached = chosen.filter((word) => words.get(word));
 
     await writeEnrichment(sql, {
       itemId: item.id,
       kind: "tags",
       model: chat.model,
       promptVersion: PROMPT_VERSIONS.tags,
-      content: {
-        tags: chosen.filter((slug) => approved.has(slug)),
-        candidates: [...new Set(suggested)],
-      },
+      content: { tags: attached, candidates: suggested },
     });
 
-    const ids = await approvedTagIds(sql, chosen);
-    await attachTags(sql, item.id, ids, "model");
-    for (const slug of new Set(suggested)) {
+    await attachModelTags(sql, item.id, attached);
+    for (const slug of suggested) {
       // The label is the slug: a suggestion is a name with nothing behind it
       // yet, and inventing a second display label would be another thing to
       // keep true of a row nobody has approved.
@@ -924,11 +898,6 @@ export function createEnrichmentService(deps: {
     const ids = [...itemIds];
     for (const id of ids) found.set(id, UNENRICHED);
 
-    const tags = await tagsOfItems(sql, ids);
-    for (const [id, slugs] of tags) {
-      const entry = found.get(id) as ItemEnrichment;
-      found.set(id, { ...entry, tags: slugs });
-    }
     if (!counted) return found;
 
     const filter = {
@@ -1179,12 +1148,8 @@ export function createEnrichmentService(deps: {
       return { itemId, lang, text: reply.text, cached: false };
     },
 
-    tagsForReview() {
-      return tagsForReview(sql, config.TAG_CANDIDATE_PROMOTION_THRESHOLD);
-    },
-
-    setTagStatus(slug, status) {
-      return setTagStatus(sql, slug, status);
+    suggestionsForReview() {
+      return suggestionsForReview(sql, config.TAG_CANDIDATE_PROMOTION_THRESHOLD);
     },
 
     /**

@@ -158,7 +158,9 @@ describeIfDb("ingest through the collector and the loader", () => {
   });
 
   beforeEach(async () => {
-    await handle.sql`TRUNCATE items, item_state, sources, loaded_objects CASCADE`;
+    await handle.sql`
+      TRUNCATE items, item_state, sources, loaded_objects, tags, tag_decisions CASCADE
+    `;
     dir = await mkdtemp(join(tmpdir(), "tsuzuri-ingest-run-"));
     storage = fileStorage(dir);
     fetched = [];
@@ -189,6 +191,7 @@ describeIfDb("ingest through the collector and the loader", () => {
       ...services,
       subscriptions: ingestion.subscriptions,
       itemStates: ingestion.itemStates,
+      tagging: ingestion.tagging,
       collector: ingestion.collector,
       loads: ingestion.loads,
       preview: ingestion.preview,
@@ -796,6 +799,11 @@ describeIfDb("ingest through the collector and the loader", () => {
       const items = await listed();
       await post(`/items/${items[0]?.id}/state`, { read: true });
       await post(`/items/${items[1]?.id}/state`, { starred: true });
+      const everything = { list: { show: "all" }, until: "2100-01-01T00:00:00Z" };
+      const tagged = await post("/items/tags", { target: everything, add: [{ name: "Zoo" }] });
+      expect(tagged.status).toBe(200);
+      const tags = async () => (await get("/tags")).json();
+      const tagsBefore = await tags();
 
       const sourcesBefore = await sourcesShown();
       const itemsBefore = await listed();
@@ -814,7 +822,9 @@ describeIfDb("ingest through the collector and the loader", () => {
       );
       expect(linksBefore).toHaveLength(6);
 
-      await handle.sql`TRUNCATE items, item_state, sources, loaded_objects CASCADE`;
+      await handle.sql`
+        TRUNCATE items, item_state, sources, loaded_objects, tags, tag_decisions CASCADE
+      `;
       expect(await sourcesShown()).toEqual([]);
       expect(await count("item_sources")).toBe(0);
 
@@ -825,6 +835,7 @@ describeIfDb("ingest through the collector and the loader", () => {
       expect(await sourcesShown()).toEqual(sourcesBefore);
       expect(await listed()).toEqual(itemsBefore);
       expect(await marked()).toEqual(marksBefore);
+      expect(await tags()).toEqual(tagsBefore);
       expect(await links()).toEqual(linksBefore);
     });
 
