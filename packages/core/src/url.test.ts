@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { absolutizeHtml, canonicalUrl, resolveUrl } from "./url.ts";
+import { absolutizeHtml, canonicalUrl, resolveImageUrl, resolveUrl } from "./url.ts";
 
 describe("resolveUrl", () => {
   test("resolves a relative href against its base", () => {
@@ -91,5 +91,20 @@ describe("absolutizeHtml", () => {
     expect(absolutizeHtml('<img src="//cdn.example.com/a.jpg">', "https://example.com/a")).toBe(
       '<img src="https://cdn.example.com/a.jpg">',
     );
+  });
+});
+
+describe("resolveImageUrl", () => {
+  test("resolves against the base and leaves the query as it is", () => {
+    // Image hosts sign the whole query; `ref` is dropped from article links.
+    expect(resolveImageUrl("/a.png?ref=x&utm_source=y", "https://example.com/posts/1")).toBe(
+      "https://example.com/a.png?ref=x&utm_source=y",
+    );
+  });
+
+  test("is null for what a client cannot load by itself", () => {
+    for (const src of ["", "  ", "data:image/gif;base64,AA", "blob:x", "http://["]) {
+      expect(resolveImageUrl(src, "https://example.com/")).toBeNull();
+    }
   });
 });

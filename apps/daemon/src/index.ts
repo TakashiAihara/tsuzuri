@@ -8,7 +8,7 @@ import { createUi } from "./ui.ts";
 const config = loadConfig();
 const shutdown = new AbortController();
 const parts = await startParts(config, shutdown.signal);
-const { subscriptions, itemStates, collector, loads } = parts;
+const { subscriptions, itemStates, collector, loads, preview } = parts;
 const { embeddings, interest, clustering, enrichment } = parts;
 
 async function loadAndLog(): Promise<boolean> {
@@ -74,6 +74,7 @@ const app = createApi({
   itemStates,
   collector,
   loads,
+  preview,
 });
 app.route("/ui", createUi());
 app.get("/", (c) => c.redirect("/ui/"));

@@ -1,7 +1,8 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { BlockedTargetError, createFetcher } from "./fetcher.ts";
+import { BlockedTargetError, createFetcher, RobotsDisallowedError } from "./fetcher.ts";
+import { ROBOTS_MAX_BYTES } from "./robots.ts";
 
 /**
  * The fetcher, against a real server.
@@ -176,5 +177,175 @@ describe("createFetcher", () => {
     const pending = fetcher()(`${base}/slow`, { signal: controller.signal });
     controller.abort();
     await expect(pending).rejects.toThrow();
+  });
+});
+
+describe("robots.txt", () => {
+  /** A site of its own, so that what is remembered of one test is not of the next. */
+  function site(robots: () => Response | Promise<Response>) {
+    const seen: string[] = [];
+    const at: number[] = [];
+    const own = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const { pathname, search } = new URL(request.url);
+        seen.push(pathname + search);
+        at.push(performance.now());
+        return pathname === "/robots.txt" ? robots() : new Response(`page ${pathname}`);
+      },
+    });
+    sites.push(own);
+    return { url: `http://127.0.0.1:${own.port}`, seen, at };
+  }
+  const sites: { stop: (force: boolean) => unknown }[] = [];
+  afterAll(() => {
+    for (const each of sites) each.stop(true);
+  });
+  const saying = (text: string) => () => new Response(text);
+  const init = { robots: true };
+
+  test("is asked once per site, and only when the caller wants it to be", async () => {
+    const { url, seen } = site(saying("User-agent: *\nDisallow: /private"));
+    const get = fetcher();
+    await get(`${url}/private`);
+    expect(seen).toEqual(["/private"]);
+    await Promise.all([get(`${url}/a`, init), get(`${url}/b`, init), get(`${url}/c`, init)]);
+    expect(seen.filter((path) => path === "/robots.txt")).toHaveLength(1);
+    expect(seen.slice(1).sort()).toEqual(["/a", "/b", "/c", "/robots.txt"]);
+  });
+
+  test("keeps a page it disallows from being requested, going by path and query", async () => {
+    const { url, seen } = site(saying("User-agent: tsuzuri-test\nDisallow: /*?page="));
+    const get = fetcher();
+    expect(await (await get(`${url}/list`, init)).text()).toBe("page /list");
+    await expect(get(`${url}/list?page=2`, init)).rejects.toThrow(RobotsDisallowedError);
+    expect(seen).toEqual(["/robots.txt", "/list"]);
+  });
+
+  test("is asked of where a redirect leads as well", async () => {
+    const closed = site(saying("User-agent: *\nDisallow: /"));
+    routes["/away"] = () => Response.redirect(`${closed.url}/page`, 302);
+    await expect(fetcher()(`${base}/away`, init)).rejects.toThrow(
+      `${closed.url}/robots.txt does not allow tsuzuri-test to fetch /page`,
+    );
+    expect(closed.seen).toEqual(["/robots.txt"]);
+  });
+
+  test("not being there is permission, not answering is not", async () => {
+    const none = site(() => new Response("", { status: 404 }));
+    expect((await fetcher()(`${none.url}/a`, init)).status).toBe(200);
+
+    const down = site(() => new Response("", { status: 503 }));
+    const get = fetcher();
+    await expect(get(`${down.url}/a`, init)).rejects.toThrow(/could not be read: HTTP 503/);
+    // Not asked again right away for the next page of the same site.
+    await expect(get(`${down.url}/b`, init)).rejects.toThrow(/HTTP 503/);
+    expect(down.seen).toEqual(["/robots.txt"]);
+  });
+
+  test("a caller that gives up while asking takes nobody with it", async () => {
+    let answer = () => {};
+    const { url, seen } = site(
+      () =>
+        new Promise<Response>((resolve) => {
+          if (seen.length > 1) resolve(new Response(""));
+          else answer = () => resolve(new Response(""));
+        }),
+    );
+    const get = fetcher();
+    const leaving = new AbortController();
+    const left = get(`${url}/a`, { ...init, signal: leaving.signal });
+    await sleep(30);
+    const waiting = get(`${url}/b`, init);
+    leaving.abort(new Error("gone"));
+    await expect(left).rejects.toThrow();
+    expect(await (await waiting).text()).toBe("page /b");
+    answer();
+  });
+
+  test("one that does not answer in time is not waited for again by each in line", async () => {
+    const { url, seen } = site(() => new Promise<Response>(() => {}));
+    const get = fetcher({ timeoutMs: 200 });
+    const startedAt = performance.now();
+    const pages = ["/a", "/b", "/c", "/d", "/e"];
+    for (const result of await Promise.allSettled(pages.map((page) => get(url + page, init)))) {
+      expect(result).toMatchObject({
+        status: "rejected",
+        reason: { message: `${url}/robots.txt could not be read: timed out after 200 ms` },
+      });
+    }
+    expect(performance.now() - startedAt).toBeLessThan(600);
+    expect(seen).toEqual(["/robots.txt"]);
+  });
+
+  test("the slower of a host's two sites sets its distance, whichever was read last", async () => {
+    const at: number[] = [];
+    const answers = spyOn(globalThis, "fetch").mockImplementation((async (input: string) => {
+      at.push(performance.now());
+      const delay = input.startsWith("https:") ? 0.2 : 0;
+      return new Response(`User-agent: *\nCrawl-delay: ${delay}`);
+    }) as unknown as typeof fetch);
+    try {
+      const get = fetcher();
+      await get("https://two.example/a", init);
+      await get("http://two.example/a", init);
+      await get("http://two.example/b", init);
+    } finally {
+      answers.mockRestore();
+    }
+    expect(at).toHaveLength(5);
+    expect((at[4] as number) - (at[3] as number)).toBeGreaterThanOrEqual(190);
+  });
+
+  test("is read as far as a robots.txt has to be, however long it goes on", async () => {
+    let sent = 0;
+    const endless = site(
+      () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              const rules = sent === 0 ? "User-agent: *\nDisallow: /private\n" : "";
+              controller.enqueue(new TextEncoder().encode(rules + "#\n".repeat(50_000)));
+              sent += 1;
+            },
+          }),
+        ),
+    );
+    const own = fetcher();
+    expect(await (await own(`${endless.url}/a`, init)).text()).toBe("page /a");
+    await expect(own(`${endless.url}/private`, init)).rejects.toThrow(RobotsDisallowedError);
+  });
+
+  test("a line that is cut where the reading ends is no rule", async () => {
+    const start = "User-agent: *\nDisallow: /private\n";
+    const rule = "Disallow: /";
+    // What is read is the rule and nothing of the path after it.
+    const filler = `${"#".repeat(ROBOTS_MAX_BYTES - start.length - rule.length - 1)}\n`;
+    const { url } = site(saying(`${start}${filler}${rule}elsewhere\n`));
+    const get = fetcher();
+    expect(await (await get(`${url}/a`, init)).text()).toBe("page /a");
+    await expect(get(`${url}/private`, init)).rejects.toThrow(RobotsDisallowedError);
+  });
+
+  test("its crawl-delay sets the distance between requests", async () => {
+    const { url, at } = site(saying("User-agent: *\nCrawl-delay: 0.15"));
+    const get = fetcher();
+    await Promise.all([get(`${url}/a`, init), get(`${url}/b`, init)]);
+    expect(at).toHaveLength(3);
+    expect((at[2] as number) - (at[0] as number)).toBeGreaterThanOrEqual(280);
+  });
+
+  test("is held to the same rules about where requests may go", async () => {
+    const { url, seen } = site(() => Response.redirect("http://169.254.169.254/robots.txt", 302));
+    const checked: string[] = [];
+    const get = fetcher({
+      checkTarget: async (target) => {
+        checked.push(target);
+        return target.includes("169.254") ? { ok: false, reason: "link-local" } : { ok: true };
+      },
+    });
+    await expect(get(`${url}/a`, init)).rejects.toThrow(/could not be read.*link-local/);
+    expect(checked).toEqual([`${url}/a`, `${url}/robots.txt`, "http://169.254.169.254/robots.txt"]);
+    expect(seen).toEqual(["/robots.txt"]);
   });
 });

@@ -60,6 +60,8 @@ export type Source = z.infer<typeof sourceSchema>;
  * stays as it is.
  */
 export type SourcePatch = {
+  /** The whole rule, not a difference. `{}` takes it away. */
+  config?: Record<string, unknown>;
   /** true stops fetching it and keeps its items; false starts it again. */
   disabled?: boolean;
   /**
@@ -68,6 +70,37 @@ export type SourcePatch = {
    */
   labels?: { add?: string[]; remove?: string[] };
 };
+
+/** What POST /sources takes. */
+export type AddSourceRequest = {
+  url: string;
+  /** `feed` when left out. */
+  kind?: Source["kind"];
+  /** The subscription's rule; see docs/rules.md. */
+  config?: Record<string, unknown>;
+  title?: string;
+  labels?: string[];
+  fetchIntervalSeconds?: number;
+};
+
+/** What POST /sources/preview takes: a subscription as far as it is about fetching. */
+export type PreviewRequest = Pick<AddSourceRequest, "url" | "kind" | "config">;
+
+/** An article as a subscription would deliver it. It is not stored and has no id. */
+export const previewItemSchema = z.strictObject({
+  url: z.string(),
+  title: z.string().nullable(),
+  author: z.string().nullable(),
+  publishedAt: z.string(),
+  /** True when the source gave no date that could be read. */
+  publishedAtEstimated: z.boolean(),
+  summary: z.string().nullable(),
+  imageUrl: z.string().nullable(),
+  contentHtml: z.string().nullable(),
+});
+export type PreviewItem = z.infer<typeof previewItemSchema>;
+export const previewResponseSchema = z.strictObject({ items: z.array(previewItemSchema) });
+export type PreviewResponse = z.infer<typeof previewResponseSchema>;
 
 /**
  * What every listing says about an item beside its text. The same three on a
@@ -78,7 +111,7 @@ const listedFields = {
   starredAt: z.string().nullable(),
   /** The subscriptions that carry it, the one it came from first. */
   sourceIds: z.array(z.string()),
-  /** The first picture in the body, for a list that shows one. */
+  /** The picture its subscription names, or else the first one in the body. */
   imageUrl: z.string().nullable(),
 };
 
@@ -123,6 +156,8 @@ export const itemSchema = z.strictObject({
   publishedAtEstimated: z.boolean(),
   contentHtml: z.string().nullable(),
   summary: z.string().nullable(),
+  /** The picture its subscription names. What a list shows is in `listedFields`. */
+  imageUrl: z.string().nullable(),
   searchText: z.string(),
   rawHtmlKey: z.string().nullable(),
   fetchedAt: z.string(),

@@ -1,4 +1,4 @@
-import { createFetcher, seedState } from "@tsuzuri/collector";
+import { createFetcher, fetchSecretsFromEnv, seedState } from "@tsuzuri/collector";
 import { createChatProvider } from "@tsuzuri/core";
 import { createDatabase, migrate, sources } from "@tsuzuri/db";
 import { storageFromEnv } from "@tsuzuri/store";
@@ -37,13 +37,14 @@ export async function startParts(
     timeoutMs: config.FETCH_TIMEOUT_MS,
     hostMinIntervalMs: config.HOST_MIN_INTERVAL_MS,
     allowPrivateTargets: config.FETCH_ALLOW_PRIVATE_TARGETS,
+    secrets: fetchSecretsFromEnv(process.env),
   });
 
   const storage = storageFromEnv();
   console.error(
     `storage: ${process.env.TSUZURI_STORAGE ?? "file://./data"} (cwd ${process.cwd()})`,
   );
-  const { subscriptions, itemStates, collector, loads } = createIngestion({
+  const { subscriptions, itemStates, collector, loads, preview } = createIngestion({
     sql,
     storage,
     fetcher,
@@ -164,6 +165,7 @@ export async function startParts(
     itemStates,
     collector,
     loads,
+    preview,
     embeddings,
     interest,
     clustering,
