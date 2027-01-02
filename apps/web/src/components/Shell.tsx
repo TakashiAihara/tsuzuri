@@ -4,12 +4,12 @@ import { type CSSProperties, type ReactNode, useEffect } from "react";
 
 import { type ReaderSearch, useCurrentScope, useGo } from "../address.ts";
 import { run, useCommands, useKeyboard } from "../commands.ts";
-import { undo } from "../data/marks.ts";
 import { overlay } from "../data/overlay.ts";
 import { sourcesQuery } from "../data/queries.ts";
 import { changeText, TEXT_STEPS, textStep } from "../data/settings.ts";
 import { useStore } from "../data/store.ts";
 import { dismissToast, toast } from "../data/toast.ts";
+import { undo } from "../data/undo.ts";
 import { t } from "../i18n.ts";
 import { ALL } from "../reading/scope.ts";
 import { Button } from "../ui/button.tsx";
@@ -18,6 +18,8 @@ import { useMediaQuery } from "../useMediaQuery.ts";
 import { HelpDialog } from "./HelpDialog.tsx";
 import { JumpDialog } from "./JumpDialog.tsx";
 import { Sidebar } from "./Sidebar.tsx";
+import { TagDialog } from "./TagDialog.tsx";
+import { TagsDialog } from "./TagsDialog.tsx";
 
 /** What stays while the page changes: the subscriptions, the dialogs and the keys. */
 export function Shell({ children }: { children: ReactNode }) {
@@ -45,6 +47,7 @@ export function Shell({ children }: { children: ReactNode }) {
           search: {
             ...(here?.kind === "label" ? { label: here.label } : {}),
             ...(here?.kind === "feed" ? { feed: here.id } : {}),
+            ...(here?.kind === "tag" ? { tag: here.id } : {}),
           },
         }),
       undo,
@@ -97,6 +100,8 @@ export function Shell({ children }: { children: ReactNode }) {
       </main>
       <HelpDialog open={over?.kind === "help"} onOpenChange={closeOverlay} />
       <JumpDialog to={over?.kind === "jump" ? over.to : null} onOpenChange={closeOverlay} />
+      <TagDialog on={over?.kind === "tag" ? over.on : null} onOpenChange={closeOverlay} />
+      <TagsDialog open={over?.kind === "tags"} onOpenChange={closeOverlay} />
       <Toaster />
     </div>
   );
@@ -107,7 +112,8 @@ function Toaster() {
   return (
     <output
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-0 bottom-16 z-30 flex justify-center px-4 md:bottom-6"
+      data-toaster=""
+      className="pointer-events-none fixed inset-x-0 bottom-16 z-[60] flex justify-center px-4 md:bottom-6"
     >
       {current && (
         <span

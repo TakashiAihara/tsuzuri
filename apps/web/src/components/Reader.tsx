@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import type { ItemsStatePatch } from "@tsuzuri/api";
+import type { ItemsStatePatch, ItemsTarget } from "@tsuzuri/api";
 import { ArrowUp, CheckCheck, RefreshCw } from "lucide-react";
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
@@ -14,12 +14,13 @@ import {
   queryClient,
   type ReaderItem,
   sourcesQuery,
+  tagsQuery,
   unreadQuery,
 } from "../data/queries.ts";
 import { views } from "../data/settings.ts";
 import { useStore } from "../data/store.ts";
 import { t } from "../i18n.ts";
-import { type Scope, SHOWS, scopeKey, scopeParams } from "../reading/scope.ts";
+import { defaultShow, type Scope, SHOWS, scopeKey, scopeParams } from "../reading/scope.ts";
 import { nextUnread } from "../reading/tree.ts";
 import { changeView, viewOf } from "../reading/view.ts";
 import { Button } from "../ui/button.tsx";
@@ -30,7 +31,7 @@ import { useFeeds, useScopeName, useTree } from "./subscriptions.ts";
 import { TopBar } from "./TopBar.tsx";
 import { ViewMenu } from "./ViewMenu.tsx";
 
-/** Everything, a label or a feed. */
+/** Everything, a label, a feed or a tag. */
 export function Reader({ scope }: { scope: Scope }) {
   // A list of its own per scope: no focus, scroll or half-loaded page carries over.
   return <ScopeReader key={scopeKey(scope)} scope={scope} />;
@@ -39,7 +40,7 @@ export function Reader({ scope }: { scope: Scope }) {
 const NONE: readonly ReaderItem[] = [];
 
 function ScopeReader({ scope }: { scope: Scope }) {
-  const { show = "unread", item: openId } = useReaderSearch();
+  const { show = defaultShow(scope), item: openId } = useReaderSearch();
   const changeSearch = useChangeSearch();
   const go = useGo();
   const view = viewOf(useStore(views), scope, show);
@@ -75,6 +76,7 @@ function ScopeReader({ scope }: { scope: Scope }) {
     queryClient.invalidateQueries({ queryKey: newestQuery(list).queryKey });
     queryClient.invalidateQueries(unreadQuery);
     queryClient.invalidateQueries(sourcesQuery);
+    queryClient.invalidateQueries(tagsQuery);
   };
 
   // A ranked list and a starred one are not a stretch of time, so the daemon
@@ -132,9 +134,18 @@ function ScopeReader({ scope }: { scope: Scope }) {
     refresh,
     markAllRead: markAll,
     show: ({ show: next }) =>
-      changeSearch({ show: next === "unread" ? undefined : next, item: undefined }),
+      changeSearch({ show: next === defaultShow(scope) ? undefined : next, item: undefined }),
     mode: ({ mode }) => views.set((current) => changeView(current, scope, { mode })),
   });
+
+  const asOf = first?.asOf;
+  const isRanked = view.sort === "score";
+  const everything = useMemo((): ItemsTarget | null => {
+    if (asOf === undefined) return null;
+    // The best of the list and not all of it, and every one of them is here.
+    if (isRanked) return { ids: items.map((item) => item.id) };
+    return { list: { show, ...scopeParams(scope) }, until: asOf };
+  }, [asOf, isRanked, items, show, scope]);
 
   const elsewhere = useElsewhere(openId, first && items);
   const scoring = first?.scoring;
@@ -212,6 +223,7 @@ function ScopeReader({ scope }: { scope: Scope }) {
           loadMore={loadMore}
           loadError={error}
           markBeyond={markBeyond}
+          everything={everything}
           goOn={goOn}
           empty={
             <Empty
@@ -220,7 +232,9 @@ function ScopeReader({ scope }: { scope: Scope }) {
                   ? t.nothingUnread
                   : show === "starred"
                     ? t.nothingStarred
-                    : t.nothingAtAll
+                    : scope.kind === "tag"
+                      ? t.nothingTagged
+                      : t.nothingAtAll
               }
               onward={goOn}
               hasFeeds={feeds.size > 0}
@@ -238,6 +252,8 @@ function unreadOf(tree: NonNullable<ReturnType<typeof useTree>>, scope: Scope): 
       return tree.unread;
     case "label":
       return tree.labels.find((node) => node.label === scope.label)?.unread ?? 0;
+    case "tag":
+      return tree.tags.find((node) => node.tag.id === scope.id)?.unread ?? 0;
     case "feed":
       return (
         [...tree.unfiled, ...tree.labels.flatMap((node) => node.feeds)].find(

@@ -6,7 +6,8 @@
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
-    "./authorization": "./src/authorization.ts"
+    "./authorization": "./src/authorization.ts",
+    "./limits": "./src/limits.ts"
   },
   "dependencies": {
     "zod": "^4.4.3"

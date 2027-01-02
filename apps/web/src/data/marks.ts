@@ -1,10 +1,18 @@
-import type { ItemsStatePatch } from "@tsuzuri/api";
+import type { ItemsStatePatch, TagOnItem } from "@tsuzuri/api";
 
 import { t } from "../i18n.ts";
 import { api } from "./client.ts";
-import { type ListData, now, queryClient, type ReaderItem, unreadQuery } from "./queries.ts";
+import {
+  type ListData,
+  now,
+  queryClient,
+  type ReaderItem,
+  tagsQuery,
+  unreadQuery,
+} from "./queries.ts";
 import { createStore } from "./store.ts";
-import { dismissToast, say } from "./toast.ts";
+import { say } from "./toast.ts";
+import { undoable } from "./undo.ts";
 
 /**
  * Reading and starring. Shown at once and sent behind it, because the next key
@@ -24,7 +32,12 @@ type Local = {
   /** What the daemon last agreed to, and when. */
   saved: { value: string | null; at: number } | null;
 };
-type LocalMarks = { read: Local; starred: Local };
+type LocalMarks = {
+  read: Local;
+  starred: Local;
+  /** Its tags, as the daemon had them when it was asked last. See tags.ts. */
+  tags?: { value: TagOnItem[]; at: number };
+};
 
 const UNTOUCHED: Local = { waiting: [], saved: null };
 
@@ -41,7 +54,7 @@ function latest(local: Local, answered: string | null, asked: number): string | 
 const drawn = new WeakMap<object, { local: LocalMarks; asked: number; result: unknown }>();
 
 /** Items as the reader left them. `asked` is when the daemon was asked for them. */
-export function withMarks<T extends Pick<ReaderItem, "id" | "readAt" | "starredAt">>(
+export function withMarks<T extends Pick<ReaderItem, "id" | "readAt" | "starredAt" | "tags">>(
   items: readonly T[],
   asked: number,
   all: ReadonlyMap<string, LocalMarks>,
@@ -55,13 +68,36 @@ export function withMarks<T extends Pick<ReaderItem, "id" | "readAt" | "starredA
       ...item,
       readAt: latest(local.read, item.readAt, asked),
       starredAt: latest(local.starred, item.starredAt, asked),
+      tags: local.tags && local.tags.at > asked ? local.tags.value : item.tags,
     };
     drawn.set(item, { local, asked, result });
     return result;
   });
 }
 
-function change(ids: Iterable<string>, kind: keyof LocalMarks, to: (local: Local) => Local): void {
+/** What tags these articles have by now. `asked` is when the daemon was asked. */
+export function showTags(
+  ids: Iterable<string>,
+  tags: Readonly<Record<string, TagOnItem[]>>,
+  asked: number,
+): void {
+  marks.set((current) => {
+    const next = new Map(current);
+    for (const id of ids) {
+      const local = next.get(id) ?? { read: UNTOUCHED, starred: UNTOUCHED };
+      // Answers can overtake each other.
+      if (local.tags && local.tags.at > asked) continue;
+      next.set(id, { ...local, tags: { value: tags[id] ?? [], at: asked } });
+    }
+    return next;
+  });
+}
+
+function change(
+  ids: Iterable<string>,
+  kind: "read" | "starred",
+  to: (local: Local) => Local,
+): void {
   marks.set((current) => {
     const next = new Map(current);
     for (const id of ids) {
@@ -74,7 +110,7 @@ function change(ids: Iterable<string>, kind: keyof LocalMarks, to: (local: Local
 
 /** One after the other, so that read and unread in quick succession arrive in that order. */
 let sending: Promise<unknown> = Promise.resolve();
-function send<T>(work: () => Promise<T>): Promise<T> {
+export function send<T>(work: () => Promise<T>): Promise<T> {
   const result = sending.then(work);
   sending = result.catch(() => undefined);
   return result;
@@ -84,7 +120,10 @@ let recount: ReturnType<typeof setTimeout> | undefined;
 /** Counting is the one part that costs the daemon something, so once per burst. */
 function countAgain(): void {
   clearTimeout(recount);
-  recount = setTimeout(() => queryClient.invalidateQueries(unreadQuery), 400);
+  recount = setTimeout(() => {
+    queryClient.invalidateQueries(unreadQuery);
+    queryClient.invalidateQueries(tagsQuery);
+  }, 400);
 }
 
 function saveRead(ids: readonly string[], isRead: boolean): void {
@@ -153,8 +192,6 @@ export function mark(item: Markable, wanted: Mark): void {
   );
 }
 
-/** What the last change to many items was about, for taking it back. */
-let undoable: { ids: string[]; sent: number } | null = null;
 /** Marked one by one since then. Taking back the many leaves these alone. */
 let touched = new Set<string>();
 
@@ -170,59 +207,59 @@ export async function markMany(patch: ItemsStatePatch): Promise<number | null> {
   const before = touched;
   touched = since;
   const sent = now();
+  const answer = send(() => api.markMany(patch));
+  const step = undoable(async () => {
+    const changed = await answer.then(
+      (body) => body.changed,
+      () => [],
+    );
+    if (changed.length > 0) await unmark({ ids: changed, sent });
+  });
   try {
-    const { changed } = await send(() => api.markMany(patch));
+    const { changed } = await answer;
     if (changed.length === 0) {
+      step.nothing();
       // Nothing happened, so what could be taken back still can.
       for (const id of before) since.add(id);
       say(t.nothingToMark);
       return 0;
     }
     saveRead(changed, true);
-    undoable = { ids: changed, sent };
-    say(t.marked(changed.length), { label: t.undo, run: undo });
+    step.done(t.marked(changed.length));
     countAgain();
     return changed.length;
   } catch (error) {
+    step.nothing();
     for (const id of before) since.add(id);
     say(`${t.failedToSave}: ${(error as Error).message}`);
     return null;
   }
 }
 
-export async function undo(): Promise<void> {
-  const last = undoable;
-  if (!last) return say(t.nothingToUndo);
-  undoable = null;
-  dismissToast();
+/** Take back what `markMany` did. */
+async function unmark(last: { ids: string[]; sent: number }): Promise<void> {
   const ids = last.ids.filter((id) => !touched.has(id));
-  try {
-    for (let start = 0; start < ids.length; start += UNDO_AT_ONCE) {
-      const some = ids.slice(start, start + UNDO_AT_ONCE);
-      await send(() => api.markMany({ read: false, ids: some, scope: "item" }));
-    }
-    saveRead(ids, false);
-    // An article that was opened since took the other reports of its story with
-    // it, and those are unread again now. Only the daemon knows which they are.
-    const all = marks.get();
-    for (const id of last.ids) {
-      const read = touched.has(id) ? all.get(id)?.read : undefined;
-      if (!read || !latest(read, null, 0)) continue;
-      saveRead((await send(() => api.mark(id, { read: true }))).story, true);
-    }
-    // A list asked for since is missing them. One from before has them, and
-    // would lose what was read in it if it were fetched again.
-    await queryClient.invalidateQueries({
-      queryKey: ["list"],
-      predicate: ({ state }) =>
-        state.fetchStatus === "fetching" ||
-        ((state.data as ListData | undefined)?.pages.some((page) => page.asked > last.sent) ??
-          false),
-    });
-    countAgain();
-    say(t.undone);
-  } catch (error) {
-    undoable = last;
-    say(`${t.failedToSave}: ${(error as Error).message}`);
+  for (let start = 0; start < ids.length; start += UNDO_AT_ONCE) {
+    const some = ids.slice(start, start + UNDO_AT_ONCE);
+    await send(() => api.markMany({ read: false, ids: some, scope: "item" }));
   }
+  saveRead(ids, false);
+  // An article that was opened since took the other reports of its story with
+  // it, and those are unread again now. Only the daemon knows which they are.
+  const all = marks.get();
+  for (const id of last.ids) {
+    const read = touched.has(id) ? all.get(id)?.read : undefined;
+    if (!read || !latest(read, null, 0)) continue;
+    saveRead((await send(() => api.mark(id, { read: true }))).story, true);
+  }
+  // A list asked for since is missing them. One from before has them, and
+  // would lose what was read in it if it were fetched again.
+  await queryClient.invalidateQueries({
+    queryKey: ["list"],
+    predicate: ({ state }) =>
+      state.fetchStatus === "fetching" ||
+      ((state.data as ListData | undefined)?.pages.some((page) => page.asked > last.sent) ?? false),
+  });
+  countAgain();
+  say(t.undone);
 }

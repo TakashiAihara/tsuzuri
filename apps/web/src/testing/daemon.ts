@@ -1,4 +1,13 @@
-import type { ItemStatePatch, ItemSummary, ItemsStatePatch, Source } from "@tsuzuri/api";
+import type {
+  ItemStatePatch,
+  ItemSummary,
+  ItemsStatePatch,
+  ItemsTarget,
+  Source,
+  TagItemsRequest,
+  TagPatch,
+  TagRef,
+} from "@tsuzuri/api";
 
 /**
  * As much of the daemon as the UI needs, in memory. What the real one answers
@@ -20,19 +29,119 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
     };
   };
 
-  const inScope = (item: ItemSummary, scope: { label?: string | null; sourceId?: string | null }) =>
+  type Scope = { label?: string | null; sourceId?: string | null; tag?: string | null };
+  const inScope = (item: ItemSummary, scope: Scope) =>
+    (!scope.tag || item.tags.some((tag) => tag.id === scope.tag)) &&
     item.sourceIds.some((id) => {
       if (scope.sourceId) return id === scope.sourceId;
       return !scope.label || sources.find((s) => s.id === id)?.labels.includes(scope.label);
     });
 
+  const tags = new Map<string, string>();
+  /** What an operation on tags found, to put back when it is undone. */
+  const before = new Map<string, () => void>();
+  /** Do something to the tags as one operation. */
+  function operate(work: () => number): { op: string; changed: number } {
+    const names = new Map(tags);
+    const onItems = items.map((item) => item.tags);
+    const op = `op-${before.size + 1}`;
+    before.set(op, () => {
+      tags.clear();
+      for (const [id, name] of names) tags.set(id, name);
+      items.forEach((item, index) => {
+        item.tags = onItems[index] ?? [];
+      });
+    });
+    return { op, changed: work() };
+  }
+  const tagOf = (id: string) => ({ id, name: tags.get(id) as string, by: "person" as const });
+  const without = (item: ItemSummary, id: string) => item.tags.filter((tag) => tag.id !== id);
+  const named = (name: string) =>
+    [...tags].find(([, other]) => other.toLowerCase() === name.toLowerCase())?.[0];
+  const idOf = (ref: TagRef): string => {
+    if ("id" in ref) return ref.id;
+    const id = named(ref.name) ?? `tag-${tags.size + 1}`;
+    if (!tags.has(id)) tags.set(id, ref.name);
+    return id;
+  };
+  const targeted = (target: ItemsTarget): ItemSummary[] => {
+    if ("ids" in target) return items.filter((item) => target.ids.includes(item.id));
+    if ("search" in target) {
+      return items.filter((item) => item.title?.includes(target.search.q));
+    }
+    const { show, ...scope } = target.list;
+    return items.filter((item) => inScope(item, scope) && !(show === "starred" && !item.starredAt));
+  };
+
+  function answerAboutTags(method: string, path: string, body: unknown): unknown {
+    if (method === "GET") {
+      const listed = [...tags].map(([id, name]) => {
+        const on = items.filter((item) => item.tags.some((tag) => tag.id === id));
+        const unread = on.filter((item) => !item.readAt).length;
+        return { id, name, byModel: false, createdAt: "", items: on.length, unread };
+      });
+      return { tags: listed };
+    }
+    if (path === "/items/find") {
+      const found = targeted((body as { target: ItemsTarget }).target);
+      return { count: found.length, ids: found.map((item) => item.id) };
+    }
+    if (path === "/tags/of-items") {
+      const { ids } = body as { ids: string[] };
+      const some = items.filter((item) => ids.includes(item.id));
+      return { tags: Object.fromEntries(some.map((item) => [item.id, item.tags])) };
+    }
+    if (path === "/items/tags") {
+      const { target, add = [], remove = [] } = body as TagItemsRequest;
+      return operate(() => {
+        const some = targeted(target);
+        for (const item of some) {
+          for (const ref of remove) item.tags = without(item, idOf(ref));
+          for (const ref of add) item.tags = [...without(item, idOf(ref)), tagOf(idOf(ref))];
+        }
+        return some.length;
+      });
+    }
+    const [, id = "", merge] = path.match(/^\/tags\/([^/]+)(\/merge)?$/) ?? [];
+    if (method === "PATCH") {
+      const { name = "" } = body as TagPatch;
+      const other = named(name);
+      if (other && other !== id) throw { status: 409, tag: { id: other, name: tags.get(other) } };
+      return operate(() => {
+        tags.set(id, name);
+        for (const item of items) {
+          item.tags = item.tags.map((tag) => (tag.id === id ? tagOf(id) : tag));
+        }
+        return 0;
+      });
+    }
+    return operate(() => {
+      const on = items.filter((item) => item.tags.some((tag) => tag.id === id));
+      const { into } = (body ?? {}) as { into?: string };
+      for (const item of on) {
+        item.tags = without(item, id);
+        if (merge && into) item.tags = [...without(item, into), tagOf(into)];
+      }
+      tags.delete(id);
+      return on.length;
+    });
+  }
+
   function answer(method: string, url: URL, body: unknown): unknown {
     const params = url.searchParams;
-    if (method === "POST") {
+    if (method !== "GET" && !/^\/(tags\/of-items|items\/find)$/.test(url.pathname)) {
       changes.push({ path: url.pathname, body });
       if (failing) throw new Error("the disk is full");
     }
     if (url.pathname === "/sources") return { sources };
+    const undone = url.pathname.match(/^\/tag-ops\/(.+)\/undo$/)?.[1];
+    if (undone) {
+      before.get(undone)?.();
+      return { op: `${undone}-back`, changed: 1 };
+    }
+    if (/^\/(tags|items\/(tags|find))(\/|$)/.test(url.pathname)) {
+      return answerAboutTags(method, url.pathname, body);
+    }
     if (url.pathname === "/unread") {
       const unread = items.filter((item) => !item.readAt);
       return {
@@ -53,7 +162,11 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
       const behind = order.slice(order.findIndex((item) => item.id === params.get("after")) + 1);
       const list = behind.filter(
         (item) =>
-          inScope(item, { label: params.get("label"), sourceId: params.get("sourceId") }) &&
+          inScope(item, {
+            label: params.get("label"),
+            sourceId: params.get("sourceId"),
+            tag: params.get("tag"),
+          }) &&
           !(params.get("unread") === "true" && item.readAt) &&
           !(params.get("starred") === "true" && !item.starredAt),
       );
@@ -64,7 +177,12 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
     }
     if (url.pathname === "/search") {
       const results = items.filter((item) => item.title?.includes(params.get("q") ?? ""));
-      return { mode: "text-only", reason: "no embedding model is configured", results };
+      return {
+        mode: "text-only",
+        reason: "no embedding model is configured",
+        results: results.slice(0, Number(params.get("limit"))),
+        asOf: "2026-12-31T00:00:00.000000Z",
+      };
     }
     if (url.pathname === "/items/state") {
       const change = body as ItemsStatePatch;
@@ -125,7 +243,8 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
         if (init?.method === "POST") await held.changes;
         return response;
       } catch (error) {
-        return Response.json({ error: (error as Error).message }, { status: 500 });
+        const { message, status = 500, tag } = error as Error & { status?: number; tag?: unknown };
+        return Response.json({ error: tag ? { message: "taken", tag } : message }, { status });
       }
     },
   };

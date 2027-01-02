@@ -519,6 +519,12 @@ export type ItemsTarget =
 /** As POST /items/tags takes it. */
 export type TagItemsRequest = { target: ItemsTarget; add?: TagRef[]; remove?: TagRef[] };
 
+/** The tags of the articles asked for, by their ids. One without tags is left out. */
+export const tagsOfItemsSchema = z.strictObject({
+  tags: z.record(z.string(), z.array(tagOnItemSchema)),
+});
+export type TagsOfItems = z.infer<typeof tagsOfItemsSchema>;
+
 /**
  * Which articles a target is, for saying so before changing them, or for going
  * on with the same ones after a change that takes them out of the list. Without
@@ -529,8 +535,7 @@ export const itemsFoundSchema = z.strictObject({
   ids: z.array(z.string()).nullable(),
 });
 export type ItemsFound = z.infer<typeof itemsFoundSchema>;
-/** Most articles one change to tags takes. */
-export const MAX_TAGGED_AT_ONCE = 20_000;
+export { MAX_TAGGED_AT_ONCE } from "./limits.ts";
 
 export const suggestedTagSchema = z.strictObject({
   id: z.string(),

@@ -12,8 +12,8 @@ Status: the first version is built (issue #8). What it leaves out is listed at t
 
 Three words carry the whole UI.
 
-- A scope is everything, a label, or a feed. It is what the sidebar chooses.
-- Show is which of its items: unread, all, or starred.
+- A scope is everything, a label, a feed, or a tag. It is what the sidebar chooses.
+- Show is which of its items: unread, all, or starred. A tag shows all of them unless it is told, because what is under one was kept to come back to.
 - A view is how that list looks: display mode, order, and headings.
 
 Scope and show are in the address, with the open article, so a list can be bookmarked, a reload shows the same thing, and Back closes the article. However many articles are read one after the other, that is one step back and not one per article.
@@ -28,6 +28,19 @@ Scope and show are in the address, with the open article, so a list can be bookm
 - When an unread list has nothing left, it offers the next label or feed that has, and `J` goes there. Read to its end one by one, it says so first, and the next `J` goes. A key that is held down stops at the end.
 - `/` searches within the label or feed it is pressed in, says so, and offers everything beside it.
 - A page that cannot be loaded leaves the list as it is and offers to try again below it.
+
+## Tags
+
+What a tag is and what "all" means is in [tags.md](tags.md). Here is how it is done by hand.
+
+- `T` opens a box for the article the keys are on. Typing part of a name finds a tag, a name there is none of makes one, and `Enter` puts it on and closes. On a tag that the article has, it takes it off. With `Shift+Enter` the box stays for the next one.
+- `X` picks an article, and a click with Shift on a row everything from the one picked last. `Shift+S` picks the whole list, loaded or not, or every article with all the words of a search. A list by interest ends after the best 200, and it is those. `T` and `Shift+T` are then about what is picked. It stays picked afterwards, for the next thing to do with it, until `Esc` or another list.
+- What is picked are articles and not the list: the daemon says at once which ones a whole list is. So everything under one tag can be taken off it and put under another, although it is in no list of the first by then.
+- Picking the whole of a search leaves some rows without a mark. A search also shows articles that are only near in meaning, and those are not among them.
+- The box shows which tags the articles have when all of them are on the page. When they are not, `T` only puts on, and `Shift+T` takes off.
+- Tags are put in order from the sidebar: a new name, a merge, a deletion. A name that is taken offers to merge the two. None of them asks first, because `Z` takes back the last one, whatever it was about.
+- A change is shown when the daemon has made it, unlike a read or a star. After a merge or an undo only the daemon knows which article has what, so the page asks for the tags of the articles it shows (`POST /tags/of-items`) and keeps the list as it is. `Z` pressed before that already means this change.
+- A tag that a model attached has a dashed edge, until the reader puts it on by hand, by choosing it with `T`, or takes it off.
 
 ## Display (target feature 4)
 
@@ -51,8 +64,8 @@ The keys are Inoreader's, from the table in `docs/target-features.md`. `apps/web
 - The arrow keys scroll, as in any page.
 - After `G`, a key that makes no pair with it does nothing. `G` and then `Shift+A` is a slip away from `G A`, and would mark everything read.
 - `V` and `B` both open the original in a new tab. A page cannot open one in the background.
-- `Z` undoes marking many read. Inoreader has no key for that in the table.
-- `W` (load the full text), `Q` (translate), `T`, `E`, `A` and `Shift+D` / `Shift+R` are free. What they would do is not built.
+- `T` tags, as in Inoreader. `Shift+T`, `X` and `Shift+S` are not in the table. `Z` undoes the last change to many articles or to tags, which is not there either.
+- `W` (load the full text), `Q` (translate), `E`, `A` and `Shift+D` / `Shift+R` are free. What they would do is not built.
 
 Letters are read with Shift and not by case, so Caps Lock changes nothing. Digits are read by the physical key, because Shift+2 is `@` on one layout and `"` on another. Letters also work while a Japanese input method is on.
 
@@ -74,7 +87,7 @@ Pictures load from wherever the article says, without a referrer. The site that 
 
 ## Not in this version
 
-- Changing subscriptions and labels. The CLI does it; the API is there.
+- Changing subscriptions and labels, and answering the tags a model suggests. The CLI does it; the API is there.
 - Grouping a label's list by feed. It needs an order by feed from the daemon, because a list is loaded page by page.
 - Showing which other reports a story has. The row says how many.
 - Signing in. Who can reach the daemon can read and change everything, so it belongs behind a VPN or a proxy that asks.

@@ -1,10 +1,11 @@
 import { Link } from "@tanstack/react-router";
-import { ChevronRight, CircleHelp, Inbox, Star, TriangleAlert } from "lucide-react";
+import { ChevronRight, CircleHelp, Inbox, Settings2, Star, Tag, TriangleAlert } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { arrive, scopeLink, useCurrentScope, useGo, useReaderSearch } from "../address.ts";
 import { cn } from "../cn.ts";
 import { run, useCommands } from "../commands.ts";
+import { overlay } from "../data/overlay.ts";
 import { expandedLabels } from "../data/settings.ts";
 import { useStore } from "../data/store.ts";
 import { t } from "../i18n.ts";
@@ -97,6 +98,34 @@ export function Sidebar() {
         </li>
       </ul>
 
+      {tree && tree.tags.length > 0 && (
+        <>
+          <div className="flex items-end justify-between">
+            <Heading>{t.tags}</Heading>
+            <Button
+              size="icon"
+              title={t.manageTags}
+              aria-label={t.manageTags}
+              onClick={() => overlay.set({ kind: "tags" })}
+            >
+              <Settings2 />
+            </Button>
+          </div>
+          <ul>
+            {tree.tags.map((node) => (
+              <Line
+                key={node.tag.id}
+                {...line(scopeKey(node.scope), node.scope)}
+                unread={node.unread}
+                className="pl-2"
+              >
+                <Tag className="size-4 shrink-0" />
+                <span className="truncate">{node.name}</span>
+              </Line>
+            ))}
+          </ul>
+        </>
+      )}
       {tree && tree.labels.length > 0 && (
         <>
           <Heading>{t.labels}</Heading>

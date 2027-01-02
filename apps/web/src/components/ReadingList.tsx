@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
-import type { Source } from "@tsuzuri/api";
+import type { ItemsTarget, Source } from "@tsuzuri/api";
 import { ChevronDown, ChevronUp, ExternalLink } from "lucide-react";
 import {
   memo,
@@ -16,7 +16,16 @@ import { useChangeSearch, useReaderSearch } from "../address.ts";
 import { cn } from "../cn.ts";
 import { isHeld, run, useCommands } from "../commands.ts";
 import { mark, toggleRead, toggleStar } from "../data/marks.ts";
+import { overlay } from "../data/overlay.ts";
 import { itemQuery, type ReaderItem } from "../data/queries.ts";
+import {
+  clearSelection,
+  selectAll,
+  selection,
+  selectRange,
+  toggleSelected,
+} from "../data/selection.ts";
+import { useStore } from "../data/store.ts";
 import { say } from "../data/toast.ts";
 import { locale, t } from "../i18n.ts";
 import { dayHeading, dayOf } from "../reading/dates.ts";
@@ -24,7 +33,8 @@ import type { Mode } from "../reading/view.ts";
 import { Button, buttonStyle } from "../ui/button.tsx";
 import { useMediaQuery } from "../useMediaQuery.ts";
 import { Article, ReadButton, StarButton } from "./Article.tsx";
-import { Row } from "./rows.tsx";
+import { PickBox, Row } from "./rows.tsx";
+import { SelectionBar } from "./SelectionBar.tsx";
 import { LoadError } from "./states.tsx";
 
 /**
@@ -50,6 +60,8 @@ export function ReadingList(props: {
   loadError?: Error | null;
   /** Mark what is above or below an item read, items that are not loaded included. */
   markBeyond: (item: ReaderItem, side: "above" | "below") => void;
+  /** All that the list is of, loaded or not, for the daemon to find. */
+  everything: ItemsTarget | null;
   /** Instead of the rows when there are none. */
   empty: ReactNode;
   /** Where the next article is when this list has no more. */
@@ -239,6 +251,28 @@ export function ReadingList(props: {
     if (hasMore && index >= items.length - 10) loadMore();
   }, [index, openId, items, hasMore, loadMore, client]);
 
+  const picked = useStore(selection);
+  // What was picked is of this list.
+  useEffect(() => clearSelection, []);
+
+  /** Choose tags for what is picked, or for the article the keys are on. */
+  const chooseTags = (what: "tag" | "untag") => {
+    const picks = selection.get();
+    // Not for some of them while the rest is still being looked up.
+    if (picks?.isFinding) return;
+    const item = here();
+    const ids = picks ? [...picks.ids] : item ? [item.id] : [];
+    if (ids.length === 0) return;
+    const chosen = new Set(ids);
+    const onPage = (elsewhere ? [elsewhere, ...items] : items).filter(({ id }) => chosen.has(id));
+    const known = onPage.length === ids.length ? onPage : null;
+    // Nothing to choose from, and an empty box would leave the reader to guess why.
+    if (what === "untag" && known?.every((one) => one.tags.length === 0)) {
+      return say(t.nothingToUntag);
+    }
+    overlay.set({ kind: "tag", on: { what, ids, items: known } });
+  };
+
   /** With nothing here, the next article is in the next list. */
   const goOn = () => {
     if (!isHeld()) props.goOn?.go();
@@ -254,7 +288,14 @@ export function ReadingList(props: {
     focusNext: () => void step(1, focus),
     focusPrevious: () => void step(-1, focus),
     toggleOpen: () => (where().isOpen ? close() : withHere(open)()),
-    close,
+    // One thing at a time: the article, and then what was picked.
+    close: () => (where().isOpen ? close() : clearSelection()),
+    tag: () => chooseTags("tag"),
+    untag: () => chooseTags("untag"),
+    select: withHere((item) => toggleSelected(item.id)),
+    selectAll: () => {
+      if (props.everything && items.length > 0) selectAll(props.everything);
+    },
     pageDown: () => {
       const { id, isOpen } = where();
       if (!isOpen) {
@@ -281,12 +322,23 @@ export function ReadingList(props: {
 
   // The same functions on every render, so that a step redraws the two rows it
   // is about and not the thousand it is not.
-  const latest = useRef({ open, close });
+  const pick = (id: string, isRange: boolean) =>
+    isRange
+      ? selectRange(
+          id,
+          items.map((item) => item.id),
+        )
+      : toggleSelected(id);
+  const latest = useRef({ open, close, pick });
   useLayoutEffect(() => {
-    latest.current = { open, close };
+    latest.current = { open, close, pick };
   });
   const onOpen = useCallback((item: ReaderItem) => latest.current.open(item), []);
   const onClose = useCallback(() => latest.current.close(), []);
+  const onPick = useCallback(
+    (id: string, isRange: boolean) => latest.current.pick(id, isRange),
+    [],
+  );
 
   const rows = items.map((item, position) => {
     const before = items[position - 1];
@@ -302,8 +354,11 @@ export function ReadingList(props: {
         isOpen={isOpen}
         isCurrent={item.id === currentId}
         heading={heading ? dayHeading(item.publishedAt, locale) : null}
+        isPicking={picked !== null}
+        isPicked={picked?.ids.has(item.id) ?? false}
         onOpen={onOpen}
         onClose={onClose}
+        onPick={onPick}
       />
     );
   });
@@ -322,6 +377,12 @@ export function ReadingList(props: {
 
   return (
     <>
+      {picked && (
+        <SelectionBar
+          selection={picked}
+          allOf={props.everything && "search" in props.everything ? "search" : "list"}
+        />
+      )}
       {items.length === 0 ? (
         <>
           {alone}
@@ -329,7 +390,7 @@ export function ReadingList(props: {
         </>
       ) : mode === "column" ? (
         <div className="grid grid-cols-[minmax(18rem,24rem)_1fr]">
-          <div className="sticky top-(--bar) h-[calc(100dvh-var(--bar))] overflow-y-auto border-border border-r">
+          <div className="sticky top-[calc(var(--bar)+var(--picking,0px))] h-[calc(100dvh-var(--bar)-var(--picking,0px))] overflow-y-auto border-border border-r">
             {list}
           </div>
           <div data-open={openItem ? "" : undefined} className="min-w-0">
@@ -403,10 +464,13 @@ const Entry = memo(function Entry(props: {
   isOpen: boolean;
   isCurrent: boolean;
   heading: string | null;
+  isPicking: boolean;
+  isPicked: boolean;
   onOpen: (item: ReaderItem) => void;
   onClose: () => void;
+  onPick: (id: string, isRange: boolean) => void;
 }) {
-  const { item, feeds, mode, isOpen, isCurrent } = props;
+  const { item, feeds, mode, isOpen, isCurrent, isPicked } = props;
   const inPlace = isOpen && mode !== "column";
   return (
     <>
@@ -432,9 +496,21 @@ const Entry = memo(function Entry(props: {
               ? "rounded-lg ring-2 ring-primary ring-offset-4 ring-offset-background"
               : "shadow-[inset_3px_0_0_var(--primary)]"),
           isOpen && mode === "column" && "bg-accent",
+          isPicked && "bg-primary/10",
           inPlace && mode === "card" && "col-span-full rounded-lg border border-border",
         )}
       >
+        {props.isPicking && (mode === "expanded" || inPlace) && (
+          // In full it has no row to hold the box.
+          <p className="flex items-center gap-2 px-4 pt-4 text-muted-foreground text-sm md:px-8">
+            <PickBox
+              item={item}
+              isPicked={isPicked}
+              onPick={(isRange) => props.onPick(item.id, isRange)}
+            />
+            <span aria-hidden="true">{t.selectArticles}</span>
+          </p>
+        )}
         {mode === "expanded" ? (
           <NearScreen>
             <Article item={item} feeds={feeds} onClose={isOpen ? props.onClose : undefined} />
@@ -442,7 +518,15 @@ const Entry = memo(function Entry(props: {
         ) : inPlace ? (
           <Article item={item} feeds={feeds} onClose={props.onClose} />
         ) : (
-          <Row mode={mode} item={item} feeds={feeds} onOpen={() => props.onOpen(item)} />
+          <Row
+            mode={mode}
+            item={item}
+            feeds={feeds}
+            isPicking={props.isPicking}
+            isPicked={isPicked}
+            onOpen={() => props.onOpen(item)}
+            onPick={(isRange) => props.onPick(item.id, isRange)}
+          />
         )}
       </li>
     </>

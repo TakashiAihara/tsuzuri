@@ -24,13 +24,13 @@ export type Views = Readonly<Record<string, Partial<View>>>;
 
 export const DEFAULT_VIEW: View = { mode: "magazine", sort: "newest", group: "date" };
 
-/** Starred items are listed by date only: the daemon does not rank them. */
-export const sortsOf = (show: Show): readonly Sort[] =>
-  show === "starred" ? SORTS.filter((sort) => sort !== "score") : SORTS;
+/** Starred and tagged items are listed by date only: the daemon does not rank them. */
+export const sortsOf = (scope: Scope, show: Show): readonly Sort[] =>
+  show === "starred" || scope.kind === "tag" ? SORTS.filter((sort) => sort !== "score") : SORTS;
 
 export function viewOf(views: Views, scope: Scope, show: Show = "unread"): View {
   const view = { ...DEFAULT_VIEW, ...views.all, ...views[scopeKey(scope)] };
-  return sortsOf(show).includes(view.sort) ? view : { ...view, sort: DEFAULT_VIEW.sort };
+  return sortsOf(scope, show).includes(view.sort) ? view : { ...view, sort: DEFAULT_VIEW.sort };
 }
 
 export function changeView(views: Views, scope: Scope, change: Partial<View>): Views {

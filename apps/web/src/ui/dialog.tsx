@@ -1,8 +1,8 @@
 import { Dialog as Primitive } from "radix-ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 
 import { cn } from "../cn.ts";
-import { ownKeys } from "../commands.ts";
+import { ownKeys, type Shows } from "../commands.ts";
 
 export function Dialog(props: {
   open: boolean;
@@ -12,15 +12,34 @@ export function Dialog(props: {
   hideTitle?: boolean;
   /** Slides in from the left and fills the height, as a phone's menu. */
   drawer?: boolean;
+  /** Which of the page's keys work in it, by what it shows. */
+  shows?: Shows;
   className?: string;
   children: ReactNode;
 }) {
+  // Opened by a key, so there is no button that the focus goes back to by itself.
+  const before = useRef<Element | null>(null);
+  const wasOpen = useRef(false);
+  if (props.open && !wasOpen.current) before.current = document.activeElement;
+  wasOpen.current = props.open;
   return (
     <Primitive.Root open={props.open} onOpenChange={props.onOpenChange}>
       <Primitive.Portal>
         <Primitive.Overlay className="fixed inset-0 z-40 bg-black/40" />
         <Primitive.Content
-          {...ownKeys(props.drawer ? "subscriptions" : "other")}
+          {...ownKeys(props.shows ?? (props.drawer ? "subscriptions" : "other"))}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (before.current instanceof HTMLElement)
+              before.current.focus({ preventScroll: true });
+          }}
+          onInteractOutside={(event) => {
+            // What it says can be taken back there, and that is no reason to close.
+            const { target } = event;
+            if (target instanceof Element && target.closest("[data-toaster]")) {
+              event.preventDefault();
+            }
+          }}
           aria-describedby={undefined}
           className={cn(
             "fixed z-50 bg-background text-foreground shadow-xl outline-none",

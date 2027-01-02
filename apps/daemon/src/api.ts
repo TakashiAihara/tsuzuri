@@ -1119,6 +1119,19 @@ export function createApi(deps: ApiDeps) {
 
   app.get("/tags", async (c) => c.json({ tags: await listTags(rawSql, DEFAULT_USER_ID) }));
 
+  /**
+   * The tags of these articles as they are now, for a list that is on the
+   * screen already. In the body only because so many ids do not fit an address.
+   */
+  app.post("/tags/of-items", async (c) => {
+    const body = z
+      .strictObject({ ids: itemIdsSchema.max(MAX_TAGGED_AT_ONCE) })
+      .safeParse(await c.req.json().catch(() => undefined));
+    if (!body.success) return c.json({ error: z.treeifyError(body.error) }, 400);
+    const tags = await tagsOfItems(rawSql, DEFAULT_USER_ID, body.data.ids);
+    return c.json({ tags: Object.fromEntries(tags) });
+  });
+
   app.post("/tags", async (c) => {
     const body = z
       .strictObject({ name: tagNameSchema, byModel: z.boolean().default(false) })

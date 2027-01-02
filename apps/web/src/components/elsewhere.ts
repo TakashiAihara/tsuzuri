@@ -20,7 +20,7 @@ export function useElsewhere(
   const { data } = useQuery({ ...itemQuery(openId ?? ""), enabled: isElsewhere });
   return useMemo(() => {
     if (!isElsewhere || !data) return undefined;
-    const { item, readAt, starredAt, sourceIds, imageUrl, asked } = data;
-    return withMarks([{ ...item, readAt, starredAt, sourceIds, imageUrl }], asked, marked)[0];
+    const { item, readAt, starredAt, sourceIds, imageUrl, tags, asked } = data;
+    return withMarks([{ ...item, readAt, starredAt, sourceIds, imageUrl, tags }], asked, marked)[0];
   }, [isElsewhere, data, marked]);
 }

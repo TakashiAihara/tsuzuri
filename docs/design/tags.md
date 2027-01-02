@@ -1,6 +1,6 @@
 # Tags on articles
 
-Status: the storage, the API and the CLI are built. The web UI follows.
+Status: built. How the web UI does it is in [web-ui.md](web-ui.md).
 
 ## Summary
 

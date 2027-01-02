@@ -2,7 +2,7 @@ import { useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 
 import { overlay } from "./data/overlay.ts";
 import { fetchAnew } from "./data/queries.ts";
-import { ALL, type Scope, SHOWS, type Show } from "./reading/scope.ts";
+import { ALL, defaultShow, type Scope, SHOWS, type Show } from "./reading/scope.ts";
 import { isOneOf } from "./reading/view.ts";
 
 /**
@@ -20,6 +20,7 @@ export type ReaderSearch = {
   q?: string | undefined;
   label?: string | undefined;
   feed?: string | undefined;
+  tag?: string | undefined;
 };
 
 export function validateSearch(search: Record<string, unknown>): ReaderSearch {
@@ -28,13 +29,14 @@ export function validateSearch(search: Record<string, unknown>): ReaderSearch {
     return typeof value === "string" && value !== "" ? { [key]: value } : {};
   };
   return {
-    ...(isOneOf(SHOWS, search.show) && search.show !== "unread" ? { show: search.show } : {}),
+    ...(isOneOf(SHOWS, search.show) ? { show: search.show } : {}),
     ...(typeof search.item === "string" && /^[0-9a-f]{64}$/.test(search.item)
       ? { item: search.item }
       : {}),
     ...text("q"),
     ...text("label"),
     ...text("feed"),
+    ...text("tag"),
   };
 }
 
@@ -43,7 +45,8 @@ export function useReaderSearch(): ReaderSearch {
 }
 
 /** The scope a search page is restricted to. */
-export function searchScope({ label, feed }: ReaderSearch): Scope {
+export function searchScope({ label, feed, tag }: ReaderSearch): Scope {
+  if (tag) return { kind: "tag", id: tag };
   if (feed) return { kind: "feed", id: feed };
   if (label) return { kind: "label", label };
   return { kind: "all" };
@@ -51,7 +54,7 @@ export function searchScope({ label, feed }: ReaderSearch): Scope {
 
 /** Where a scope is read. */
 export function scopeLink(scope: Scope, show?: Show) {
-  const search: ReaderSearch = show && show !== "unread" ? { show } : {};
+  const search: ReaderSearch = show && show !== defaultShow(scope) ? { show } : {};
   switch (scope.kind) {
     case "all":
       return { to: "/", search } as const;
@@ -59,6 +62,8 @@ export function scopeLink(scope: Scope, show?: Show) {
       return { to: "/label/$label", params: { label: scope.label }, search } as const;
     case "feed":
       return { to: "/feed/$id", params: { id: scope.id }, search } as const;
+    case "tag":
+      return { to: "/tag/$id", params: { id: scope.id }, search } as const;
   }
 }
 
@@ -72,6 +77,8 @@ export function useCurrentScope(): Scope | null {
       return { kind: "label", label: (params.params as { label: string }).label };
     case "/feed/$id":
       return { kind: "feed", id: (params.params as { id: string }).id };
+    case "/tag/$id":
+      return { kind: "tag", id: (params.params as { id: string }).id };
     default:
       return null;
   }

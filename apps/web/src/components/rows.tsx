@@ -9,7 +9,7 @@ import { locale, t } from "../i18n.ts";
 import { fullDate, shortAge } from "../reading/dates.ts";
 import { feedName } from "../reading/tree.ts";
 import type { Mode } from "../reading/view.ts";
-import { ReadButton, StarButton } from "./Article.tsx";
+import { ReadButton, StarButton, TagNames } from "./Article.tsx";
 
 /** A closed article, in each of the ways a list can look. */
 
@@ -17,6 +17,11 @@ type RowProps = {
   item: ReaderItem;
   feeds: ReadonlyMap<string, Source>;
   onOpen: () => void;
+  /** Some articles are picked, so every row has a box for it. */
+  isPicking: boolean;
+  isPicked: boolean;
+  /** With a range, also everything from the row that was picked last. */
+  onPick: (isRange: boolean) => void;
 };
 
 export function Row({ mode, ...props }: RowProps & { mode: Exclude<Mode, "expanded"> }) {
@@ -26,10 +31,11 @@ export function Row({ mode, ...props }: RowProps & { mode: Exclude<Mode, "expand
 
 const SHAPES = { list: ListRow, magazine: MagazineRow, card: CardRow, column: ColumnRow };
 
-function ListRow({ item, feeds, onOpen }: RowProps) {
+function ListRow(props: RowProps) {
+  const { item, feeds, onOpen } = props;
   return (
-    <Clickable onOpen={onOpen} className="flex h-10 items-center gap-3 px-3 text-sm">
-      <Dot item={item} />
+    <Clickable {...props} className="flex h-10 items-center gap-3 px-3 text-sm">
+      <Dot {...props} />
       <span className="hidden w-36 shrink-0 truncate text-muted-foreground text-xs sm:block">
         {names(item, feeds)}
       </span>
@@ -39,6 +45,9 @@ function ListRow({ item, feeds, onOpen }: RowProps) {
           <span className="ml-2 hidden text-muted-foreground md:inline">{item.summary}</span>
         )}
       </span>
+      <span className="hidden sm:contents">
+        <TagNames item={item} />
+      </span>
       <Others item={item} />
       <Age item={item} />
       <Tools item={item} />
@@ -46,10 +55,11 @@ function ListRow({ item, feeds, onOpen }: RowProps) {
   );
 }
 
-function MagazineRow({ item, feeds, onOpen }: RowProps) {
+function MagazineRow(props: RowProps) {
+  const { item, feeds, onOpen } = props;
   return (
-    <Clickable onOpen={onOpen} className="flex gap-3 px-3 py-3 md:gap-4 md:px-4">
-      <Dot item={item} className="mt-2" />
+    <Clickable {...props} className="flex gap-3 px-3 py-3 md:gap-4 md:px-4">
+      <Dot {...props} className="mt-1" />
       <div className="min-w-0 grow">
         <Title
           item={item}
@@ -70,9 +80,10 @@ function MagazineRow({ item, feeds, onOpen }: RowProps) {
  * it is from under it. An article without one has its first lines there, so
  * that the rows of cards stay even.
  */
-function CardRow({ item, feeds, onOpen }: RowProps) {
+function CardRow(props: RowProps) {
+  const { item, feeds, onOpen } = props;
   return (
-    <Clickable onOpen={onOpen} className="relative flex h-full flex-col overflow-hidden rounded-lg">
+    <Clickable {...props} className="relative flex h-full flex-col overflow-hidden rounded-lg">
       <div className={cn("aspect-[3/2] w-full overflow-hidden", item.readAt && "opacity-60")}>
         <Picture
           item={item}
@@ -85,7 +96,7 @@ function CardRow({ item, feeds, onOpen }: RowProps) {
         />
       </div>
       <div className="flex gap-2 px-1 pt-2 pb-3">
-        <Dot item={item} className="mt-2" />
+        <Dot {...props} className="mt-1" />
         <div className="min-w-0 grow">
           <Title item={item} onOpen={onOpen} className="line-clamp-2 leading-snug" />
           <Meta item={item} feeds={feeds} />
@@ -99,10 +110,11 @@ function CardRow({ item, feeds, onOpen }: RowProps) {
   );
 }
 
-function ColumnRow({ item, feeds, onOpen }: RowProps) {
+function ColumnRow(props: RowProps) {
+  const { item, feeds, onOpen } = props;
   return (
-    <Clickable onOpen={onOpen} className="flex gap-2 px-3 py-2.5 text-sm">
-      <Dot item={item} className="mt-1.5" />
+    <Clickable {...props} className="flex gap-2 px-3 py-2.5 text-sm">
+      <Dot {...props} className="mt-0.5" />
       <div className="min-w-0 grow">
         <Title item={item} onOpen={onOpen} className="line-clamp-2" />
         <Meta item={item} feeds={feeds} />
@@ -116,12 +128,17 @@ function ColumnRow({ item, feeds, onOpen }: RowProps) {
  * A click anywhere on a row opens it. The title inside is a link for whoever
  * does not use a mouse, so the row itself needs no role.
  */
-function Clickable(props: { onOpen: () => void; className: string; children: ReactNode }) {
+function Clickable(props: RowProps & { className: string; children: ReactNode }) {
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the title is the accessible way in
     // biome-ignore lint/a11y/useKeyWithClickEvents: as above
     <div
       onClick={(event) => {
+        if (event.shiftKey && !event.defaultPrevented) {
+          // To the browser this selects the text in between.
+          window.getSelection()?.removeAllRanges();
+          return props.onPick(true);
+        }
         // Not when the mouse was selecting text.
         if (!event.defaultPrevented && !window.getSelection()?.toString()) props.onOpen();
       }}
@@ -153,21 +170,71 @@ function Title(props: { item: ReaderItem; onOpen: () => void; className?: string
   );
 }
 
-function Dot({ item, className }: { item: ReaderItem; className?: string }) {
+/**
+ * Whether it is unread, and under the mouse or while articles are being picked
+ * a box to pick this one.
+ */
+function Dot(props: RowProps & { className?: string }) {
+  const { item, isPicking, isPicked } = props;
   return (
-    <span className={cn("size-1.5 shrink-0 rounded-full", !item.readAt && "bg-primary", className)}>
+    <span className={cn("grid size-4 shrink-0 place-items-center", props.className)}>
+      <span
+        className={cn(
+          "col-start-1 row-start-1 size-1.5 rounded-full",
+          !item.readAt && "bg-primary",
+          isPicking ? "invisible" : "group-hover/row:invisible pointer-coarse:visible!",
+        )}
+      />
       {!item.readAt && <span className="sr-only">{t.show.unread}</span>}
+      <PickBox
+        item={item}
+        isPicked={isPicked}
+        onPick={props.onPick}
+        className={cn(
+          "col-start-1 row-start-1",
+          !isPicking &&
+            "opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 pointer-coarse:hidden",
+        )}
+      />
     </span>
   );
 }
 
-function Meta({ item, feeds }: Omit<RowProps, "onOpen">) {
+export function PickBox(
+  props: Pick<RowProps, "item" | "isPicked" | "onPick"> & { className?: string },
+) {
+  const { item } = props;
+  return (
+    <input
+      type="checkbox"
+      checked={props.isPicked}
+      aria-label={t.selectArticle(item.title ?? item.url)}
+      onClick={(event) => {
+        event.stopPropagation();
+        props.onPick(event.shiftKey);
+        // Space is for reading on, unless someone came here with Tab.
+        if (event.detail > 0) event.currentTarget.blur();
+      }}
+      // The click above says more, namely whether Shift was held.
+      onChange={() => {}}
+      className={cn(
+        "size-4 cursor-pointer accent-primary",
+        // A thumb needs more room than the box.
+        "relative before:absolute before:-inset-2.5",
+        props.className,
+      )}
+    />
+  );
+}
+
+function Meta({ item, feeds }: Pick<RowProps, "item" | "feeds">) {
   return (
     <p className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 text-muted-foreground text-xs">
       <span className="max-w-full truncate">{names(item, feeds)}</span>
       <Age item={item} />
       <Others item={item} />
       {item.exploration && <span>{t.explored}</span>}
+      <TagNames item={item} />
     </p>
   );
 }

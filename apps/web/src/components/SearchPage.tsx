@@ -12,10 +12,11 @@ import {
   sourcesQuery,
   unreadQuery,
 } from "../data/queries.ts";
+import { clearSelection } from "../data/selection.ts";
 import { views } from "../data/settings.ts";
 import { useStore } from "../data/store.ts";
 import { t } from "../i18n.ts";
-import { ALL } from "../reading/scope.ts";
+import { ALL, scopeKey, scopeParams } from "../reading/scope.ts";
 import { changeView, viewOf } from "../reading/view.ts";
 import { Button } from "../ui/button.tsx";
 import { useElsewhere } from "./elsewhere.ts";
@@ -53,6 +54,8 @@ export function SearchPage() {
       input.current?.select();
     },
     refresh: () => {
+      // What was picked may not be among the new results.
+      clearSelection();
       refetch();
       queryClient.invalidateQueries(sourcesQuery);
       queryClient.invalidateQueries(unreadQuery);
@@ -97,7 +100,9 @@ export function SearchPage() {
       {scope.kind !== "all" && (
         <p className="flex items-center gap-2 px-4 pt-2 text-muted-foreground text-sm">
           {t.searchIn(scopeName)}
-          <Button onClick={() => changeSearch({ label: undefined, feed: undefined })}>
+          <Button
+            onClick={() => changeSearch({ label: undefined, feed: undefined, tag: undefined })}
+          >
             {t.searchEverywhere}
           </Button>
         </p>
@@ -113,7 +118,7 @@ export function SearchPage() {
         isFetching && <p className="p-10 text-center text-muted-foreground text-sm">{t.loading}</p>
       ) : (
         <ReadingList
-          key={q}
+          key={`${scopeKey(scope)} ${q}`}
           items={items}
           elsewhere={elsewhere}
           feeds={feeds}
@@ -122,6 +127,7 @@ export function SearchPage() {
           headings={false}
           hasMore={false}
           loadMore={async () => items}
+          everything={{ search: { q, ...scopeParams(scope) }, until: data.asOf }}
           markBeyond={(item, side) => markItems(beyond(items, item, side))}
           empty={<p className="p-10 text-center text-muted-foreground text-sm">{t.noMatches(q)}</p>}
         />

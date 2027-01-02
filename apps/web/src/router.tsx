@@ -45,6 +45,14 @@ const feed = createRoute({
   },
 });
 
+const tag = createRoute({
+  getParentRoute: () => root,
+  path: "/tag/$id",
+  component: function TagPage() {
+    return <Reader scope={{ kind: "tag", id: tag.useParams().id }} />;
+  },
+});
+
 const search = createRoute({
   getParentRoute: () => root,
   path: "/search",
@@ -67,7 +75,7 @@ function isNewPage() {
   };
 }
 
-const routeTree = root.addChildren([all, label, feed, search]);
+const routeTree = root.addChildren([all, label, feed, tag, search]);
 
 export const createAppRouter = () =>
   createRouter({

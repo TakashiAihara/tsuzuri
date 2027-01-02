@@ -285,6 +285,8 @@ tsuzuri untag rust --all --label News
 tsuzuri read --tag rust                        # read or not
 ```
 
+In the web UI, `T` tags the article you are on, `X` and `Shift+S` pick several or the whole list first, and `Z` takes the last change back.
+
 A name nobody has used makes the tag. Case and width do not matter for finding one, and it is shown the way you typed it first. A tag goes on the article you name and not on the other reports of its story, like a star.
 
 ```bash
