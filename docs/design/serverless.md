@@ -133,10 +133,11 @@ The image is not published anywhere: Cloud Build makes it from the source.
 
 The old daemon is stopped before the first round, which fills Neon from R2. What `tsuzuri doctor` counts and what a few searches find is compared with the old installation. Fetching runs on one side only at any time. Going back is starting the old daemon again: the record is in the same bucket.
 
-Two things would have failed on the real services and were found by imitating them:
+Three things would have failed on the real services and were found by imitating them:
 
 - The connection string Neon hands out has `channel_binding=require`, which postgres.js sends to the server as a setting, and the server refuses it. tsuzuri takes it out and checks the server's certificate instead.
 - Cloud Run stops the process between requests, and Neon closes its connections when it goes to sleep after five minutes. With the process stopped and its connections closed, the first request after that failed every time. The daemon now waits 50 ms after a quiet minute, which is enough to notice.
+- Bun hangs up on a request after 10 seconds without a byte. A rebuild answers when it is done, so its caller saw an error while it went on, and on Cloud Run it would then have stood still. The limit is off now.
 
 ## Decisions
 

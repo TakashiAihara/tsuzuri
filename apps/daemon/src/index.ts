@@ -83,6 +83,9 @@ app.get("/", (c) => c.redirect("/ui/"));
 const server = Bun.serve({
   hostname: config.HOST,
   port: config.PORT,
+  // Bun hangs up after 10 seconds without a byte, and a rebuild, a fetch of
+  // everything or an enrichment run answers only when it is done.
+  idleTimeout: 0,
   fetch: afterQuiet(app.fetch),
 });
 

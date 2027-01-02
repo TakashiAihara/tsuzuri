@@ -20,6 +20,11 @@ case "$*" in
   "projects describe"*) echo 42 ;;
   "projects get-ancestors"*) printf 'project\\n%s' "$ORGANIZATION" ;;
   "iap settings set"*) cat "$4" > "$DIR/iap" ;;
+  "iap settings get"*) echo "$SIGN_IN" ;;
+  "run services list"*) [ -z "$EXISTS" ] || printf 'other\tus-east1\ntsuzuri\t%s\n' "$EXISTS" ;;
+  "run jobs executions list"*) [ -e "$DIR/asked" ] || echo "$RUNNING"; touch "$DIR/asked" ;;
+  "auth print-access-token") echo access-token ;;
+  "secrets versions list"*state=ENABLED*) [ -z "$EXISTS" ] || echo 2 ;;
   "secrets versions list"*) echo 2; echo 1 ;;
   *--format=value\\(status.url\\)*) echo https://tsuzuri.example.com ;;
   *" describe "*) [ -n "$EXISTS" ] ;;
@@ -27,20 +32,33 @@ case "$*" in
 esac
 `;
 
-const SETTINGS = `
-# a comment
-TSUZURI_STORAGE=s3://news
-AWS_ENDPOINT_URL_S3=https://account.example.com
-EMBEDDING_PROVIDER=openai-compatible
-FETCH_SECRET_SHOP_ORIGIN=https://api.example.com
+/** Stands in for the one request that gcloud has no command for. */
+const CURL = `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$DIR/calls"
+cat > "$DIR/header"
 `;
+
+// As people write such files.
+const SETTINGS = [
+  "# a comment",
+  "TSUZURI_STORAGE=s3://news",
+  "export AWS_ENDPOINT_URL_S3 = 'https://account.example.com'  ",
+  '  EMBEDDING_PROVIDER="openai-compatible" # on Workers AI\r',
+  "CHAT_PROVIDER=none # later",
+  "CHAT_MODEL=",
+  'USER_AGENT=me "the reader" \\o/',
+  "FETCH_SECRET_SHOP_ORIGIN=https://api.example.com/#x",
+  "",
+].join("\n");
 
 let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "tsuzuri-cloud-run-"));
   await mkdir(join(dir, "bin"));
-  await writeFile(join(dir, "bin/gcloud"), GCLOUD);
-  await chmod(join(dir, "bin/gcloud"), 0o755);
+  for (const [name, text] of Object.entries({ gcloud: GCLOUD, curl: CURL })) {
+    await writeFile(join(dir, "bin", name), text);
+    await chmod(join(dir, "bin", name), 0o755);
+  }
 });
 afterEach(() => rm(dir, { recursive: true, force: true }));
 
@@ -61,6 +79,9 @@ async function run(
         DIR: dir,
         EXISTS: "",
         ORGANIZATION: "",
+        ROUND_FAILS: "",
+        RUNNING: "",
+        SIGN_IN: "",
         RETRY_SECONDS: "0",
         ...env,
       },
@@ -78,7 +99,9 @@ async function run(
 const KEYS = ["postgres://db-key", "r2-id", "r2-key", "model-key", "shop-key"];
 
 test("sets up an empty project without showing a key to anyone", async () => {
-  const result = await run([...KEYS, "y", "client-id", "client-key", ""].join("\n"));
+  const result = await run(
+    [...KEYS, "y", "1.apps.googleusercontent.com", "client-key", ""].join("\n"),
+  );
 
   expect(result.output).toContain("https://tsuzuri.example.com/ui/");
   expect(result.code).toBe(0);
@@ -95,9 +118,18 @@ test("sets up an empty project without showing a key to anyone", async () => {
       "EMBEDDING_API_KEY=tsuzuri-EMBEDDING_API_KEY:latest," +
       "FETCH_SECRET_SHOP=tsuzuri-FETCH_SECRET_SHOP:latest",
   );
-  expect(await result.read("settings")).toBe(
-    `${SETTINGS.split("\n").slice(2).join("\n")}AWS_REGION=auto\nLOOPS_ENABLED=false\n`,
-  );
+  expect(Bun.YAML.parse(await result.read("settings"))).toEqual({
+    TSUZURI_STORAGE: "s3://news",
+    AWS_ENDPOINT_URL_S3: "https://account.example.com",
+    EMBEDDING_PROVIDER: "openai-compatible",
+    CHAT_PROVIDER: "none",
+    USER_AGENT: 'me "the reader" \\o/',
+    FETCH_SECRET_SHOP_ORIGIN: "https://api.example.com/#x",
+    AWS_REGION: "auto",
+    LOOPS_ENABLED: "false",
+  });
+  expect(await result.read("header")).toBe("Authorization: Bearer access-token\n");
+  expect(result.calls).not.toContain("Bearer");
   // Nobody is let in before the sign-in is there.
   expect(result.calls).not.toContain(" --allow-unauthenticated");
   expect(result.calls).toMatch(/run deploy tsuzuri .*--no-allow-unauthenticated --iap/);
@@ -123,20 +155,66 @@ test("a first round that fails is for the person to judge", async () => {
 });
 
 test("an update asks for nothing and leaves the schedule alone", async () => {
-  const result = await run("", { env: { EXISTS: "1", ORGANIZATION: "organization" } });
+  const result = await run("", { env: { EXISTS: "us-west1", ORGANIZATION: "organization" } });
   expect(result.output).toContain("Done.");
   expect(result.code).toBe(0);
   expect(result.calls).toContain("builds submit");
-  expect(result.calls).not.toMatch(/ create|versions|jobs execute|iap settings/);
+  expect(result.calls).not.toMatch(/ create|versions add|destroy|jobs execute|iap settings set/);
 });
 
-test("a replaced key takes the old ones away", async () => {
-  const result = await run("new-key\n", {
-    args: ["--replace-secret", "AWS_SECRET_ACCESS_KEY"],
-    env: { EXISTS: "1", ORGANIZATION: "organization" },
+test("an update stays in the region that was chosen", async () => {
+  const env = { EXISTS: "europe-west4", ORGANIZATION: "organization" };
+  const result = await run("", { env });
+  expect(result.code).toBe(0);
+  expect(result.calls).toContain("run deploy tsuzuri --region=europe-west4");
+  expect(result.calls).not.toContain("us-west1");
+
+  const moved = await run("", { env, args: ["--region", "us-west1"] });
+  expect(moved.code).toBe(1);
+  expect(moved.output).toContain("in europe-west4 already");
+});
+
+test("waits for a first round that is still running", async () => {
+  const env = { RUNNING: "1", ORGANIZATION: "organization" };
+  const result = await run([...KEYS, "y", ""].join("\n"), { env });
+  expect(result.code).toBe(0);
+  expect(result.output).toContain("A round is running");
+  expect(result.calls.match(/executions list/g)).toHaveLength(2);
+  expect(result.calls.match(/jobs execute /g)).toHaveLength(1);
+});
+
+test("a sign-in page with a wrong key can be given another one", async () => {
+  const env = { EXISTS: "us-west1", SIGN_IN: "1.apps.googleusercontent.com" };
+  expect((await run("", { env })).calls).not.toContain("iap settings set");
+
+  const mistyped = await run("client-key\n\n", { env, args: ["--new-sign-in"] });
+  expect(mistyped.code).toBe(1);
+  const result = await run("2.apps.googleusercontent.com\n new-key \n", {
+    env,
+    args: ["--new-sign-in"],
   });
   expect(result.code).toBe(0);
-  expect(await result.read("key-0")).toBe("new-key");
+  expect(await result.read("iap")).toContain('clientSecret: "new-key"');
+});
+
+test.each([
+  ["pooled", "postgres://u:hidden@ep-1-pooler.us-west-2.aws.neon.tech/db"],
+  ["inside a command", "psql 'postgres://u:hidden@ep-1.us-west-2.aws.neon.tech/db'"],
+])("does not store a connection string that is %s", async (_, url) => {
+  const result = await run(`${url}\n`);
+  expect(result.code).toBe(1);
+  expect(result.calls).not.toContain("versions add");
+  expect(result.output).not.toContain("hidden");
+});
+
+test("keys that belong together are replaced together, and the old ones destroyed", async () => {
+  const result = await run("new-id\n new-key \n", {
+    args: ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"].flatMap((n) => ["--replace-secret", n]),
+    env: { EXISTS: "us-west1", ORGANIZATION: "organization" },
+  });
+  expect(result.code).toBe(0);
+  expect(await result.read("key-0")).toBe("new-id");
+  expect(await result.read("key-1")).toBe("new-key");
   expect(result.calls).toContain(
     "secrets versions destroy 1 --secret=tsuzuri-AWS_SECRET_ACCESS_KEY",
   );
@@ -144,12 +222,17 @@ test("a replaced key takes the old ones away", async () => {
 });
 
 test.each([
-  ["a key", `${SETTINGS}DATABASE_URL=postgres://x\n`, "take DATABASE_URL out"],
+  ["a key", `${SETTINGS}DATABASE_URL = hidden\n`, "take DATABASE_URL out"],
+  ["a key nothing uses yet", `${SETTINGS}CHAT_API_KEY=hidden\n`, "take CHAT_API_KEY out"],
+  ["a key for no site", `${SETTINGS}FETCH_SECRET_X=hidden\n`, "take FETCH_SECRET_X out"],
   ["a setting that is fixed here", `${SETTINGS}LOOPS_ENABLED=true\n`, "take LOOPS_ENABLED out"],
-  ["no storage", "AWS_ENDPOINT_URL_S3=https://x\n", "TSUZURI_STORAGE"],
+  ["a line that says nothing", `${SETTINGS}hidden\n`, "line 9 of"],
+  ["the same setting twice", `${SETTINGS}TSUZURI_STORAGE=s3://b\n`, "twice"],
+  ["a directory for storage", "TSUZURI_STORAGE=file://./data\n", "TSUZURI_STORAGE=s3://"],
 ])("refuses a file with %s before it touches the project", async (_, settings, message) => {
   const result = await run("", { settings });
   expect(result.code).toBe(1);
   expect(result.output).toContain(message);
+  expect(result.output).not.toContain("hidden");
   expect(result.calls).toBe("");
 });

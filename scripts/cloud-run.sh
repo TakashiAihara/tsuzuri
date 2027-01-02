@@ -6,6 +6,7 @@
 #
 #   scripts/cloud-run.sh [--project ID] [--region REGION] cloud-run.env
 #   scripts/cloud-run.sh --replace-secret DATABASE_URL cloud-run.env
+#   scripts/cloud-run.sh --new-sign-in cloud-run.env
 #
 # docs/cloud-run.md says what has to exist before, and what goes in the file.
 #
@@ -18,14 +19,16 @@ say() { printf '\n== %s\n' "$*" >&2; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 project=""
-region=us-west1
-replace=""
+region=""
+replace=()
+new_sign_in=false
 settings=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --project) project=${2:?--project needs an id}; shift 2 ;;
     --region) region=${2:?--region needs a name}; shift 2 ;;
-    --replace-secret) replace=${2:?--replace-secret needs a name}; shift 2 ;;
+    --replace-secret) replace+=("${2:?--replace-secret needs a name}"); shift 2 ;;
+    --new-sign-in) new_sign_in=true; shift ;;
     -*) fail "unknown option $1" ;;
     *) settings=$1; shift ;;
   esac
@@ -35,38 +38,75 @@ done
 
 # ---- The settings ----------------------------------------------------------
 
-setting() { sed -n "s/^$1=//p" "$settings" | tail -1 | sed "s/^[\"']//; s/[\"']\$//"; }
-is_on() { local value; value=$(setting "$1"); [ -n "$value" ] && [ "$value" != none ]; }
-
-[ -n "$(setting TSUZURI_STORAGE)" ] || fail "TSUZURI_STORAGE=s3://<bucket> is missing in $settings"
-[ -n "$(setting AWS_ENDPOINT_URL_S3)" ] || fail "AWS_ENDPOINT_URL_S3 is missing in $settings"
-
-keys=(DATABASE_URL AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY)
-is_on EMBEDDING_PROVIDER && keys+=(EMBEDDING_API_KEY)
-is_on CHAT_PROVIDER && keys+=(CHAT_API_KEY)
-# A key for a rule is announced by the site it is for.
-while read -r name; do keys+=("$name"); done \
-  < <(sed -n 's/^\(FETCH_SECRET_[A-Z0-9_]*\)_ORIGIN=.*/\1/p' "$settings")
-
-for key in "${keys[@]}"; do
-  ! grep -q "^$key=" "$settings" || fail "take $key out of $settings: keys are asked for, not read from a file"
-done
-# These are what makes it run here at all.
-for fixed in LOOPS_ENABLED SPOOL_ENABLED HOST PORT; do
-  ! grep -q "^$fixed=" "$settings" || fail "take $fixed out of $settings: it has one right value here"
-done
-if [ -n "$replace" ]; then
-  [[ " ${keys[*]} " == *" $replace "* ]] || fail "$replace is none of: ${keys[*]}"
-fi
-
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-{
-  # gcloud takes the file as it is, but not a line that says nothing.
-  grep -E '^[A-Z]' "$settings"
-  grep -q '^AWS_REGION=' "$settings" || echo 'AWS_REGION=auto'
-  echo 'LOOPS_ENABLED=false'
-} > "$work/settings.env"
+
+# Read once, here, into the form gcloud takes literally, so that what is checked
+# is what is sent. A line that is not understood is named by its number, since it
+# may hold a key.
+names=" "
+tab=$(printf '\t')
+number_of_line=0
+while IFS= read -r line || [ -n "$line" ]; do
+  number_of_line=$((number_of_line + 1))
+  line=${line%$'\r'}
+  line=${line#"${line%%[! $tab]*}"}
+  case "$line" in '' | '#'*) continue ;; esac
+  [[ $line =~ ^(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=[[:space:]]*(.*)$ ]] ||
+    fail "line $number_of_line of $settings is not NAME=value"
+  name=${BASH_REMATCH[2]}
+  value=${BASH_REMATCH[3]}
+  case "$value" in
+    \"*\"* | \'*\'*)
+      quote=${value:0:1}
+      value=${value:1}
+      value=${value%%"$quote"*} ;;
+    '#'*) value="" ;;
+    *)
+      value=${value%%[ $tab]#*}
+      value=${value%"${value##*[! $tab]}"} ;;
+  esac
+  case "$name" in
+    FETCH_SECRET_*_ORIGIN) ;;
+    DATABASE_URL | *_API_KEY | AWS_*KEY* | AWS_SESSION_TOKEN | FETCH_SECRET_*)
+      fail "take $name out of $settings: keys are asked for, not read from a file" ;;
+    LOOPS_ENABLED | SPOOL_ENABLED | HOST | PORT)
+      fail "take $name out of $settings: it has one right value here" ;;
+  esac
+  case "$names" in *" $name "*) fail "$name is in $settings twice" ;; esac
+  # An empty line in .env.example's style means the default.
+  [ -n "$value" ] || continue
+  names="$names$name "
+  value=${value//\\/\\\\}
+  printf '%s: "%s"\n' "$name" "${value//\"/\\\"}" >> "$work/settings.yaml"
+done < "$settings"
+touch "$work/settings.yaml"
+
+setting() { sed -n "s/^$1: \"\(.*\)\"\$/\1/p" "$work/settings.yaml"; }
+is_on() { case "$(setting "$1")" in '' | none) return 1 ;; esac; }
+
+case "$(setting TSUZURI_STORAGE)" in
+  s3://?*) ;;
+  *) fail "$settings has to say TSUZURI_STORAGE=s3://<bucket>" ;;
+esac
+[ -n "$(setting AWS_ENDPOINT_URL_S3)" ] || fail "AWS_ENDPOINT_URL_S3 is missing in $settings"
+[ -n "$(setting AWS_REGION)" ] || echo 'AWS_REGION: "auto"' >> "$work/settings.yaml"
+echo 'LOOPS_ENABLED: "false"' >> "$work/settings.yaml"
+
+# A round may take its time once to fetch and twice to load, and then a moment.
+round_seconds=$(setting ROUND_MAX_SECONDS)
+round_seconds=${round_seconds:-300}
+case "$round_seconds" in *[!0-9]*) fail "ROUND_MAX_SECONDS is a number of seconds" ;; esac
+
+keys=(DATABASE_URL AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY)
+! is_on EMBEDDING_PROVIDER || keys+=(EMBEDDING_API_KEY)
+! is_on CHAT_PROVIDER || keys+=(CHAT_API_KEY)
+# A key for a rule is announced by the site it is for.
+while read -r name; do keys+=("$name"); done \
+  < <(sed -n 's/^\(FETCH_SECRET_[A-Za-z0-9_]*\)_ORIGIN: .*/\1/p' "$work/settings.yaml")
+for name in ${replace[@]+"${replace[@]}"}; do
+  case " ${keys[*]} " in *" $name "*) ;; *) fail "$name is none of: ${keys[*]}" ;; esac
+done
 
 # ---- The project -----------------------------------------------------------
 
@@ -76,11 +116,32 @@ account=$(gcloud config get-value account 2>/dev/null)
 [ -n "$project" ] || fail "name the project: --project ID"
 export CLOUDSDK_CORE_PROJECT=$project CLOUDSDK_CORE_DISABLE_PROMPTS=1
 
-say "Project $project, region $region, as $account"
+say "Project $project, as $account"
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com \
   artifactregistry.googleapis.com cloudscheduler.googleapis.com \
   secretmanager.googleapis.com iap.googleapis.com iamcredentials.googleapis.com \
   cloudresourcemanager.googleapis.com
+
+# An API that was just turned on, a new account and a change of who may do what
+# take a moment to be known everywhere.
+patiently() {
+  local try
+  for try in 1 2 3 4 5 6 7 8; do
+    "$@" >/dev/null 2>"$work/error" && return
+    sleep "${RETRY_SECONDS:-15}"
+  done
+  cat "$work/error" >&2
+  fail "gave up after $try tries: ${*:1:5} ..."
+}
+# Two installations on one bucket would undo each other's work, so a region that
+# was chosen once stays.
+patiently gcloud run services list
+installed=$(gcloud run services list --format='value(metadata.name,region)' |
+  awk '$1 == "tsuzuri" { print $2; exit }')
+region=${region:-${installed:-us-west1}}
+[ -z "$installed" ] || [ "$installed" = "$region" ] || fail "tsuzuri is in $installed already"
+say "Region $region"
+
 number=$(gcloud projects describe "$project" --format='value(projectNumber)')
 
 # One identity runs the code and starts it, one builds it, and one is what the
@@ -93,19 +154,16 @@ for email in "$runner" "$builder" "$client"; do
     gcloud iam service-accounts create "${email%%@*}" --display-name="${email%%@*}"
 done
 
-# A new account, like any change of who may do what, takes a moment to be known
-# everywhere.
-patiently() {
-  local try
-  for try in 1 2 3 4 5 6 7 8; do
-    "$@" >/dev/null 2>"$work/error" && return
-    sleep "${RETRY_SECONDS:-15}"
-  done
-  cat "$work/error" >&2
-  fail "gave up after $try tries: ${*:1:5} ..."
-}
 grant() { patiently gcloud projects add-iam-policy-binding "$project" --condition=None --member="$1" --role="$2"; }
 grant "serviceAccount:$builder" roles/cloudbuild.builds.builder
+# What IAP calls the service as. gcloud makes it only in its beta commands, which
+# are not installed everywhere, so this asks the API. The token is no argument.
+iap_agent() {
+  { printf 'Authorization: Bearer '; gcloud auth print-access-token; } |
+    curl -fsS -X POST -H @- -H 'Content-Length: 0' \
+      "https://serviceusage.googleapis.com/v1beta1/projects/$number/services/iap.googleapis.com:generateServiceIdentity"
+}
+patiently iap_agent
 # An owner does not have these two by being the owner.
 grant "user:$account" roles/iap.admin
 grant "user:$account" roles/iap.settingsAdmin
@@ -115,14 +173,26 @@ grant "user:$account" roles/iap.settingsAdmin
 say "Keys"
 for key in "${keys[@]}"; do
   secret=tsuzuri-$key
-  exists=true
-  gcloud secrets describe "$secret" >/dev/null 2>&1 || exists=false
-  if [ "$exists" = false ] || [ "$key" = "$replace" ]; then
+  gcloud secrets describe "$secret" >/dev/null 2>&1 ||
+    gcloud secrets create "$secret" --replication-policy=automatic
+  stored=$(gcloud secrets versions list "$secret" --filter='state=ENABLED' --format='value(name)' --limit=1)
+  case " ${replace[*]-} " in *" $key "*) stored="" ;; esac
+  if [ -z "$stored" ]; then
     printf '%s (not shown): ' "$key" >&2
     IFS= read -rs value || true
     printf '\n' >&2
+    # What came along with the key from where it was copied.
+    value=${value//[[:space:]]/}
     [ -n "$value" ] || fail "$key is empty"
-    [ "$exists" = true ] || gcloud secrets create "$secret" --replication-policy=automatic
+    if [ "$key" = DATABASE_URL ]; then
+      case "$value" in
+        postgres://* | postgresql://*) ;;
+        *) fail "DATABASE_URL has to start with postgres:// or postgresql://, with nothing around it" ;;
+      esac
+      case "$value" in
+        *-pooler.*) fail "this is Neon's pooled connection; copy the one with connection pooling off" ;;
+      esac
+    fi
     # printf is part of the shell, so the key is no argument of any process.
     printf '%s' "$value" | gcloud secrets versions add "$secret" --data-file=-
     unset value
@@ -160,16 +230,21 @@ images: ["$image"]
 options:
   logging: CLOUD_LOGGING_ONLY
 YAML
-gcloud builds submit . --config="$work/build.yaml" \
-  --service-account="projects/$project/serviceAccounts/$builder"
+build() {
+  gcloud builds submit . --config="$work/build.yaml" \
+    --service-account="projects/$project/serviceAccounts/$builder"
+}
+# The identity may be a minute old, and not known everywhere yet.
+build || { sleep "${RETRY_SECONDS:-60}"; build; }
 
 # ---- The rounds ------------------------------------------------------------
 
 say "Job"
 gcloud run jobs deploy tsuzuri-round --region="$region" --image="$image" \
   --command=bun --args=run,apps/daemon/src/round.ts \
-  --env-vars-file="$work/settings.env" --set-secrets="$secrets" \
-  --service-account="$runner" --cpu=1 --memory=512Mi --max-retries=0 --task-timeout=15m
+  --env-vars-file="$work/settings.yaml" --set-secrets="$secrets" \
+  --service-account="$runner" --cpu=1 --memory=512Mi --max-retries=0 \
+  --task-timeout="$((round_seconds * 2 + 300))s"
 
 first=false
 gcloud run services describe tsuzuri --region="$region" >/dev/null 2>&1 || first=true
@@ -183,6 +258,13 @@ TEXT
   printf 'Is no other tsuzuri running on it? [y/N] ' >&2
   read -r answer || true
   [ "$answer" = y ] || fail "nothing has been started; run this again when it is stopped"
+  # One that is still at it, because this was stopped while it waited, goes on by
+  # itself. A second would end at once and look like a first round that is done.
+  while gcloud run jobs executions list --job=tsuzuri-round --region="$region" \
+    --format='value(status.runningCount)' | grep -q '[1-9]'; do
+    echo 'A round is running. Waiting for it to end.' >&2
+    sleep "${RETRY_SECONDS:-60}"
+  done
   if ! gcloud run jobs execute tsuzuri-round --region="$region" --wait \
     --update-env-vars=ROUND_MAX_SECONDS=1800 --task-timeout=2h; then
     # Not always a reason to stop: a model that has answered enough for a day
@@ -194,7 +276,7 @@ The first round ended with an error. Its log says with which:
 TEXT
     printf 'Go on without it? [y/N] ' >&2
     read -r answer || true
-    [ "$answer" = y ] || fail "start this again when it is solved; it goes on from here"
+    [ "$answer" = y ] || fail "start this again when it is solved; for a wrong key, with --replace-secret <NAME>"
   fi
 fi
 
@@ -203,8 +285,8 @@ fi
 # Google asks a project that belongs to no organization for a sign-in page of its
 # own, which can only be made in the console.
 organization=$(gcloud projects get-ancestors "$project" --format='value(type)' | grep -x organization || true)
-if [ -z "$organization" ] &&
-  [ -z "$(gcloud iap settings get --project="$project" --format='value(accessSettings.oauthSettings.clientId)')" ]; then
+client_id=$(gcloud iap settings get --project="$project" --format='value(accessSettings.oauthSettings.clientId)')
+if [ "$new_sign_in" = true ] || { [ -z "$organization" ] && [ -z "$client_id" ]; }; then
   say "Sign-in page"
   cat >&2 <<TEXT
 Three things to do once in the browser:
@@ -222,7 +304,13 @@ TEXT
   printf 'Client secret (not shown): ' >&2
   IFS= read -rs client_secret || true
   printf '\n' >&2
-  [ -n "$client_id" ] && [ -n "$client_secret" ] || fail "both are needed; run this again to continue here"
+  client_id=${client_id//[[:space:]]/}
+  client_secret=${client_secret//[[:space:]]/}
+  case "$client_id" in
+    *.apps.googleusercontent.com) ;;
+    *) fail "a client ID ends in .apps.googleusercontent.com; start this again to continue here" ;;
+  esac
+  [ -n "$client_secret" ] || fail "the secret is needed as well; start this again to continue here"
   (umask 077; printf 'accessSettings:\n  oauthSettings:\n    clientId: "%s"\n    clientSecret: "%s"\n' \
     "$client_id" "$client_secret" > "$work/iap.yaml")
   unset client_secret
@@ -232,8 +320,9 @@ fi
 say "Service"
 # One instance at most, because the subscription list is kept in its memory.
 gcloud run deploy tsuzuri --region="$region" --image="$image" --port=8787 \
-  --env-vars-file="$work/settings.env" --set-secrets="$secrets" \
+  --env-vars-file="$work/settings.yaml" --set-secrets="$secrets" \
   --service-account="$runner" --cpu=1 --memory=512Mi --min-instances=0 --max-instances=1 \
+  --timeout=15m \
   --no-allow-unauthenticated --iap
 # deploy does this as well, but gives up when the project is new to IAP.
 patiently gcloud run services add-iam-policy-binding tsuzuri --region="$region" \
@@ -262,6 +351,9 @@ cat >&2 <<TEXT
 Done. In a browser:
 
   $url/ui/
+
+If Google says there that the client is invalid, the ID or the secret was not
+right: start this again with --new-sign-in.
 
 For the CLI and the MCP server, where gcloud is signed in as $account:
 
