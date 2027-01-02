@@ -16,7 +16,7 @@ import {
 import { createDeadline } from "./deadline.ts";
 import type { Fetcher } from "./fetcher.ts";
 import { normalizeFetched } from "./normalize-fetched.ts";
-import { registry } from "./registry.ts";
+import { registry, sourceFetch } from "./registry.ts";
 
 /** A subscription as the caller passes it in: what fetching it takes. */
 export type CollectorSubscription = {
@@ -398,7 +398,7 @@ export function createCollector(deps: CollectorDeps) {
             lastModified: prev.lastModified,
             contentHash: prev.contentHash,
           },
-          fetch: (url, init) => deps.fetcher(url, { ...init, deadline }),
+          fetch: sourceFetch(sub.kind, deps.fetcher, deadline),
           signal,
         });
         return { kind: "done", result };

@@ -39,7 +39,7 @@ export type CompiledFields<Row> = {
    * titles or dates is worse than a fetch that failed: it cannot be put right
    * later. A field may be missing in some rows, never in all of them.
    */
-  misfit: (items: RawItem[], fetchedAt: Date) => string | null;
+  misfit: (items: RawItem[], fetchedAt: Date, baseUrl: string) => string | null;
 };
 
 const KEYS = {
@@ -85,7 +85,7 @@ export function compileFields<Row>(
       return filled as RawItem;
     },
 
-    misfit(items, fetchedAt) {
+    misfit(items, fetchedAt, baseUrl) {
       if (items.length === 0) return null;
       for (const { field, rule } of compiled) {
         if (!NEEDED.includes(field)) continue;
@@ -97,7 +97,8 @@ export function compileFields<Row>(
         }
         // What is after the "#" is not part of an article's identity, so a page
         // whose rows only link into itself would be stored as one article.
-        if (field === "url" && values.length > 1 && new Set(values.map(identityOf)).size === 1) {
+        const identities = () => new Set(values.map((value) => identityOf(value, baseUrl)));
+        if (field === "url" && values.length > 1 && identities().size === 1) {
           return `${where} found the same page in all ${values.length} rows, "${example.slice(0, 80)}"`;
         }
         if (field === "publishedAt" && values.every((v) => !readDate(v, rule, fetchedAt))) {
@@ -115,9 +116,9 @@ export function compileFields<Row>(
   };
 }
 
-/** The URL as far as it tells articles apart, whether or not it is absolute. */
-function identityOf(url: string): string {
-  return canonicalUrl(url) ?? (url.split("#", 1)[0] as string);
+/** The URL as far as it tells articles apart. */
+function identityOf(url: string, baseUrl: string): string {
+  return URL.canParse(url, baseUrl) ? (canonicalUrl(new URL(url, baseUrl).href) ?? url) : url;
 }
 
 function readDate(value: string, rule: FieldRule, now: Date): Date | null {
@@ -201,7 +202,9 @@ function compileOrigin<Row>(
  * A value as it goes into an address after `before`. As it is, "C# 13" and
  * "C# 14" would both end at the "#", and be the same article.
  */
-function forAddress(value: string, before: string): string {
+function forAddress(written: string, before: string): string {
+  // Half an emoji, as in a title cut to a length, cannot be written in one.
+  const value = written.toWellFormed();
   if (before.includes("?")) return encodeURIComponent(value);
   // An address itself, or the path of one.
   if (before === "" || value.startsWith("/")) return value;

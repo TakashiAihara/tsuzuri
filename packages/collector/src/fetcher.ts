@@ -2,6 +2,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { createDeadline, type Deadline } from "./deadline.ts";
 import { checkFetchTarget } from "./fetch-target.ts";
+import { readBody } from "./read-body.ts";
+import {
+  ALLOW_ALL,
+  parseRobots,
+  productToken,
+  ROBOTS_MAX_BYTES,
+  type RobotsRules,
+} from "./robots.ts";
 
 /**
  * The HTTP client every source is given.
@@ -36,7 +44,28 @@ export class BlockedTargetError extends Error {
   }
 }
 
+/** The site's robots.txt asks crawlers to leave the page alone. */
+export class RobotsDisallowedError extends Error {
+  constructor(url: string, token: string) {
+    const { origin, pathname } = new URL(url);
+    super(`${origin}/robots.txt does not allow ${token} to fetch ${pathname}`);
+    this.name = "RobotsDisallowedError";
+  }
+}
+
+/** How long what a robots.txt said is believed. RFC 9309 allows a day at most. */
+const ROBOTS_TTL_MS = 24 * 60 * 60 * 1000;
+/** A robots.txt that could not be read is asked for again sooner. */
+const ROBOTS_RETRY_MS = 5 * 60 * 1000;
+/**
+ * The longest crawl-delay that is kept to. A page is read once an hour or so
+ * anyway; what a longer wait would hold up is every other subscription.
+ */
+const MAX_CRAWL_DELAY_MS = 30_000;
+
 export type FetcherInit = RequestInit & {
+  /** Ask the robots.txt of every site on the way first, and keep to it. */
+  robots?: boolean;
   /** The caller's own time limit, held while the request waits for its turn. */
   deadline?: Deadline;
 };
@@ -44,8 +73,30 @@ export type FetcherInit = RequestInit & {
 export type Fetcher = (url: string, init?: FetcherInit) => Promise<Response>;
 
 export function createFetcher(options: FetcherOptions): Fetcher {
-  /** Per host: when the last request went out, and the end of the line behind it. */
-  const hosts = new Map<string, { lastAt: number; line: Promise<void> }>();
+  type Host = {
+    /** When the last request went out. */
+    lastAt: number;
+    /** The end of the line behind it. */
+    line: Promise<void>;
+    /**
+     * What the robots.txt of each of its origins asks for. `http:` and `https:`
+     * are two files and one machine, so the longest counts.
+     */
+    delays: Map<string, number>;
+  };
+  const hosts = new Map<string, Host>();
+  const hostOf = (host: string): Host => {
+    let state = hosts.get(host);
+    if (!state) {
+      state = {
+        lastAt: Number.NEGATIVE_INFINITY,
+        line: Promise.resolve(),
+        delays: new Map(),
+      };
+      hosts.set(host, state);
+    }
+    return state;
+  };
 
   /**
    * Resolves when a request to the host may go out, one caller at a time.
@@ -55,16 +106,17 @@ export function createFetcher(options: FetcherOptions): Fetcher {
    * finished `tsuzuri collect` alive.
    */
   async function waitForTurn(host: string, signal: AbortSignal): Promise<void> {
-    if (options.hostMinIntervalMs <= 0) return;
-
-    const state = hosts.get(host) ?? {
-      lastAt: Number.NEGATIVE_INFINITY,
-      line: Promise.resolve(),
-    };
-    hosts.set(host, state);
+    const state = hostOf(host);
+    /** The distance between two requests. */
+    const interval = () => Math.max(options.hostMinIntervalMs, ...state.delays.values());
+    if (interval() <= 0) {
+      // Noted all the same: the site's robots.txt may set a distance later.
+      state.lastAt = performance.now();
+      return;
+    }
     const turn = state.line.then(async () => {
       // Not Date.now(): a clock set back would hold the host for that long.
-      const wait = state.lastAt + options.hostMinIntervalMs - performance.now();
+      const wait = state.lastAt + interval() - performance.now();
       if (wait > 0) await sleep(wait, undefined, { signal }).catch(() => {});
       if (!signal.aborted) state.lastAt = performance.now();
     });
@@ -79,7 +131,145 @@ export function createFetcher(options: FetcherOptions): Fetcher {
 
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
 
-  return async function fetcher(url, { deadline: outer, ...init } = {}) {
+  const token = productToken(options.userAgent);
+
+  /** What a robots.txt says, or why nobody knows. Kept until `until`. */
+  type Known = { until: number } & ({ rules: RobotsRules } | { unreachable: string });
+  const robotsOf = new Map<string, Known>();
+  const asking = new Map<string, Promise<void>>();
+
+  /**
+   * One request, with its redirects.
+   *
+   * Redirects are followed here rather than by fetch, because every hop is a
+   * new decision about where this daemon will send a request. `redirect:
+   * "follow"` would let a public URL land on a private one with nothing
+   * looking at the destination, which makes the subscribe-time check
+   * decorative.
+   */
+  async function send(
+    url: string,
+    init: RequestInit,
+    robots: boolean,
+    signal: AbortSignal,
+    deadlines: Deadline[],
+  ): Promise<Response> {
+    let target = url;
+    for (let hop = 0; ; hop += 1) {
+      const allowed = await checkTarget(target);
+      if (!allowed.ok) throw new BlockedTargetError(target, allowed.reason ?? "not permitted");
+      if (robots) await askRobots(target, signal, deadlines);
+
+      await held(deadlines, () => waitForTurn(new URL(target).host, signal));
+      const response = await fetch(target, { ...init, signal, redirect: "manual" });
+
+      const location = response.headers.get("location");
+      if (response.status < 300 || response.status >= 400 || !location) return response;
+
+      // Whatever happens next, this response's body is not going to be read.
+      // Releasing it only on the happy path leaks a stream on every redirect
+      // that is refused or over the limit.
+      try {
+        if (hop >= maxRedirects) {
+          throw new TooManyRedirectsError(
+            `too many redirects fetching ${url} (stopped at ${target})`,
+          );
+        }
+        target = new URL(location, target).toString();
+      } finally {
+        await response.body?.cancel().catch(() => {});
+      }
+    }
+  }
+
+  /** Throws unless the site's robots.txt lets this crawler fetch the URL. */
+  async function askRobots(url: string, signal: AbortSignal, deadlines: Deadline[]): Promise<void> {
+    const { origin, pathname, search } = new URL(url);
+    let known = robotsOf.get(origin);
+    while (!known || known.until <= performance.now()) {
+      signal.throwIfAborted();
+      const other = asking.get(origin);
+      if (other) {
+        // Somebody else's request, on their time and with their signal: when it
+        // comes to nothing the next in line asks.
+        await held(deadlines, () => settledOrAborted(other, signal));
+      } else {
+        const own = readRobots(origin, signal, deadlines).then((read) => {
+          robotsOf.set(origin, read);
+        });
+        asking.set(
+          origin,
+          own.catch(() => {}),
+        );
+        try {
+          await own;
+        } finally {
+          asking.delete(origin);
+        }
+      }
+      known = robotsOf.get(origin);
+    }
+    if ("unreachable" in known) {
+      throw new Error(`${origin}/robots.txt could not be read: ${known.unreachable}`);
+    }
+    if (!known.rules.allows(pathname + search)) throw new RobotsDisallowedError(url, token);
+  }
+
+  /**
+   * No robots.txt is permission; one that cannot be had is not, because it may
+   * be there and say no.
+   */
+  async function readRobots(
+    origin: string,
+    signal: AbortSignal,
+    deadlines: Deadline[],
+  ): Promise<Known> {
+    const until = (ms: number) => performance.now() + ms;
+    const unreachable = (reason: string): Known => ({
+      unreachable: reason,
+      until: until(ROBOTS_RETRY_MS),
+    });
+    try {
+      const response = await send(
+        `${origin}/robots.txt`,
+        { headers: { "user-agent": options.userAgent, accept: "text/plain, */*;q=0.8" } },
+        false,
+        signal,
+        deadlines,
+      );
+      if (response.status >= 500 || response.status === 429) {
+        await response.body?.cancel().catch(() => {});
+        return unreachable(`HTTP ${response.status}`);
+      }
+      let text = "";
+      if (response.ok) {
+        const { bytes, complete } = await readBody(response, ROBOTS_MAX_BYTES);
+        text = new TextDecoder().decode(bytes);
+        // `Disallow: /private` cut to `Disallow: /` would close the whole site.
+        if (!complete) text = text.slice(0, Math.max(text.lastIndexOf("\n"), 0));
+      }
+      if (!response.ok) await response.body?.cancel().catch(() => {});
+      const rules = parseRobots(text, token);
+      hostOf(new URL(origin).host).delays.set(
+        origin,
+        Math.min((rules.crawlDelay ?? 0) * 1000, MAX_CRAWL_DELAY_MS),
+      );
+      return { rules, until: until(ROBOTS_TTL_MS) };
+    } catch (error) {
+      // Given up on by whoever asked, which says nothing about the site. Out of
+      // time does: kept to itself, everyone in line would wait as long again,
+      // one after the other.
+      if (signal.aborted && signal.reason?.name !== "TimeoutError") throw error;
+      // RFC 9309, 2.3.1.2: after five redirects it counts as one that is not
+      // there. It is sites without one that send every address in circles.
+      if (error instanceof TooManyRedirectsError) {
+        return { rules: ALLOW_ALL, until: until(ROBOTS_TTL_MS) };
+      }
+      return unreachable(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  return async function fetcher(url, { deadline: outer, robots = false, ...init } = {}) {
     const headers = new Headers(init.headers);
     headers.set("user-agent", options.userAgent);
     // Feeds are usually gzip-friendly XML and often large.
@@ -94,42 +284,31 @@ export function createFetcher(options: FetcherOptions): Fetcher {
     // One budget for the whole redirect chain, not per hop.
     const own = createDeadline(options.timeoutMs);
     const signal = init.signal ? AbortSignal.any([init.signal, own.signal]) : own.signal;
-    const deadlines = outer ? [own, outer] : [own];
-
-    /**
-     * Redirects are followed here rather than by fetch, because every hop is a
-     * new decision about where this daemon will send a request. `redirect:
-     * "follow"` would let a public URL land on a private one with nothing
-     * looking at the destination, which makes the subscribe-time check
-     * decorative.
-     */
-    let target = url;
-    for (let hop = 0; ; hop += 1) {
-      const allowed = await checkTarget(target);
-      if (!allowed.ok) throw new BlockedTargetError(target, allowed.reason ?? "not permitted");
-
-      for (const deadline of deadlines) deadline.hold();
-      try {
-        await waitForTurn(new URL(target).host, signal);
-      } finally {
-        for (const deadline of deadlines) deadline.resume();
-      }
-      const response = await fetch(target, { ...init, headers, signal, redirect: "manual" });
-
-      const location = response.headers.get("location");
-      if (response.status < 300 || response.status >= 400 || !location) return response;
-
-      // Whatever happens next, this response's body is not going to be read.
-      // Releasing it only on the happy path leaks a stream on every redirect
-      // that is refused or over the limit.
-      try {
-        if (hop >= maxRedirects) {
-          throw new Error(`too many redirects fetching ${url} (stopped at ${target})`);
-        }
-        target = new URL(location, target).toString();
-      } finally {
-        await response.body?.cancel().catch(() => {});
-      }
-    }
+    return send(url, { ...init, headers }, robots, signal, outer ? [own, outer] : [own]);
   };
+}
+
+class TooManyRedirectsError extends Error {}
+
+/** Do something that takes time the site is not to blame for. */
+async function held<T>(deadlines: Deadline[], work: () => Promise<T>): Promise<T> {
+  for (const deadline of deadlines) deadline.hold();
+  try {
+    return await work();
+  } finally {
+    for (const deadline of deadlines) deadline.resume();
+  }
+}
+
+/** Waits for `work`, but not past the signal. */
+function settledOrAborted(work: Promise<void>, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    signal.addEventListener("abort", done);
+    work.then(done, done);
+  });
 }

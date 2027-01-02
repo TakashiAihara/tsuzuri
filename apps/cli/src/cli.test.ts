@@ -663,6 +663,10 @@ describe("feed rules", () => {
     );
     await writeFile(file("other.yaml"), "url: https://b.example/\nfields: { title: a }\n");
     await writeFile(file("page.yaml"), "rows: { type: xpath, each: //li }\n");
+    await writeFile(
+      file("ignore.yaml"),
+      "fetch: { robots: ignore }\nrows: { type: xpath, each: //li }\n",
+    );
     await writeFile(file("broken.yaml"), "a: [1\n");
     await writeFile(file("list.yaml"), "- 1\n");
   });
@@ -702,6 +706,12 @@ describe("feed rules", () => {
     const { stderr, code } = await run(["feed", "add", "--rule", file("page.yaml")]);
     expect([code, stderr]).toEqual([2, expect.stringMatching(/has no url/)]);
     expect(requests).toHaveLength(before);
+  });
+
+  test("a rule that ignores robots.txt is pointed out, one that does not is not", async () => {
+    const add = (name: string) => run(["feed", "add", "https://c.example/", "--rule", file(name)]);
+    expect((await add("ignore.yaml")).stderr).toMatch(/whatever its robots\.txt says/);
+    expect((await add("page.yaml")).stderr).not.toMatch(/robots/);
   });
 
   test("preview shows the articles and subscribes to nothing", async () => {

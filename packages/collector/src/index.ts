@@ -20,6 +20,6 @@ export { type CollectorConfig, collectorConfigSchema } from "./config.ts";
 export { checkFetchTarget, checkLiteralTarget } from "./fetch-target.ts";
 export { BlockedTargetError, createFetcher, type Fetcher, type FetcherOptions } from "./fetcher.ts";
 export { type PreviewResult, previewSubscription } from "./preview.ts";
-export { checkSourceConfig } from "./registry.ts";
+export { checkSourceConfig, registry } from "./registry.ts";
 export { RuleError } from "./rules/fields.ts";
 export { toCollectorSubscription } from "./subscriptions.ts";

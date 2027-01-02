@@ -39,7 +39,7 @@ Every key is `/`-separated segments. Each segment matches `^[A-Za-z0-9_=-][A-Za-
 | `fetched_at` | INT64 (TIMESTAMP_MILLIS, UTC) | yes | When the item was fetched |
 | `source_id` | BYTE_ARRAY (UTF8) | yes, in `items/` | The subscription that delivered it. Inbox producers cannot know it and may leave it null; for inbox files the subscription comes from the producer path (step 6) |
 | `schema_version` | INT32 | yes | `1` |
-| `raw` | BYTE_ARRAY (UTF8) | no | The item as the source produced it before normalisation, as JSON text (for a feed: `url`, `title`, `author`, `guid`, `publishedAtRaw`, `contentHtml`, `summary`, `imageUrl`). When the subscription has a rule, what the rule was applied to |
+| `raw` | BYTE_ARRAY (UTF8) | no | The item as the source produced it before normalisation, as JSON text (for a feed: `url`, `title`, `author`, `guid`, `publishedAtRaw`, `contentHtml`, `summary`, `imageUrl`). When the subscription has a rule, what the rule was applied to: these fields as the feed had them, or `{"html": …}` for an element of a page |
 | `image_url` | BYTE_ARRAY (UTF8) | no | The picture that stands for the item in a list, as an absolute http or https URL. Added after the first files were written; a file without the column reads as null, and so does anything that is not such a URL |
 
 - tsuzuri writes SNAPPY-compressed files. It reads SNAPPY, ZSTD, GZIP, BROTLI and LZ4 files and uncompressed ones.
@@ -70,7 +70,7 @@ A file whose name ends in `-item-state.parquet` holds events about items and not
 |---|---|---|
 | `url` | string | What is subscribed to |
 | `kind` | string | Which implementation fetches it: `feed`, `external`, `rule`, `plugin` |
-| `config` | object | That implementation's settings; for `feed` the rule in `docs/rules.md`, or `{}` |
+| `config` | object | That implementation's settings; for `feed` and `rule` the rule in `docs/rules.md`. `{}` for a feed without one |
 | `title` | string or null | |
 | `site_url` | string or null | |
 | `fetch_interval_seconds` | integer | |

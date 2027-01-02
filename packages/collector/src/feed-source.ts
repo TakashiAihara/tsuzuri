@@ -1,6 +1,5 @@
 import { extractFromJson, extractFromXml } from "@extractus/feed-extractor";
 import {
-  contentHash,
   defineSource,
   type FeedRule,
   type FetchedItem,
@@ -8,10 +7,17 @@ import {
   feedRuleSchema,
   MIN_PICTURE_SIZE,
   resolveImageUrl,
-  resolveUrl,
 } from "@tsuzuri/core";
 
 import { decodeBody } from "./decode.ts";
+import { fetchDocument } from "./fetch-document.ts";
+import {
+  openable,
+  type ReadableDocument,
+  type ReadResult,
+  readApart,
+  readable,
+} from "./read-apart.ts";
 import { parseRule } from "./rules/check.ts";
 import { entryTree, feedSelectors } from "./rules/feed-entry.ts";
 import { type CompiledFields, compileFields, RuleError } from "./rules/fields.ts";
@@ -176,6 +182,31 @@ function looksLikeJson(body: string, contentType: string | null): boolean {
   return body.trimStart().startsWith("{");
 }
 
+/** Read a feed, with its fields filled the way the rule says. */
+export function readFeed(rule: FeedRule, document: ReadableDocument): ReadResult {
+  const fields = compileRule(rule);
+  const { contentType, url: baseUrl } = document;
+  const { text: decoded } = decodeBody(document.body, contentType);
+
+  let entries: unknown[];
+  try {
+    // Without a base the parser drops links that are relative.
+    const options = { ...PARSER_OPTIONS, baseUrl, getExtraEntryFields };
+    const feed = looksLikeJson(decoded, contentType)
+      ? extractFromJson(decoded, options)
+      : extractFromXml(decoded, options);
+    entries = feed?.entries ?? [];
+  } catch (error) {
+    return { error: `parse failed: ${error instanceof Error ? error.message : String(error)}` };
+  }
+
+  const fetchedAt = new Date();
+  const items = toRawItems(entries, fields, fetchedAt);
+  const misfit = fields?.misfit(items, fetchedAt, baseUrl);
+  if (misfit) return { error: misfit };
+  return openable(items, baseUrl, { required: rule.fields?.url !== undefined });
+}
+
 export const feedSource = defineSource({
   kind: "feed",
   id: "builtin:feed",
@@ -188,107 +219,23 @@ export const feedSource = defineSource({
 
   async fetchItems(ctx): Promise<FetchResult> {
     let rule: FeedRule;
-    let fields: Fields | null;
     try {
       rule = parseRule(feedRuleSchema, ctx.config);
-      fields = compileRule(rule);
+      compileRule(rule);
     } catch (error) {
       if (!(error instanceof RuleError)) throw error;
       return { status: "failed", error: error.message, retryable: false };
     }
 
-    const headers: Record<string, string> = {};
-    if (ctx.state.etag) headers["If-None-Match"] = ctx.state.etag;
-    if (ctx.state.lastModified) headers["If-Modified-Since"] = ctx.state.lastModified;
-
-    let response: Response;
-    try {
-      response = await ctx.fetch(ctx.url, { headers, signal: ctx.signal });
-    } catch (error) {
-      return {
-        status: "failed",
-        error: error instanceof Error ? error.message : String(error),
-        retryable: true,
-      };
-    }
-
-    if (response.status === 304) {
-      return { status: "unchanged", reason: "not-modified" };
-    }
-
-    if (!response.ok) {
-      return {
-        status: "failed",
-        error: `HTTP ${response.status}`,
-        // 4xx other than rate limiting means the subscription itself is wrong;
-        // retrying on a schedule will not fix a 404.
-        retryable: response.status >= 500 || response.status === 429,
-      };
-    }
-
-    const body = new Uint8Array(await response.arrayBuffer());
-    const hash = contentHash(body);
-
-    // The real change gate. A large share of servers ignore If-None-Match and
-    // return 200 with a byte-identical body forever; CDNs rewrite ETags so the
-    // conditional request stops matching at all.
-    if (ctx.state.contentHash && ctx.state.contentHash === hash) {
-      return { status: "unchanged", reason: "same-content-hash" };
-    }
-
-    const contentType = response.headers.get("content-type");
-    // Where the feed really is, which is what links in it are relative to.
-    const baseUrl = response.url || ctx.url;
-    const { text: decoded } = decodeBody(body, contentType);
-
-    let entries: unknown[];
-    try {
-      // Without a base the parser drops links that are relative.
-      const options = { ...PARSER_OPTIONS, baseUrl, getExtraEntryFields };
-      const feed = looksLikeJson(decoded, contentType)
-        ? extractFromJson(decoded, options)
-        : extractFromXml(decoded, options);
-      entries = feed?.entries ?? [];
-    } catch (error) {
-      return {
-        status: "failed",
-        error: `parse failed: ${error instanceof Error ? error.message : String(error)}`,
-        // A malformed document will stay malformed until the publisher fixes
-        // it, but publishers do fix it, so keep polling on the normal schedule.
-        retryable: true,
-      };
-    }
-
-    const fetchedAt = new Date();
-    let items: FetchedItem[];
-    try {
-      items = toRawItems(entries, fields, fetchedAt);
-    } catch (error) {
-      if (!(error instanceof RuleError)) throw error;
-      return { status: "failed", error: error.message, retryable: true };
-    }
-    const misfit = fields?.misfit(items, fetchedAt);
-    // Kept trying like a feed that does not parse: either side may be put right.
-    if (misfit) return { status: "failed", error: misfit, retryable: true };
-
-    const openable = items.flatMap((item) => {
-      const url = resolveUrl(item.url, baseUrl);
-      // No URL means no identity and nothing to open. Skipping one entry beats
-      // failing the whole feed.
-      if (!url) return [];
-      return [{ ...item, url, imageUrl: item.imageUrl && resolveImageUrl(item.imageUrl, baseUrl) }];
-    });
-    if (rule.fields?.url && items.length > 0 && openable.length === 0) {
-      const example = items.find((item) => item.url)?.url;
-      const error = `fields.url found nothing that can be opened, for example "${example?.slice(0, 80)}"`;
-      return { status: "failed", error, retryable: true };
-    }
-
-    const result: FetchResult = { status: "fetched", items: openable, contentHash: hash };
-    const etag = response.headers.get("etag");
-    const lastModified = response.headers.get("last-modified");
-    if (etag) result.etag = etag;
-    if (lastModified) result.lastModified = lastModified;
-    return result;
+    const document = await fetchDocument(ctx);
+    if (document.status !== "fetched") return document;
+    const read = rule.fields
+      ? await readApart({ kind: "feed", rule, document: readable(document) }, ctx.signal)
+      : readFeed(rule, document);
+    // A malformed document will stay malformed until the publisher fixes it,
+    // but publishers do fix it, so keep polling on the normal schedule. The
+    // same goes for a rule that does not fit: either side may be put right.
+    if ("error" in read) return { status: "failed", error: read.error, retryable: true };
+    return { status: "fetched", items: read.items, ...document.validators };
   },
 });

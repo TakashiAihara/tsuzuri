@@ -13,6 +13,15 @@ export type FetchState = {
   contentHash: string | null;
 };
 
+export type SourceRequestInit = RequestInit & {
+  /**
+   * Whether the site's robots.txt is asked first. It is for every kind of
+   * subscription but feeds, which are published to be polled; an
+   * implementation says so here when it is to be otherwise.
+   */
+  robots?: boolean;
+};
+
 /** Everything a source implementation is allowed to reach for. */
 export type SourceContext = {
   /** The subscription's configured URL. */
@@ -21,7 +30,7 @@ export type SourceContext = {
   config: Record<string, unknown>;
   state: FetchState;
   /** Fetch with the pipeline's timeout, user agent and rate limiting applied. */
-  fetch: (url: string, init?: RequestInit) => Promise<Response>;
+  fetch: (url: string, init?: SourceRequestInit) => Promise<Response>;
   signal: AbortSignal;
 };
 

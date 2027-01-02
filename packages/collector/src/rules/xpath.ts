@@ -229,21 +229,26 @@ export function compileXPath(expression: string, options: XPathOptions = {}): Co
   if (unknown) throw new RuleError(`"${expression}" calls ${unknown}(), which is not supported`);
   const compiled: CompiledXPath = {
     evaluate<O>(node: XNode<O>): XPathResult<O> {
-      const result = parsed.evaluate({
-        node: node as unknown as Node,
-        namespaces,
-        ...(options.html ? { isHtml: true } : {}),
-      });
+      let result: xpath.XPathEvaluationResult;
+      try {
+        result = parsed.evaluate({
+          node: node as unknown as Node,
+          namespaces,
+          ...(options.html ? { isHtml: true } : {}),
+        });
+      } catch (error) {
+        throw new RuleError(`"${expression}" cannot be evaluated: ${firstLine(error)}`);
+      }
       if (isNodeSet(result)) return { nodes: result.toArray() as unknown as XNode<O>[] };
       return { value: result.stringValue() };
     },
   };
   // Too few arguments, or a variable, only show when it is evaluated. Better
   // while the rule is being written.
+  const node = XNode.document().appendElement("x");
+  compiled.evaluate(node);
+  // By themselves as well: one in a predicate is not reached without a node.
   try {
-    const node = XNode.document().appendElement("x");
-    compiled.evaluate(node);
-    // By themselves as well: one in a predicate is not reached without a node.
     for (const part of callsAndVariables(parsed as Parsed)) {
       part.evaluate({ node: node as unknown as Node, namespaces });
     }
@@ -255,4 +260,59 @@ export function compileXPath(expression: string, options: XPathOptions = {}): Co
 
 function firstLine(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).split("\n", 1)[0] ?? "";
+}
+
+const OPERATORS: ReadonlySet<string> = new Set(["and", "or", "div", "mod", "*"]);
+
+/**
+ * A path in the expression that starts from the top of the document, or null.
+ * One in brackets of its own does not count: `(//h1)[1]` says that the top is
+ * meant.
+ */
+export function pathFromTop(expression: string): string | null {
+  const tokens = [...expression.matchAll(/"[^"]*"|'[^']*'|[\p{L}_][\p{L}\p{N}_:.-]*|\/\/?|\S/gu)];
+  /** For each open bracket, whether it is around a path on purpose. */
+  const open: boolean[] = [];
+  let before: string | undefined;
+  /** Whether what comes next starts something, rather than goes on from `before`. */
+  let starts = true;
+  for (const { 0: token, index } of tokens) {
+    const isCall = !starts && /^[\p{L}_]/u.test(before ?? "");
+    if (token === "(") open.push((open.at(-1) ?? false) || !isCall);
+    else if (token === ")") open.pop();
+    if (token.startsWith("/") && starts && !open.at(-1)) {
+      return pathAt(expression, index);
+    }
+    // `div` is also the name of an element. It is an operator only after
+    // something that is complete, which is how XPath itself tells them apart.
+    // `parent::` and `svg:` wait for a name as well, or for the `*` that is any.
+    const isComplete: boolean = !starts && !/^[/@]|:$/.test(before ?? "");
+    starts = /^[(,|=<>+[-]$/.test(token) || (isComplete && OPERATORS.has(token));
+    before = token;
+  }
+  return null;
+}
+
+/** The path that starts at `start`, with what is in its brackets. */
+function pathAt(expression: string, start: number): string {
+  let depth = 0;
+  const pieces = /"[^"]*"|'[^']*'|./gsu;
+  pieces.lastIndex = start;
+  for (let piece = pieces.exec(expression); piece; piece = pieces.exec(expression)) {
+    const [text] = piece;
+    if (depth === 0 && /^[\s|,)\]=<>!+]$/.test(text)) return expression.slice(start, piece.index);
+    if (text === "(" || text === "[") depth += 1;
+    if (text === ")" || text === "]") depth -= 1;
+  }
+  return expression.slice(start);
+}
+
+/**
+ * Whether the expression is a path from the top and nothing else, such as
+ * `(//h1)[1]/a`, so that it finds the same wherever it is asked.
+ */
+export function selectsFromTop(expression: string): boolean {
+  const [, inside, steps] =
+    /^\(\s*(\/[^()|]*)\)((?:\[[^\]]*\]|\/\/?[\w@*:-]+)*)$/.exec(expression) ?? [];
+  return inside !== undefined && steps !== undefined;
 }

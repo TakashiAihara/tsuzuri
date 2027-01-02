@@ -1,17 +1,36 @@
-import type { Source, SourceKind } from "@tsuzuri/core";
+import type { Source, SourceContext, SourceKind } from "@tsuzuri/core";
 
+import type { Deadline } from "./deadline.ts";
 import { feedSource } from "./feed-source.ts";
+import type { Fetcher } from "./fetcher.ts";
+import { pageSource } from "./page-source.ts";
 import { RuleError } from "./rules/fields.ts";
 
 /**
  * Source implementations available to the pipeline, keyed by kind.
  *
- * P1 ships only the feed reader. Declarative YAML rules, TypeScript plugins and
- * external generators register here as they land, and nothing outside this file
+ * Feeds and rules are here. TypeScript plugins and external generators register
+ * here as they land, and nothing outside this file
  * needs to change when they do — which is the whole point of the Source
  * interface.
  */
-export const registry = new Map<SourceKind, Source>([["feed", feedSource]]);
+export const registry = new Map<SourceKind, Source>([
+  [feedSource.kind, feedSource],
+  [pageSource.kind, pageSource],
+]);
+
+/**
+ * How a source of this kind fetches: with the pipeline's client and time limit,
+ * and asking robots.txt first unless the URL is a feed.
+ */
+export function sourceFetch(
+  kind: SourceKind,
+  fetcher: Fetcher,
+  deadline: Deadline,
+): SourceContext["fetch"] {
+  const robots = kind !== "feed" && kind !== "external";
+  return (url, init) => fetcher(url, { robots, ...init, deadline });
+}
 
 /**
  * The configuration of a subscription in the form to record. Throws a RuleError

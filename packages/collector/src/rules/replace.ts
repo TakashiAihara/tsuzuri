@@ -13,6 +13,10 @@ type Match = {
  * would make the text longer than it may be and answers with null. The engine's
  * own first writes the whole of it, and with "$`" or a pattern that matches
  * everywhere, a page of text and a rule of two lines are gigabytes.
+ *
+ * The pattern is only run on a value. Whoever checks a rule compiles it as
+ * well, in the process that must not stand still, and a pattern can take
+ * forever on no text at all.
  */
 export function compileReplacement(
   pattern: string,
@@ -20,7 +24,7 @@ export function compileReplacement(
   maxLength: number,
 ): (value: string) => string | null {
   const everywhere = new RegExp(pattern, "g");
-  const parts = partsOf(replacement, pattern);
+  let parts: Part[] | undefined;
   return (value) => {
     // Of the result up to here, which only grows: what comes after may still be
     // made shorter.
@@ -38,6 +42,7 @@ export function compileReplacement(
           at: rest[at] as number,
           value,
         };
+        parts ??= partsOf(replacement, at, rest.length > at + 2);
         length += match.at - end;
         end = match.at + text.length;
         let written = "";
@@ -60,12 +65,9 @@ export function compileReplacement(
 class TooLong extends Error {}
 
 /** The replacement as `String.prototype.replace` reads it: `$1`, `$<name>`, `$&`. */
-function partsOf(replacement: string, pattern: string): Part[] {
-  // Matches whatever the pattern is, and so says which captures it has.
-  const captures = new RegExp(`${pattern}|`).exec("") as RegExpExecArray;
-  const count = captures.length - 1;
+function partsOf(replacement: string, count: number, hasNames: boolean): Part[] {
   const parts: Part[] = [];
-  const special = captures.groups ? /\$(?:[$&`']|\d\d?|<([^>]*)>)/g : /\$(?:[$&`']|\d\d?)/g;
+  const special = hasNames ? /\$(?:[$&`']|\d\d?|<([^>]*)>)/g : /\$(?:[$&`']|\d\d?)/g;
   let end = 0;
   for (const found of replacement.matchAll(special)) {
     parts.push(replacement.slice(end, found.index));

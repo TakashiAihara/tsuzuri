@@ -391,17 +391,17 @@ describe("feedSource: change detection", () => {
       etag: 'W/"abc"',
       lastModified: "Sat, 09 Aug 2026 00:00:00 GMT",
     });
-    const captured: Record<string, string>[] = [];
+    const captured: Headers[] = [];
     const spy: SourceContext = {
       ...ctx,
       fetch: async (_url, init) => {
-        captured.push((init?.headers ?? {}) as Record<string, string>);
+        captured.push(new Headers(init?.headers));
         return xml(RSS);
       },
     };
     await feedSource.fetchItems(spy);
-    expect(captured[0]?.["If-None-Match"]).toBe('W/"abc"');
-    expect(captured[0]?.["If-Modified-Since"]).toBe("Sat, 09 Aug 2026 00:00:00 GMT");
+    expect(captured[0]?.get("If-None-Match")).toBe('W/"abc"');
+    expect(captured[0]?.get("If-Modified-Since")).toBe("Sat, 09 Aug 2026 00:00:00 GMT");
   });
 
   test("treats 304 as unchanged", async () => {
@@ -430,6 +430,17 @@ describe("feedSource: failures", () => {
   test("marks 404 as not retryable", async () => {
     const result = await feedSource.fetchItems(context(new Response("", { status: 404 })));
     expect(result).toEqual({ status: "failed", error: "HTTP 404", retryable: false });
+  });
+
+  test("lets go of an answer it does not read", async () => {
+    let cancelled = 0;
+    const body = new ReadableStream({
+      cancel() {
+        cancelled += 1;
+      },
+    });
+    await feedSource.fetchItems(context(new Response(body, { status: 503 })));
+    expect(cancelled).toBe(1);
   });
 
   test("marks 503 and 429 as retryable", async () => {

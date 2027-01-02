@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { RuleError } from "./fields.ts";
-import { compileXPath, XNode, type XPathOptions } from "./xpath.ts";
+import { compileXPath, pathFromTop, selectsFromTop, XNode, type XPathOptions } from "./xpath.ts";
 
 function tree(): XNode {
   const item = XNode.document().appendElement("item");
@@ -69,5 +69,58 @@ describe("compileXPath", () => {
 
   test("a bracket in a text is not a call", () => {
     expect(() => compileXPath("a[contains(., 'f(x)') and (b or c)]/child::text()")).not.toThrow();
+  });
+});
+
+describe("where a path starts", () => {
+  test.each([
+    ["//h2", "//h2"],
+    ["/html/body", "/html/body"],
+    ["//h2[1]", "//h2[1]"],
+    ["normalize-space(//h2[position() = 1]/a)", "//h2[position() = 1]/a"],
+    ["//a[. = ']' or b]/@href = 'x'", "//a[. = ']' or b]/@href"],
+    [".//h3 | //h2", "//h2"],
+    ["normalize-space(//h2)", "//h2"],
+    ["concat(a, '/', //h2)", "//h2"],
+    [".//a[contains(@href, 'x') and //h1]", "//h1"],
+    ["a/b//c", null],
+    ["*//c", null],
+    ["a[1]/b", null],
+    ["text()/..", null],
+    ["'//h2'", null],
+    ["(//h1)[1]", null],
+    ["(//h1 | //h2)[1]", null],
+    ["normalize-space((//h1)[1])", null],
+    // `div` and the like are names of elements, unless they follow something.
+    [".//div/a", null],
+    ["div//a[mod/@id]", null],
+    ["a[div/b and or/c]/and", null],
+    ["@div/..", null],
+    ["count(div/a) div //b", "//b"],
+    ["div div /a", "/a"],
+    ["a[1] and /b", "/b"],
+    ["* or //b", "//b"],
+    ["2 * //b", "//b"],
+    ["*//b", null],
+    ["a/*/b", null],
+    ["following-sibling::*/@href", null],
+    [".//li[ancestor::*/@id]/svg:*/a", null],
+    ["parent :: */a", null],
+    ["parent::* * /b", "/b"],
+    ["'x' = div/b", null],
+  ])("in %s, from the top: %p", (expression, path) => {
+    expect(pathFromTop(expression)).toBe(path);
+  });
+
+  test.each([
+    ["(//h1)[1]", true],
+    ["(//h1)[1]/a/@href", true],
+    ["(//title)", true],
+    ["(//h1)[1] | .//a", false],
+    ["(//h1)[1] = .//a", false],
+    ["(.//h1)[1]", false],
+    ["(a)[1]", false],
+  ])("%s finds the same from anywhere: %p", (expression, same) => {
+    expect(selectsFromTop(expression)).toBe(same);
   });
 });
