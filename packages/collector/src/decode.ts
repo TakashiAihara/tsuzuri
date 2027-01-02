@@ -28,7 +28,7 @@ const SNIFF_BYTES = 1024;
 
 const XML_DECLARATION_ENCODING = /<\?xml[^>]*encoding\s*=\s*["']([\w-]+)["']/i;
 const HTML_META_CHARSET = /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i;
-const CONTENT_TYPE_CHARSET = /charset\s*=\s*"?([\w-]+)"?/i;
+const CONTENT_TYPE_CHARSET = /charset\s*=\s*["']?([\w-]+)/i;
 
 function startsWith(bytes: Uint8Array, prefix: number[]): boolean {
   return prefix.every((byte, index) => bytes[index] === byte);
