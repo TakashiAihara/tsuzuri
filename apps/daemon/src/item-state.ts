@@ -142,7 +142,7 @@ export function createItemStates(deps: ItemStatesDeps) {
       }
       log(
         `${path} holds marks that were made with another TSUZURI_STORAGE and are not in it yet; ` +
-          `if it is this one under a new name, stop the daemon, append the file to ${spoolName}, delete it, start the daemon and run tsuzuri rebuild`,
+          `if it is this one under a new name, stop the daemon, append the file to ${spoolName}, delete it, start the daemon${spooled ? "" : " once with SPOOL_ENABLED=true"} and run tsuzuri rebuild`,
       );
     }
   };
