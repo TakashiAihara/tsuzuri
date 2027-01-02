@@ -4,7 +4,7 @@ import { compressors } from "hyparquet-compressors";
 
 import type { ReadableDocument } from "../read-apart.ts";
 import { parseTemplate, RuleError } from "./fields.ts";
-import { firstName, parseJson } from "./json-path.ts";
+import { firstName, parseJson, parseSteps, type Step } from "./json-path.ts";
 import { pathSelectors } from "./json-rows.ts";
 import { compileRowReader, type RowReader } from "./rows.ts";
 
@@ -15,6 +15,8 @@ type Row = Record<string, unknown>;
 const MAX_ROWS = 10_000;
 /** Packed well, a small file can hold any amount. */
 const MAX_UNPACKED_BYTES = 200_000_000;
+/** Of a decimal. Databases stop at 38 digits or at 76. */
+const MAX_SCALE = 1000;
 
 /**
  * A table, of which each row is an article. A row is read as the object it
@@ -33,18 +35,21 @@ export function compileParquetRows(rule: ParquetRows, fields: FieldRules): RowRe
     language: pathSelectors,
     async split(documents) {
       const rows: Row[] = [];
-      const columns = new Set<string>();
+      const schemas: SchemaTree[] = [];
       for (const document of documents) {
         const table = await readTable(document, wanted, MAX_ROWS - rows.length);
         for (const row of table.rows) rows.push(row);
-        for (const column of table.columns) columns.add(column);
+        schemas.push(table.schema);
       }
       // A table says which columns it has. One that lost its pictures is not
       // one in which no article has a picture. An older file may lack a column
       // that was added since, so it is enough when any of them has it.
       for (const { field, one } of documents.length > 0 ? needed : []) {
-        const missing = missingColumns(one, columns);
+        const missing = missingColumns(one, schemas);
         if (missing.length > 0) {
+          const columns = new Set(
+            schemas.flatMap(({ children }) => children.map(({ element }) => element.name)),
+          );
           throw new RuleError(
             `fields.${field}: there is no column ${missing.join(" or ")}, ` +
               `only ${[...columns].join(", ").slice(0, 300)}`,
@@ -69,15 +74,35 @@ function selectorsOf({ from, template }: FieldRule): string[] {
 }
 
 /** The columns a field cannot do without and that are not there. */
-function missingColumns(rule: FieldRule, columns: ReadonlySet<string>): string[] {
+function missingColumns(rule: FieldRule, schemas: SchemaTree[]): string[] {
   const isGone = (selector: string) => {
-    const name = firstName(selector);
-    return name !== null && !columns.has(name);
+    const steps = parseSteps(selector);
+    return !schemas.some((schema) => hasColumn(schema, steps));
   };
   const gone = selectorsOf(rule).filter(isGone);
   // A template takes all of its selectors. Of several in `from` one will do.
   if (rule.from === undefined) return gone.slice(0, 1);
   return gone.length === [rule.from].flat().length ? gone : [];
+}
+
+/** Whether the schema has the column a path names, or cannot tell. */
+function hasColumn(schema: SchemaTree, steps: Step[]): boolean {
+  let column = schema;
+  for (const step of steps) {
+    const values = inside(column);
+    if (values !== column) {
+      column = values;
+      continue;
+    }
+    // Of anything but a struct, such as JSON or a VARIANT, no schema says what is in it.
+    const { type, converted_type, logical_type, repetition_type } = column.element;
+    const isStruct = !(type ?? converted_type ?? logical_type) && repetition_type !== "REPEATED";
+    if (!isStruct || !("name" in step)) return true;
+    const child = column.children.find(({ element }) => element.name === step.name);
+    if (!child) return false;
+    column = child;
+  }
+  return true;
 }
 
 const MAGIC = "PAR1";
@@ -87,7 +112,7 @@ async function readTable(
   { body, url }: ReadableDocument,
   wanted: ReadonlySet<string> | null,
   maxRows: number,
-): Promise<{ rows: Row[]; columns: string[] }> {
+): Promise<{ rows: Row[]; schema: SchemaTree }> {
   const starts = new TextDecoder().decode(body.subarray(0, 40));
   if (!starts.startsWith(MAGIC)) {
     throw new RuleError(`${nameOf(url)} is not a Parquet file; it starts with "${starts}"`);
@@ -100,7 +125,10 @@ async function readTable(
   };
   try {
     const metadata = await parquetMetadataAsync(file, { parsers });
-    if (Number(metadata.num_rows) > maxRows) {
+    // Said twice in a file, and it is the groups that are read.
+    const inGroups = metadata.row_groups.map((group) => Number(group.num_rows));
+    const counts = [Number(metadata.num_rows), inGroups.reduce((sum, count) => sum + count, 0)];
+    if (Math.max(...counts) > maxRows) {
       throw new RuleError(
         `there are more than ${MAX_ROWS} rows, which is not read; subscribe to smaller files, or fewer of them`,
       );
@@ -111,8 +139,8 @@ async function readTable(
       if (type === "LIST" || type === "MAP") element.converted_type = type;
     }
     const scales = takeDecimals(metadata.schema);
-    const top = parquetSchema(metadata).children;
-    const read = top.filter(({ element }) => wanted?.has(element.name) ?? true);
+    const schema = parquetSchema(metadata);
+    const read = schema.children.filter(({ element }) => wanted?.has(element.name) ?? true);
     const rows = await parquetReadObjects({
       file,
       metadata,
@@ -131,7 +159,7 @@ async function readTable(
           }),
         ),
       ),
-      columns: top.map(({ element }) => element.name),
+      schema,
     };
   } catch (error) {
     if (error instanceof RuleError) throw error;
@@ -185,7 +213,13 @@ function takeDecimals(schema: SchemaElement[]): Scales {
   for (const element of schema) {
     const logical = element.logical_type?.type === "DECIMAL" ? element.logical_type : null;
     if (element.converted_type !== "DECIMAL" && !logical) continue;
-    scales.set(element, element.scale ?? logical?.scale ?? 0);
+    const scale = element.scale ?? logical?.scale ?? 0;
+    if (scale < 0 || scale > MAX_SCALE) {
+      throw new RuleError(
+        `a number in ${element.name} cannot have ${scale} digits after the point`,
+      );
+    }
+    scales.set(element, scale);
     delete element.converted_type;
     delete element.logical_type;
   }

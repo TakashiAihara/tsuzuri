@@ -77,6 +77,7 @@ const table = (...titles: string[]) =>
     titles.map((title, id) => ({ id: `${title}-${id}`, title })),
     { id: "STRING", title: "STRING" },
   );
+const footerOf = (body: Buffer) => body.length - 8 - body.readUInt32LE(body.length - 8);
 const SHORT = { url: FIELDS.url, title: "title" };
 
 describe("a table in Parquet", () => {
@@ -184,6 +185,25 @@ describe("a table that does not fit", () => {
     expect(await failure([table("One")], fields)).toBe(message);
   });
 
+  test.each([
+    ["author.nmae", "author.nmae"],
+    ["images[0].link", "images[0].link"],
+    ["images[*].link", "images[*].link"],
+  ])("a column inside another is missed as well: %s", async (from, name) => {
+    const fields = { ...SHORT, author: from };
+    expect(await failure([await readFile(FIXTURE)], fields)).toStartWith(
+      `fields.author: there is no column ${name}, only id, title, day, `,
+    );
+  });
+
+  test.each(["extra.nothing", "meta.nothing", "author.tags[5]", "images[7].url"])(
+    "what only a row can lack is no missing column: %s",
+    async (from) => {
+      const [item] = await items([await readFile(FIXTURE)], { ...SHORT, author: from });
+      expect(item?.author).toBeNull();
+    },
+  );
+
   test("of several columns for a field one will do", async () => {
     const [item] = await items([table("One")], { ...SHORT, author: ["by", "title"] });
     expect(item?.author).toBe("One");
@@ -201,6 +221,23 @@ describe("a table that does not fit", () => {
     );
     const cut = (await readFile(FIXTURE)).subarray(0, 1000);
     expect(await failure([cut])).toStartWith("part 0.parquet could not be read as Parquet: ");
+  });
+
+  test("the limit is for the rows there are, whatever the file says of itself", async () => {
+    const body = Buffer.from(table(...Array.from({ length: 10_001 }, () => "t")));
+    // The first thing after the schema is the number of rows: 10,001, to be 9,999.
+    body[body.indexOf(Buffer.from([0xa2, 0x9c, 0x01]), footerOf(body))] = 0x9e;
+    expect(await failure([body], SHORT)).toStartWith("there are more than 10000 rows");
+  });
+
+  test("a number with an impossible number of digits is not written out", async () => {
+    const body = await readFile(VALUES);
+    // The scale and the precision of `price`: 2 and 10, to be -64 and 10.
+    const name = body.indexOf("price", footerOf(body));
+    body[body.indexOf(Buffer.from([0x04, 0x15, 0x14]), name)] = 0x7f;
+    expect(await failure([body], { url: "id", title: "price" })).toBe(
+      "a number in price cannot have -64 digits after the point",
+    );
   });
 
   test("a table nobody would read as articles is not read", async () => {

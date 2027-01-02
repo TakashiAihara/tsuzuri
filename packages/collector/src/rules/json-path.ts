@@ -6,7 +6,7 @@ import { RuleError } from "./fields.ts";
  * same in the whole of JSONPath, so they can be added.
  */
 
-type Step = { name: string } | { index: number } | { every: true };
+export type Step = { name: string } | { index: number } | { every: true };
 
 /** `path` as a function from a value to everything the path leads to in it. */
 export function compileJsonPath(path: string): (value: unknown) => unknown[] {
@@ -70,7 +70,7 @@ const BRACKET = /\[\s*(?:(\*)|(-?\d+)|'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")\s
 /** `.name` and `.*`. A hyphen is a letter here, because there is no arithmetic. */
 const DOT = /\.(?:(\*)|([\p{L}\p{N}_$@-]+))/uy;
 
-function parseSteps(path: string): Step[] {
+export function parseSteps(path: string): Step[] {
   // `title` is short for `@.title`, and `[0]` for `@[0]`.
   const text = /^[$@](?=[.[]|$)/.test(path)
     ? path.slice(1)

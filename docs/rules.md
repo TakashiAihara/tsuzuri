@@ -240,7 +240,7 @@ The same paths, where the first name is a column: `title`, `author.name` in a co
 
 ## When a rule stops fitting
 
-A subscription whose rule finds no rows counts as failed, unless `allowEmpty` says otherwise. So does one whose rule finds no `url`, no `title` or no readable `publishedAt` in **any** row or entry, although the rule names that field. Nothing from that fetch is stored, the reason is its `lastError`, and it is tried again. Missing in some entries is fine. A table says which columns it has, so there a field of any kind fails when its column is in none of the files.
+A subscription whose rule finds no rows counts as failed, unless `allowEmpty` says otherwise. So does one whose rule finds no `url`, no `title` or no readable `publishedAt` in **any** row or entry, although the rule names that field. Nothing from that fetch is stored, the reason is its `lastError`, and it is tried again. Missing in some entries is fine. A table says which columns it has, so there a field of any kind fails when its column is in none of the files, a column inside another as well.
 
 Reading what was fetched has ten seconds, in a process of its own. A rule that is not through by then, usually for a regular expression that tries too many ways, fails as well and holds up nothing else.
 
