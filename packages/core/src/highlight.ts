@@ -6,9 +6,12 @@
  * or of digits matches as a whole word, everything else matches anywhere.
  */
 
-/** Runs that match as whole words. The same ranges as search_key(). */
+/** What stands on both sides of a word in a key. */
+const MARK = "\x1f";
+/** The same ranges as in search_key(). */
 const LETTER = "a-z\u00df-\u00f6\u00f8-\u02af\u0300-\u052f\u1e00-\u1fff";
-const RUN = new RegExp(`[${LETTER}]+|[0-9]+|\\s+|[^${LETTER}0-9\\s]+`, "gu");
+/** Runs that match as whole words. */
+const WORDS = new RegExp(`[${LETTER}]+|[0-9]+`, "gu");
 
 /**
  * What NFKC may merge into the character before it: marks, the later parts of a
@@ -45,50 +48,109 @@ export function searchSnippet(
   options: SnippetOptions = {},
 ): string | null {
   const text = firstCharacters(whole, SEARCHED);
-  const pattern = termsPattern(terms, options.prefix ?? false);
-  if (!pattern) return null;
+  const searched = searchKey(text);
+  const wanted = terms
+    .map((term) => searchKey(firstCharacters(term, SEARCHED)).key)
+    .map((key) => (options.prefix ? key.slice(0, lastOf(key) + 1) : key))
+    .filter((key) => key.replaceAll(MARK, "").trim() !== "");
 
-  const { folded, origin } = fold(text);
-  const matches: { start: number; end: number }[] = [];
-  let from = 0;
-  let to = 0;
-  for (const match of folded.matchAll(pattern)) {
-    const start = origin[match.index] as number;
-    // One character can fold into several (㍿). It is marked whole when only some
-    // of them match, so the end goes on to where the next one begins.
-    let after = match.index + match[0].length;
-    while (after < folded.length && origin[after] === origin[after - 1]) after += 1;
-    const end = origin[after] as number;
-    if (matches.length === 0) {
-      from = boundary(text, Math.max(0, start - LEAD));
-      to = boundary(text, Math.max(end, from + LENGTH));
-    }
-    if (end > to) break;
-    // Two matches can share such a character.
-    if (start >= (matches.at(-1)?.end ?? 0)) matches.push({ start, end });
+  let first: Range | null = null;
+  for (const key of wanted) {
+    const [match] = occurrences(searched, key);
+    if (match && (!first || match.start < first.start)) first = match;
   }
-  if (matches.length === 0) return null;
+  if (!first) return null;
+  const from = boundary(text, Math.max(0, first.start - LEAD));
+  const to = boundary(text, Math.max(first.end, from + LENGTH));
+
+  const matches: Range[] = [];
+  for (const key of wanted) {
+    for (const match of occurrences(searched, key)) {
+      if (match.start >= to) break;
+      matches.push(match);
+    }
+  }
+  matches.sort((a, b) => a.start - b.start || b.end - a.end);
 
   let html = "";
   let at = from;
-  for (const { start, end } of matches) {
+  for (let i = 0; i < matches.length; ) {
+    const { start, end: first } = matches[i++] as Range;
+    // Cut short by the end of the excerpt, it would not be the term any more.
+    if (first > to) continue;
+    let end = first;
+    // Two terms can share some of the text, or all of it.
+    for (; i < matches.length && (matches[i] as Range).start < end; i++) {
+      const next = (matches[i] as Range).end;
+      if (next <= to) end = Math.max(end, next);
+    }
     html += `${escapeHtml(text.slice(at, start))}<span class="keyword">${escapeHtml(text.slice(start, end))}</span>`;
     at = end;
   }
   return html + escapeHtml(text.slice(at, to));
 }
 
-/** The folded text, and for each of its positions the one it came from. */
-function fold(text: string): { folded: string; origin: number[] } {
+/** From where to where in the text. */
+type Range = { start: number; end: number };
+
+/** What the search compares, and for each of its characters where it came from. */
+type SearchKey = { key: string; origin: Range[] };
+
+/** The same as search_key() in 0011_search_bigrams.sql. */
+function searchKey(text: string): SearchKey {
   let folded = "";
-  const origin: number[] = [];
+  const from: Range[] = [];
   for (const match of text.matchAll(CLUSTER)) {
     const piece = foldCase(match[0]);
-    for (let i = 0; i < piece.length; i++) origin.push(match.index);
+    const range = { start: match.index, end: match.index + match[0].length };
+    for (let i = 0; i < piece.length; i++) from.push(range);
     folded += piece;
   }
-  origin.push(text.length);
-  return { folded, origin };
+
+  let key = "";
+  const origin: Range[] = [];
+  const add = (start: number, end: number) => {
+    key += folded.slice(start, end);
+    for (let i = start; i < end; i++) origin.push(from[i] as Range);
+  };
+  const mark = (at: number) => {
+    key += MARK;
+    origin.push(from[at] as Range);
+  };
+  let at = 0;
+  for (const word of folded.matchAll(WORDS)) {
+    const end = word.index + word[0].length;
+    // One space goes on each side of a word, also when there are more.
+    if (at > 0 && at < word.index && folded[at] === " ") at += 1;
+    add(at, word.index > at && folded[word.index - 1] === " " ? word.index - 1 : word.index);
+    mark(word.index);
+    add(word.index, end);
+    mark(end - 1);
+    at = end;
+  }
+  if (at > 0 && folded[at] === " ") at += 1;
+  add(at, folded.length);
+  return { key, origin };
+}
+
+/** Where a term is in the text, in order. The marks at its ends are not part of it. */
+function* occurrences({ key, origin }: SearchKey, term: string): Generator<Range> {
+  const last = lastOf(term);
+  let first = 0;
+  while (term[first] === MARK) first += 1;
+  for (let at = key.indexOf(term); at >= 0; at = key.indexOf(term, at + term.length)) {
+    yield {
+      start: (origin[at + first] as Range).start,
+      end: (origin[at + last] as Range).end,
+    };
+  }
+}
+
+/** Where the last character that is not a mark stands. */
+function lastOf(key: string): number {
+  let at = key.length - 1;
+  while (key[at] === MARK) at -= 1;
+  return at;
 }
 
 function foldCase(text: string): string {
@@ -96,39 +158,11 @@ function foldCase(text: string): string {
   // two characters of İ, where the search's makes one. U+001F is the search's own
   // mark, and a space when it is in a text.
   return text
-    .replaceAll("\x1f", " ")
+    .replaceAll(MARK, " ")
     .normalize("NFKC")
     .replaceAll("İ", "i")
     .toLowerCase()
     .replaceAll("ς", "σ");
-}
-
-function termsPattern(terms: readonly string[], prefix: boolean): RegExp | null {
-  const alternatives = terms
-    .map((term) => termPattern(foldCase(term).trim(), prefix))
-    .filter((source) => source !== "")
-    // Alternation takes the first that matches; the longest is what was meant.
-    .sort((a, b) => b.length - a.length);
-  return alternatives.length > 0 ? new RegExp(alternatives.join("|"), "gu") : null;
-}
-
-function termPattern(term: string, prefix: boolean): string {
-  const runs = term.match(RUN) ?? [];
-  return runs
-    .map((run, i) => {
-      if (/^\s/u.test(run)) return "\\s*";
-      const literal = run.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-      const kind = new RegExp(`^[${LETTER}]`, "u").test(run)
-        ? LETTER
-        : /^[0-9]/.test(run)
-          ? "0-9"
-          : null;
-      if (!kind) return literal;
-      const open = prefix && i === runs.length - 1;
-      // Spaces beside a word do not count, on either side.
-      return `${i > 0 ? "\\s*" : ""}(?<![${kind}])${literal}${open ? "" : `(?![${kind}])`}${i < runs.length - 1 ? "\\s*" : ""}`;
-    })
-    .join("");
 }
 
 /** Characters as PostgreSQL counts them, which for an emoji is one and not two. */
