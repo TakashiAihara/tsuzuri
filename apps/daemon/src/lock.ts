@@ -21,6 +21,8 @@ const LOCKS = {
   interest: 0x747a_0006,
   /** Two runs would each spend what is left of the hour. */
   enrichment: 0x747a_0007,
+  /** What is discarded in storage has to come after what was written there before. */
+  derived: 0x747a_0008,
 };
 
 export type LockName = keyof typeof LOCKS;
@@ -51,24 +53,29 @@ export function ifFree<T>(
  *
  * The signal ends the waiting, which then rejects. Work that has begun it
  * leaves alone.
+ *
+ * Several names are taken one after the other, on one connection. Anybody who
+ * needs the same ones has to take them in the same order.
  */
 export function whenFree<T>(
   sql: postgres.Sql,
-  name: LockName,
+  names: LockName | readonly LockName[],
   work: () => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
   return hold(sql, async (tx) => {
     signal?.throwIfAborted();
-    const turn = tx`SELECT pg_advisory_xact_lock(${LOCKS[name]})`;
-    const giveUp = () => turn.cancel();
-    signal?.addEventListener("abort", giveUp, { once: true });
-    try {
-      await turn;
-    } finally {
-      signal?.removeEventListener("abort", giveUp);
+    for (const name of [names].flat()) {
+      const turn = tx`SELECT pg_advisory_xact_lock(${LOCKS[name]})`;
+      const giveUp = () => turn.cancel();
+      signal?.addEventListener("abort", giveUp, { once: true });
+      try {
+        await turn;
+      } finally {
+        signal?.removeEventListener("abort", giveUp);
+      }
+      signal?.throwIfAborted();
     }
-    signal?.throwIfAborted();
     return work();
   });
 }

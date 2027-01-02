@@ -9,6 +9,7 @@ import {
 
 import { loadConfig } from "../config.ts";
 import { whenFree } from "../lock.ts";
+import { derivedForTest } from "../testing.ts";
 import { createEmbeddingService } from "./embeddings.ts";
 import { createInterestService, InterestPreconditionError } from "./interest.ts";
 
@@ -116,7 +117,11 @@ describeIfDb("createInterestService", () => {
   /** Bring embeddings up and load the controlled vectors. */
   async function ready(overrides: Record<string, string> = {}) {
     const cfg = config(overrides);
-    const embeddings = createEmbeddingService({ sql: handle.sql, config: cfg });
+    const embeddings = createEmbeddingService({
+      sql: handle.sql,
+      config: cfg,
+      derived: derivedForTest(handle.sql),
+    });
     await embeddings.start();
     await embeddings.stop();
     await insertEmbeddings(
@@ -316,7 +321,11 @@ describeIfDb("createInterestService", () => {
     // caller as a 5xx. Both preconditions have to be the same class or the
     // endpoint's 400-vs-500 split is decided by which one happened to fail.
     const cfg = config({ EMBEDDING_PROVIDER: "none" });
-    const embeddings = createEmbeddingService({ sql: handle.sql, config: cfg });
+    const embeddings = createEmbeddingService({
+      sql: handle.sql,
+      config: cfg,
+      derived: derivedForTest(handle.sql),
+    });
     await embeddings.start();
     const interest = createInterestService({ sql: handle.sql, config: cfg, embeddings });
     await expect(interest.rebuild()).rejects.toThrow(InterestPreconditionError);

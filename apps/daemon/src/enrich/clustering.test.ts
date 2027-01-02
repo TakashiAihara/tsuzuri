@@ -13,6 +13,7 @@ import { createLoader } from "../load/loader.ts";
 import { createLoadRunner } from "../load/runner.ts";
 import { createSubscriptions } from "../subscriptions.ts";
 import { createTagging } from "../tagging.ts";
+import { derivedForTest } from "../testing.ts";
 import { createClusteringService } from "./clustering.ts";
 import { createEmbeddingService } from "./embeddings.ts";
 import { createEnrichmentService } from "./enrichment.ts";
@@ -113,7 +114,11 @@ describeIfDb("clustering", () => {
       DATABASE_URL: DATABASE_URL as string,
       CLUSTERING_ENABLED: "true",
     });
-    const embeddings = createEmbeddingService({ sql: handle.sql, config });
+    const embeddings = createEmbeddingService({
+      sql: handle.sql,
+      config,
+      derived: derivedForTest(handle.sql),
+    });
     await embeddings.start();
     const interest = createInterestService({ sql: handle.sql, config, embeddings });
     clustering = createClusteringService({ sql: handle.sql, config, embeddings });
@@ -121,6 +126,7 @@ describeIfDb("clustering", () => {
     storageDir = await mkdtemp(join(tmpdir(), "tsuzuri-clustering-"));
     const storage = fileStorage(storageDir);
     const enrichment = createEnrichmentService({
+      derived: derivedForTest(handle.sql),
       sql: handle.sql,
       config,
       interest,

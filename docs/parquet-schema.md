@@ -12,12 +12,18 @@ Every key is `/`-separated segments. Each segment matches `^[A-Za-z0-9_=-][A-Za-
 | `inbox/<producer>/dt=YYYY-MM-DD/<id>.parquet` | Items in the schema below from another producer (not read yet: step 6 of the design) | other producers |
 | `events/dt=YYYY-MM-DD/<batchId>.parquet` | What a person did, in the event schema below, one file per change or import of subscriptions | daemon |
 | `events/dt=YYYY-MM-DD/<batchId>-item-state.parquet` | The same schema, for what was read, starred and skipped, one file for all marks of a minute | daemon |
+| `events/dt=YYYY-MM-DD/<batchId>-tags.parquet` | The same schema, for tags, one file for all changes of a minute | daemon |
+| `derived/enrichments/dt=YYYY-MM-DD/<stamp>.parquet` | What a chat model answered about items | daemon |
+| `derived/item-tags/dt=YYYY-MM-DD/<stamp>.parquet` | Which tags a model attached to items | daemon |
+| `derived/embeddings/<model>/dt=YYYY-MM-DD/<stamp>.parquet` | Embeddings of items from one model | daemon |
 | `_runs/<runId>.json` | One JSON record per collector flush: `runId`, `startedAt`, `finishedAt`, `items` (rows written) and per subscription `id`, `status` (`fetched` / `unchanged` / `failed`), `seen`, `written`, `error`. For diagnosis; nothing reads it back | collector |
 | `_state/collector.json` | The collector's per-subscription fetch state. Internal to the collector, not a contract | collector |
 
 - `dt` is the UTC day the file was written, not the day of the items in it.
 - `runId` is `YYYYMMDDTHHMMSSZ-<8 hex>` in UTC, so run ids sort by write time.
 - `batchId` has the form of a `runId`.
+- `<stamp>` is a `runId` to the millisecond: `YYYYMMDDTHHMMSSmmmZ-<8 hex>`.
+- `<model>` is the model's name with what a key cannot hold replaced, its dimensions and eight hex digits that stand for provider, model and dimensions. Embeddings under one can be compared with each other and with no others.
 - Inbox producers name their files so that they sort by write time too.
 
 ## Items
@@ -97,3 +103,44 @@ A file whose name ends in `-item-state.parquet` holds events about items and not
 - The same event may be in two files, with the same `event_id` and `at`, for example when a write that was reported as failed had arrived. It counts once.
 - An event may be about an item that is in no file of `items/`.
 - A file or an event that does not follow this schema stops the reader. None is skipped.
+
+## What the models made
+
+`schema_version` 1. Written by the daemon and its rounds, and published so that it can be read. Unlike the events this is no record of what anybody did: what is missing can be made again. It is up to an hour behind.
+
+`derived/enrichments/`:
+
+| Column | Parquet type | Meaning |
+|---|---|---|
+| `item_id` | BYTE_ARRAY (UTF8) | The item. Null in a row that discards |
+| `kind` | BYTE_ARRAY (UTF8) | `summary` or `tags`. Null in a row that discards |
+| `model` | BYTE_ARRAY (UTF8) | The chat model |
+| `prompt_version` | BYTE_ARRAY (UTF8) | The prompt it was asked with |
+| `content` | BYTE_ARRAY (UTF8) | JSON text: `{"summary": "…"}`, or `{"tags": […], "candidates": […]}` with the words of tags it chose and of those it suggested. Null in a row that discards |
+| `created_at` | INT64 (TIMESTAMP_MILLIS, UTC) | When it answered |
+| `schema_version` | INT32 | `1` |
+
+`derived/item-tags/`:
+
+| Column | Parquet type | Meaning |
+|---|---|---|
+| `item_id` | BYTE_ARRAY (UTF8) | The item |
+| `tag` | BYTE_ARRAY (UTF8) | The tag's id, as in the events |
+| `created_at` | INT64 (TIMESTAMP_MILLIS, UTC) | When it was attached |
+| `schema_version` | INT32 | `1` |
+
+`derived/embeddings/<model>/`:
+
+| Column | Parquet type | Meaning |
+|---|---|---|
+| `item_id` | BYTE_ARRAY (UTF8) | The item. Null in a row that discards |
+| `provider` | BYTE_ARRAY (UTF8) | |
+| `model` | BYTE_ARRAY (UTF8) | |
+| `embedding` | LIST of FLOAT | The values fit half precision. Null in a row that discards |
+| `created_at` | INT64 (TIMESTAMP_MILLIS, UTC) | When it was made |
+| `schema_version` | INT32 | `1` |
+
+- Of several rows with the same item, kind, model and prompt version, or the same item under one `<model>`, the one with the latest `created_at` counts.
+- A row without an item discards: every row from the same model and prompt version, or under the same `<model>`, with a `created_at` no later than its own does not count any more.
+- A tag attached by a model is on the item only if no decision in the events says otherwise, and if the tag is there.
+- A kind that is not listed here is to be passed over.

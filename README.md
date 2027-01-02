@@ -81,7 +81,7 @@ All settings are environment variables. Only `DATABASE_URL` is required.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `DATABASE_URL` | — | PostgreSQL connection string |
-| `TSUZURI_STORAGE` | `file://./data` | Where fetched items, your subscriptions and what you read, starred or skipped are kept: `file://<dir>` or `s3://<bucket>` (credentials from the `AWS_*` variables). PostgreSQL is rebuilt from it with `tsuzuri rebuild` |
+| `TSUZURI_STORAGE` | `file://./data` | Where fetched items, your subscriptions, what you read, starred, skipped or tagged, and what the models made of it are kept: `file://<dir>` or `s3://<bucket>` (credentials from the `AWS_*` variables). PostgreSQL is rebuilt from it with `tsuzuri rebuild`. A new, empty database fills itself from it |
 | `SPOOL_DIR` | `./spool` | Local directory where reads, stars, skips and tags wait until they are written to the storage: up to a minute, longer while the storage does not answer. Put it on a disk that outlives the process |
 | `SPOOL_ENABLED` | `true` | Turn off where no disk outlives the process. Each change is then written to the storage before it is answered, which takes a round trip and an object of its own. `TSUZURI_STORAGE` must then be set |
 | `HOST` | `127.0.0.1` | Daemon bind address |
@@ -185,14 +185,14 @@ On first start the daemon asks the model how wide its vectors are, builds the ve
 
 **One model per installation.** pgvector fixes the vector width in the column definition, so vectors from two models cannot share it — and even at equal widths their spaces are unrelated, which would make the distances between them meaningless rather than merely inaccurate. Point the configuration at a different model and the daemon keeps serving, but leaves vector search switched off and tells you why, rather than comparing vectors that are not comparable.
 
-Switching means re-embedding everything:
+Switching means re-embedding everything that the new model has not embedded before:
 
 ```bash
 # Change EMBEDDING_MODEL in the environment first, restart, then:
 tsuzuri reindex --embedding-model <the-new-model>
 ```
 
-That discards every existing vector, which is why it takes the model name: the flag confirms what is being rebuilt, it does not select it. `tsuzuri reindex` with no flag just reports backfill progress, since the daemon fills gaps on its own.
+That takes every existing vector out of the database, which is why it takes the model name: the flag confirms what is being rebuilt, it does not select it. The vectors of the old model stay in the storage, so switching back only embeds what came in between. Naming the model that is in use already makes all of them anew. `tsuzuri reindex` with no flag just reports backfill progress, since the daemon fills gaps on its own.
 
 ### Ranked reading
 
@@ -373,6 +373,8 @@ Enrichments accumulate, because the comparison between two prompt versions is th
 ```bash
 tsuzuri enrich prune --keep-current   # drops every other model and prompt version
 ```
+
+What a model answered, which tags it attached and the embeddings are copied to the storage within the hour. A rebuild or a new database takes them from there instead of asking the models again, and does not bring back what was pruned.
 
 `tsuzuri doctor` reports whether a model is configured, which one, the prompt versions this build would write under, how much has been summarised, tagged or failed, and the last error a pass refused to charge to an article.
 

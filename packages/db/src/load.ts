@@ -142,9 +142,9 @@ export async function applyItemObject(
   });
 }
 
-/** Drop the ledger so the next loadPending applies every object again. */
-export async function forgetLoadedObjects(sql: postgres.Sql): Promise<void> {
-  await sql`DELETE FROM loaded_objects`;
+/** Drop the ledger, or the part under a prefix, so that those objects are applied again. */
+export async function forgetLoadedObjects(sql: postgres.Sql, prefix = ""): Promise<void> {
+  await sql`DELETE FROM loaded_objects WHERE starts_with(key, ${prefix})`;
 }
 
 /**

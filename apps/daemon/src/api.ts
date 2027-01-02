@@ -541,11 +541,12 @@ export function createApi(deps: ApiDeps) {
 
   /**
    * Re-apply everything in storage to PostgreSQL: the subscription list and
-   * what was read, starred and skipped from their events, then every object of
-   * items.
+   * what was read, starred, skipped and tagged from their events, then every
+   * object of items and of what the models made of them.
    *
-   * Items are not deleted first: embeddings, enrichments and tag decisions are
-   * not in storage yet, so removing items would cascade them away.
+   * Items are not deleted first. They would take with them what has to be made
+   * again or waited for: clusters, what failed and when to try again, and
+   * whatever belongs to an object that cannot be read.
    */
   app.post("/rebuild", async (c) => c.json(await loads.rebuild()));
 

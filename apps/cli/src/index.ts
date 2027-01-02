@@ -458,7 +458,7 @@ program
 
 program
   .command("rebuild")
-  .description("rebuild subscriptions, items, reads and stars in PostgreSQL from storage")
+  .description("rebuild PostgreSQL from storage")
   .action(async () => {
     const result = await call<RebuildResponse>(globals(), "/rebuild", { method: "POST" });
     if (globals().json) return printJson(result);
@@ -682,7 +682,7 @@ program
   .description("embed items that have no vector yet")
   .option(
     "--embedding-model <name>",
-    "rebuild every vector into this model; must match the configured EMBEDDING_MODEL. Destroys all existing vectors",
+    "rebuild every vector into this model; must match the configured EMBEDDING_MODEL. Discards the vectors there are",
   )
   .action(async (opts: { embeddingModel?: string }) => {
     // Without the flag this is a plain backfill, which the daemon is doing

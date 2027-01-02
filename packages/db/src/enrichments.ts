@@ -74,7 +74,7 @@ export async function writeEnrichment(
       ${JSON.stringify(row.content)}::jsonb
     )
     ON CONFLICT (item_id, kind, lang, model, prompt_version) DO UPDATE
-      SET content = EXCLUDED.content, created_at = now()
+      SET content = EXCLUDED.content, created_at = now(), stored = false
   `;
 }
 
@@ -361,33 +361,45 @@ export async function suggestionsForReview(
 }
 
 /**
- * Delete every enrichment that is not one of the named combinations, and
- * report how many rows went.
+ * Every combination that is not one of the named ones, and until when to discard it.
  *
- * Which combinations survive is the caller's to name, never a rule computed
- * here: automatic pruning would delete the comparison the key exists to make
- * possible (D27). Naming nothing therefore keeps nothing.
+ * Which combinations survive a prune is the caller's to name, never a rule
+ * computed here: automatic pruning would delete the comparison the key exists to
+ * make possible (D27). Naming nothing therefore keeps nothing.
+ *
+ * `toCome` are those of answers that are not in the table yet, each with its
+ * last one. The time is now, or after the last answer where that is from a clock
+ * ahead of this one. Storage has times to the millisecond.
  */
-export async function pruneEnrichments(
+export async function prunableEnrichments(
   sql: postgres.Sql,
   keep: ReadonlyArray<{ model: string; promptVersion: string }>,
-): Promise<number> {
+  toCome: ReadonlyArray<{ model: string; promptVersion: string; at: Date }> = [],
+): Promise<{ model: string; promptVersion: string; at: Date }[]> {
   const models = keep.map((entry) => entry.model);
   const promptVersions = keep.map((entry) => entry.promptVersion);
 
-  const rows = await sql<{ pruned: number }[]>`
-    WITH pruned AS (
-      DELETE FROM enrichments e
-      WHERE NOT EXISTS (
-        SELECT 1
-        FROM unnest(${models}::text[], ${promptVersions}::text[]) AS keep (model, prompt_version)
-        WHERE keep.model = e.model AND keep.prompt_version = e.prompt_version
-      )
-      RETURNING 1
+  const rows = await sql<{ model: string; promptVersion: string; at: string }[]>`
+    SELECT model, prompt_version AS "promptVersion",
+           greatest(now(), max(created_at)) + interval '1 millisecond' AS at
+    FROM (
+      SELECT model, prompt_version, created_at FROM enrichments
+      UNION ALL
+      SELECT model, prompt_version, at::timestamptz
+      FROM unnest(
+        ${toCome.map((one) => one.model)}::text[],
+        ${toCome.map((one) => one.promptVersion)}::text[],
+        ${toCome.map((one) => one.at.toISOString())}::text[]
+      ) AS t (model, prompt_version, at)
+    ) e
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM unnest(${models}::text[], ${promptVersions}::text[]) AS keep (model, prompt_version)
+      WHERE keep.model = e.model AND keep.prompt_version = e.prompt_version
     )
-    SELECT count(*)::int AS pruned FROM pruned
+    GROUP BY model, prompt_version
   `;
-  return rows[0]?.pruned ?? 0;
+  return rows.map((row) => ({ ...row, at: new Date(row.at) }));
 }
 
 /**

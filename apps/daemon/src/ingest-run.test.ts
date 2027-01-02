@@ -16,6 +16,7 @@ import { createEmbeddingService } from "./enrich/embeddings.ts";
 import { createEnrichmentService } from "./enrich/enrichment.ts";
 import { createInterestService } from "./enrich/interest.ts";
 import { createIngestion } from "./ingestion.ts";
+import { derivedForTest } from "./testing.ts";
 
 /**
  * The API fetching through the collector and filling PostgreSQL through the
@@ -143,12 +144,17 @@ describeIfDb("ingest through the collector and the loader", () => {
       DATABASE_URL: DATABASE_URL as string,
       FETCH_ALLOW_PRIVATE_TARGETS: "true",
     });
-    const embeddings = createEmbeddingService({ sql: handle.sql, config });
+    const embeddings = createEmbeddingService({
+      sql: handle.sql,
+      config,
+      derived: derivedForTest(handle.sql),
+    });
     await embeddings.start();
     const interest = createInterestService({ sql: handle.sql, config, embeddings });
     await interest.start();
     const clustering = createClusteringService({ sql: handle.sql, config, embeddings });
     const enrichment = createEnrichmentService({
+      derived: derivedForTest(handle.sql),
       sql: handle.sql,
       config,
       interest,

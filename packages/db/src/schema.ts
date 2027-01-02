@@ -212,6 +212,9 @@ export const enrichments = pgTable(
     content: jsonb("content").$type<unknown>().notNull(),
 
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+
+    /** Whether storage has it. See derived.ts. */
+    stored: boolean("stored").notNull().default(false),
   },
   (table) => [
     primaryKey({
@@ -324,6 +327,8 @@ export const itemTags = pgTable(
       .references(() => items.id, { onDelete: "cascade" }),
     tagId: uuid("tag_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Whether storage has it. See derived.ts. */
+    stored: boolean("stored").notNull().default(false),
   },
   (table) => [
     primaryKey({ columns: [table.itemId, table.tagId] }),

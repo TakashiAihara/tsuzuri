@@ -72,7 +72,7 @@ Names decided 2026-11-08. They are a public contract, because other producers wr
 | `events/dt=YYYY-MM-DD/<batchId>.parquet` | Subscription events | viewer | append, compacted |
 | `events/dt=YYYY-MM-DD/<batchId>-item-state.parquet` | Item-state events (step 4) | viewer | append, compacted |
 | `_runs/<runId>.json` | One record per collector run: requests, items, failures | collector | append, deleted after 30 days |
-| `derived/enrichments/`, `derived/embeddings/<model>/` | AI outputs (step 7) | enrichment and embedding workers | append |
+| `derived/enrichments/`, `derived/item-tags/`, `derived/embeddings/<model>/` | AI outputs (step 7) | daemon and rounds | append |
 | `_state/collector.json` | Fetch state per subscription: ETag, Last-Modified, content hash, recent item ids, next due time, failures | collector | overwritten each run |
 
 - One file per flush, not per subscription and not per scheduler tick. The scheduler keeps its 30-second tick and fetches whatever is due, but the collector buffers the normalised items and writes one Parquet file at most every five minutes (and on shutdown), followed by `_state` and `_runs`. That caps objects at 288 a day; a file per tick would be up to 2,880, and a file per subscription thousands. A "run" (`runId`) is one flush. Compaction merges a day into one file. Between flushes the collector advances each subscription's state (next due time, ETag, recent ids) in memory and decides what is due from that, so a subscription fetched at one tick is not fetched again at the next; the flush persists it. A crash loses the buffer and the in-memory state together, and since `_state` was not advanced for those items either, the next fetch writes them again.
@@ -180,6 +180,16 @@ Built in two PRs. 3a makes the events the record; 3b lets the collector run with
 ### 7. AI outputs in storage
 
 Decided 2026-11-08: AI outputs are kept in storage. Enrichments (summary, tags) and embeddings are appended to `derived/enrichments/` and `derived/embeddings/<model>/`, and rebuild loads them instead of recomputing. Clustering, SimHash and interest profiles are recomputed: they are cheap and depend on settings that may have changed. Approving and rejecting a suggested tag are user decisions, not AI output. Approving one makes a tag, and is recorded as `create_tag` since tags became events (2026-12-31, tags.md). Rejecting one appends a `reject_tag` event from this step, with the same first-start carry-over of existing decisions. Those are marked in PostgreSQL until they are recorded, since storage may hold events about tags from before this kind.
+
+Built (2027-01-02):
+
+- PostgreSQL has an answer first, and it shows at once. What is not in storage yet is marked, and once the oldest of it has waited 45 minutes a load writes all of it, in an object or more for each kind. An answer and the tags it led to go together: an article that has the answer is not asked about again, so its tags would stay missing. An object for every answer would be thousands a month. The marks also do the carry-over: on the first start everything has waited long enough. Should PostgreSQL be lost in between, the models are asked again for less than an hour of work. `tsuzuri rebuild` writes all that waits first.
+- Which tags a model attached is kept apart from what it answered (`derived/item-tags/`), by the id of the tag. The answer holds words, and after a tag was renamed a word no longer leads to it. What was suggested is counted again from the answers.
+- Loading comes after the articles, since every row is about one. The newest row about the same thing counts, so the order does not matter and loading twice changes nothing. What was voided is remembered in PostgreSQL as well, for older rows that turn up after it. An object that cannot be read, or that PostgreSQL refuses, is left out and named in the log, unlike an event: its rows can be made again.
+- No model is asked while a load may still bring its answers, or a new database would pay for everything a second time while it fills. What belongs to an article that storage cannot give is waited for no longer than the load.
+- Nothing is taken out of storage. `tsuzuri enrich prune` and a reindex with the model in use write a row that voids what is older; otherwise a rebuild would bring it back.
+- A reindex with another model first writes what is not in storage yet, and then takes what storage has from the new one before it asks it for the rest. So going back to a model costs only what came in between. If storage stops answering halfway, the next load goes on with it.
+- Measured with 20,000 articles: 3.4 KB for an embedding of 1,024 dimensions, which is written as a list of floats that DuckDB reads as it is. Writing them with 40,000 answers took 8 seconds and loading 10, from a local disk.
 
 ## Effect on existing issues
 

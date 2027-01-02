@@ -15,6 +15,7 @@ import type postgres from "postgres";
 
 import { loadConfig } from "../config.ts";
 import { whenFree } from "../lock.ts";
+import { derivedForTest } from "../testing.ts";
 import { createEmbeddingService } from "./embeddings.ts";
 import {
   createEnrichmentService,
@@ -131,6 +132,7 @@ describeIfDb("createEnrichmentService", () => {
     interest: InterestService = NO_INTEREST,
   ): EnrichmentService {
     return createEnrichmentService({
+      derived: derivedForTest(handle.sql),
       sql: handle.sql,
       config: config(overrides),
       interest,
@@ -414,7 +416,11 @@ describeIfDb("createEnrichmentService", () => {
       EMBEDDING_BASE_URL: `http://127.0.0.1:${embeddings.port}/v1`,
       EMBEDDING_MODEL: "stub",
     });
-    const vectors = createEmbeddingService({ sql: handle.sql, config: cfg });
+    const vectors = createEmbeddingService({
+      sql: handle.sql,
+      config: cfg,
+      derived: derivedForTest(handle.sql),
+    });
     await vectors.start();
     await vectors.stop();
     await insertEmbeddings(handle.sql, [
@@ -1024,7 +1030,11 @@ describeIfDb("createEnrichmentService", () => {
       EMBEDDING_BASE_URL: `http://127.0.0.1:${embeddings.port}/v1`,
       EMBEDDING_MODEL: "stub",
     });
-    const vectors = createEmbeddingService({ sql: handle.sql, config: cfg });
+    const vectors = createEmbeddingService({
+      sql: handle.sql,
+      config: cfg,
+      derived: derivedForTest(handle.sql),
+    });
     await vectors.start();
     await vectors.stop();
     await insertEmbeddings(handle.sql, [
@@ -1343,6 +1353,42 @@ describeIfDb("createEnrichmentService", () => {
     expect(await kinds()).toEqual(["summary", "translation"]);
     expect(await enrichment.prune()).toBe(1);
     expect(await kinds()).toEqual(["summary"]);
+  });
+
+  test("many prunes at once do not use up the connections", async () => {
+    await seedItem("a");
+    await writeEnrichment(handle.sql, {
+      itemId: "a",
+      kind: "summary",
+      model: "chat-old",
+      promptVersion: "summary.v1",
+      content: { summary: "from the model before" },
+    });
+    const enrichment = service(stubChat(answerEachPrompt()).chat);
+    // More than any pool here has.
+    const pruned = await Promise.all(Array.from({ length: 30 }, () => enrichment.prune()));
+    expect(pruned.reduce((sum, count) => sum + count, 0)).toBe(1);
+  });
+
+  test("a rerun is refused until what storage has is loaded, where the daemon loads it", async () => {
+    await seedItem("a");
+    const { chat, asked } = stubChat(answerEachPrompt());
+    const before = (overrides: Record<string, string>) =>
+      createEnrichmentService({
+        derived: { ...derivedForTest(handle.sql), isCaughtUp: () => false },
+        sql: handle.sql,
+        config: config(overrides),
+        interest: NO_INTEREST,
+        provider: chat,
+      });
+    const since = new Date(Date.now() - 7 * 24 * 60 * 60_000);
+    const run = { since, kind: "summary" as const, force: false };
+
+    await expect(before({}).runOver(run)).rejects.toThrow("still being loaded");
+    expect(asked).toHaveLength(0);
+    // A round does the loading there, and this daemon would never be ready.
+    await before({ LOOPS_ENABLED: "false" }).runOver(run);
+    expect(asked).toHaveLength(1);
   });
 
   test("prune with no model configured has no current combination to keep", async () => {
