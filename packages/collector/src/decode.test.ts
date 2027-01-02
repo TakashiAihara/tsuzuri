@@ -79,6 +79,14 @@ describe("decodePage", () => {
   test("an XHTML page declares it as XML", () => {
     const page = bytes('<?xml version="1.0" encoding="Shift_JIS"?><!DOCTYPE html><html></html>');
     expect(decodePage(page).encoding).toBe("shift_jis");
+
+    const silent = '<?xml version="1.0"?><!-- <?xml version="1.0" encoding="Shift_JIS"?> --><p>';
+    expect(decodePage(bytes(silent)).encoding).toBe("utf-8");
+  });
+
+  test("the first that there is counts", () => {
+    expect(encodingOf(`<meta charset="X-MADE-UP"><meta charset="Shift_JIS">`)).toBe("shift_jis");
+    expect(encodingOf(`<meta charset="EUC-JP"><meta charset="Shift_JIS">`)).toBe("euc-jp");
   });
 
   test.each([

@@ -90,16 +90,17 @@ export function decodePage(input: Uint8Array, contentType?: string | null): Deco
   const head = headOf(input, PAGE_SNIFF_BYTES);
   return decodeAs(input, [
     charsetOf(contentType),
-    metaCharset(head),
-    head.trimStart().startsWith("<?xml") ? XML_DECLARATION_ENCODING.exec(head)?.[1] : undefined,
+    ...metaCharsets(head),
+    XML_DECLARATION_ENCODING.exec(/^\s*<\?xml\s[^>]*>/i.exec(head)?.[0] ?? "")?.[1],
   ]);
 }
 
 /**
- * What a `<meta>` of the page declares. Parsed rather than searched for: a
+ * What the `<meta>`s of the page declare, in order. Parsed rather than searched for: a
  * description, a script or a comment may well talk about a charset.
  */
-function metaCharset(head: string): string | undefined {
+function metaCharsets(head: string): string[] {
+  const found: string[] = [];
   const inside: DefaultTreeAdapterTypes.Node[] = [parse(head)];
   for (let node = inside.pop(); node; node = inside.pop()) {
     if ("tagName" in node && node.tagName === "meta") {
@@ -109,11 +110,11 @@ function metaCharset(head: string): string | undefined {
         (attributes.get("http-equiv")?.toLowerCase() === "content-type"
           ? charsetOf(attributes.get("content"))
           : undefined);
-      if (declared) return declared;
+      if (declared) found.push(declared);
     }
     if ("childNodes" in node) inside.push(...node.childNodes.toReversed());
   }
-  return undefined;
+  return found;
 }
 
 /**
