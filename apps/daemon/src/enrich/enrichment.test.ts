@@ -13,6 +13,7 @@ import {
 import type postgres from "postgres";
 
 import { loadConfig } from "../config.ts";
+import { whenFree } from "../lock.ts";
 import { createEmbeddingService } from "./embeddings.ts";
 import {
   createEnrichmentService,
@@ -1315,6 +1316,27 @@ describeIfDb("createEnrichmentService", () => {
     expect(interrupted).toBe(true);
     expect(await failures()).toEqual([]);
     expect(await storedSummaries()).toEqual([]);
+  });
+
+  test("stop does not wait for the round that a request waits for", async () => {
+    const round = createDatabase({ url: DATABASE_URL as string, max: 1 });
+    try {
+      await seedItem("a");
+      const { chat, asked } = stubChat(answerEachPrompt());
+      const enrichment = service(chat);
+      await whenFree(round.sql, "enrichment", async () => {
+        const request = enrichment.runOver({ since: new Date(0), kind: null, force: false }).then(
+          () => null,
+          (error: Error) => error,
+        );
+        await Bun.sleep(50);
+        await enrichment.stop();
+        expect(await request).toBeInstanceOf(Error);
+      });
+      expect(asked).toHaveLength(0);
+    } finally {
+      await round.close();
+    }
   });
 
   test("a stopped service can be started again", async () => {

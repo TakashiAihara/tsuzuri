@@ -48,6 +48,30 @@ describeIfDb("locks between processes", () => {
     expect(order).toEqual(["first", "second"]);
   });
 
+  test("waiting can be given up, and leaves nothing behind", async () => {
+    const giveUp = new AbortController();
+    let began = false;
+    await whenFree(one.sql, "loader", async () => {
+      const waiting = whenFree(
+        other.sql,
+        "loader",
+        async () => {
+          began = true;
+        },
+        giveUp.signal,
+      ).then(
+        () => null,
+        (error: Error) => error,
+      );
+      await Bun.sleep(50);
+      giveUp.abort();
+      expect(await waiting).toBeInstanceOf(Error);
+    });
+    expect(began).toBe(false);
+    expect(await whenFree(other.sql, "loader", async () => 1)).toBe(1);
+    await expect(whenFree(other.sql, "loader", async () => 1, giveUp.signal)).rejects.toThrow();
+  });
+
   test.each([
     ["never ends", () => new Promise<void>(() => {})],
     ["ends later", () => Bun.sleep(200)],

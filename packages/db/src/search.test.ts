@@ -498,14 +498,19 @@ describeIfDb("matching", () => {
     expect(await textScores(sql, [page])).toEqual([{ id: "whole", score: 1 }]);
   });
 
-  test("the end of an article of many short words is found", async () => {
-    await handle.sql`DELETE FROM items`;
+  test.each([
     // 80,000 characters, and their key has 120,000.
-    await handle.sql`
+    ["many short words", "a ".repeat(40_000)],
+    // One character that NFKC writes out as 18: the key has 540,000.
+    ["characters that stand for many", "\u{fdfa}".repeat(30_000)],
+  ])("the end of an article of %s is found", async (_, text) => {
+    const { sql } = handle;
+    await sql`DELETE FROM items`;
+    await sql`
       INSERT INTO items (id, url, canonical_url, published_at, search_text)
-      VALUES ('words', 'words', 'words', now(), ${`${"a ".repeat(40_000)}猫`})
+      VALUES ('long', 'long', 'long', now(), ${`${text}猫`})
     `;
-    expect(await textScores(handle.sql, ["猫"])).toEqual([{ id: "words", score: 1 }]);
+    expect(await textScores(sql, ["猫"])).toEqual([{ id: "long", score: 1 }]);
   });
 
   test("case does not depend on the locale of the database", async () => {

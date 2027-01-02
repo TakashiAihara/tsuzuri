@@ -1083,7 +1083,8 @@ export function createEnrichmentService(deps: {
           forceBefore: cutoff ? cutoff.toISOString() : null,
         };
       };
-      return exclusive(() => whenFree(sql, "enrichment", rerun));
+      // A round may be at it for minutes. Shutting down does not wait for that.
+      return exclusive(() => whenFree(sql, "enrichment", rerun, inFlight.signal));
     },
 
     /**

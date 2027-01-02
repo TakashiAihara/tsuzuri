@@ -109,7 +109,8 @@ There are now two processes where the code counted on one. Advisory locks in Pos
 - One collector at a time. The service still fetches when it is asked to (`tsuzuri fetch`), with a collector made for that run, because one that lives on would trust a fetch state that a round has changed since.
 - The subscription list is read and written to `sources` by one process at a time. Otherwise a round that read the list just before a subscription was added would take it out of `sources` again.
 - One loader at a time.
-- Migrations.
+- One embedding pass, one rebuild of the interest profile and one enrichment run at a time. Otherwise the same articles would be sent to the same models twice, and two runs would each spend what is left of the hour.
+- Migrations, and the first creation of the embedding table.
 
 Reads and stars stay with the service alone. A round that restored them on a new database could overwrite one that is being made just then.
 

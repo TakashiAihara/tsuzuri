@@ -46,10 +46,29 @@ export function ifFree<T>(
   });
 }
 
-/** Do the work once no other process is at it. */
-export function whenFree<T>(sql: postgres.Sql, name: LockName, work: () => Promise<T>): Promise<T> {
+/**
+ * Do the work once no other process is at it.
+ *
+ * The signal ends the waiting, which then rejects. Work that has begun it
+ * leaves alone.
+ */
+export function whenFree<T>(
+  sql: postgres.Sql,
+  name: LockName,
+  work: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
   return hold(sql, async (tx) => {
-    await tx`SELECT pg_advisory_xact_lock(${LOCKS[name]})`;
+    signal?.throwIfAborted();
+    const turn = tx`SELECT pg_advisory_xact_lock(${LOCKS[name]})`;
+    const giveUp = () => turn.cancel();
+    signal?.addEventListener("abort", giveUp, { once: true });
+    try {
+      await turn;
+    } finally {
+      signal?.removeEventListener("abort", giveUp);
+    }
+    signal?.throwIfAborted();
     return work();
   });
 }
