@@ -30,12 +30,14 @@ export type TagDecision = "on" | "off";
  * `create_tag` and `update_tag` carry the whole tag as it is after the change,
  * as subscription events do. `create_tag` also brings back a deleted one, under
  * the id it had. `clear_tag` leaves an article without a decision, which only
- * undoing does: taking a tag off is a decision too.
+ * undoing does: taking a tag off is a decision too. `reject_tag` is about a word
+ * and no tag: a model suggested it as one, and the person does not want it.
  */
 export type TagEvent = EventStamp & { userId: string; op: string } & (
     | { kind: "tag" | "untag" | "clear_tag"; tagId: string; itemId: string }
     | { kind: "create_tag" | "update_tag"; tagId: string; tag: Tag }
     | { kind: "delete_tag"; tagId: string; mergedInto: string | null }
+    | { kind: "reject_tag"; word: string }
   );
 export type TagItemEvent = Extract<TagEvent, { itemId: string }>;
 
@@ -61,7 +63,14 @@ export type TagDecisionState = {
   itemId: string;
 } & Changed<TagDecision | null>;
 
-export type Tagging = { tags: TagState[]; decisions: TagDecisionState[] };
+/** A word that is not to be suggested again. Nothing takes it back: making the tag goes before it. */
+export type TagRejection = { userId: string; word: string; op: string; at: Date };
+
+export type Tagging = {
+  tags: TagState[];
+  decisions: TagDecisionState[];
+  rejections: TagRejection[];
+};
 
 const DECISIONS = { tag: "on", untag: "off", clear_tag: null } as const;
 
@@ -75,19 +84,30 @@ const DECISIONS = { tag: "on", untag: "off", clear_tag: null } as const;
  */
 export function foldTagging(
   events: Iterable<TagEvent>,
-  known: Tagging = { tags: [], decisions: [] },
+  known: Tagging = { tags: [], decisions: [], rejections: [] },
 ): Tagging {
   const tags = new Map(known.tags.map((state) => [tagKeyOf(state), state]));
   const decisions = new Map(known.decisions.map((state) => [decisionKeyOf(state), state]));
+  const rejections = new Map(known.rejections.map((state) => [rejectionKeyOf(state), state]));
   const changedTags = new Map<string, TagState>();
   const changedDecisions = new Map<string, TagDecisionState>();
+  const changedRejections = new Map<string, TagRejection>();
   const seen = new Set<string>();
 
   for (const event of [...events].sort(compareEvents)) {
     if (seen.has(event.eventId)) continue;
     seen.add(event.eventId);
-    const { userId, tagId, op, at } = event;
+    const { userId, op, at } = event;
 
+    if (event.kind === "reject_tag") {
+      const key = rejectionKeyOf(event);
+      const base = rejections.get(key);
+      if (base && at <= base.at) continue;
+      changedRejections.set(key, { userId, word: event.word, op, at });
+      continue;
+    }
+
+    const { tagId } = event;
     if ("itemId" in event) {
       const key = decisionKeyOf(event);
       const base = decisions.get(key);
@@ -118,7 +138,11 @@ export function foldTagging(
         : { tag: event.tag, deleted: null };
     changedTags.set(key, { userId, tagId, value, before: last?.value ?? null, op, at });
   }
-  return { tags: [...changedTags.values()], decisions: [...changedDecisions.values()] };
+  return {
+    tags: [...changedTags.values()],
+    decisions: [...changedDecisions.values()],
+    rejections: [...changedRejections.values()],
+  };
 }
 
 function tagKeyOf({ userId, tagId }: { userId: string; tagId: string }): string {
@@ -126,6 +150,9 @@ function tagKeyOf({ userId, tagId }: { userId: string; tagId: string }): string 
 }
 function decisionKeyOf(of: { userId: string; tagId: string; itemId: string }): string {
   return `${tagKeyOf(of)} ${of.itemId}`;
+}
+function rejectionKeyOf({ userId, word }: { userId: string; word: string }): string {
+  return `${userId} ${word}`;
 }
 
 /** Whether an article carries a tag. What the person decided goes before what a model did. */

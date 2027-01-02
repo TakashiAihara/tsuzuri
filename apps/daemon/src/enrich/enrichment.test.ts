@@ -10,7 +10,7 @@ import {
   writeEnrichment,
   writeInterestProfile,
 } from "@tsuzuri/db";
-import { writeTags } from "@tsuzuri/db/testing";
+import { rejectWords, writeTags } from "@tsuzuri/db/testing";
 import type postgres from "postgres";
 
 import { loadConfig } from "../config.ts";
@@ -235,7 +235,7 @@ describeIfDb("createEnrichmentService", () => {
     // the same fixture URL, so truncating them here would delete rows another
     // file's fixture is still pointing at.
     await handle.sql.unsafe(
-      "TRUNCATE items, item_state, item_sources, enrichments, enrichment_failures, item_tags, tag_vocabulary, tags RESTART IDENTITY CASCADE",
+      "TRUNCATE items, item_state, item_sources, enrichments, enrichment_failures, item_tags, tag_vocabulary, tag_rejections, tags RESTART IDENTITY CASCADE",
     );
     // A profile left by an earlier test would make ranking available to a test
     // that means to run without it.
@@ -321,9 +321,9 @@ describeIfDb("createEnrichmentService", () => {
     await seedItem("a");
     const { Databases } = await writeTags(handle.sql, [{ name: "Databases", byModel: true }]);
     await handle.sql`
-      INSERT INTO tag_vocabulary (slug, label, status, observations)
-      VALUES ('cooking', 'Cooking', 'rejected', 0)
+      INSERT INTO tag_vocabulary (slug, label, observations) VALUES ('cooking', 'Cooking', 5)
     `;
+    await rejectWords(handle.sql, "cooking");
     const { chat } = stubChat(
       answerEachPrompt({
         tags: '{"tags": ["databases", "cooking"], "candidates": ["Query planners"]}',
@@ -337,12 +337,12 @@ describeIfDb("createEnrichmentService", () => {
     // A rejected word and one the model made up are both just suggestions.
     expect([...attached]).toEqual([{ tag_id: Databases as string }]);
 
-    const vocabulary = await handle.sql<Array<{ slug: string; status: string; n: number }>>`
-      SELECT slug, status, observations AS n FROM tag_vocabulary ORDER BY slug
+    const vocabulary = await handle.sql<Array<{ slug: string; n: number }>>`
+      SELECT slug, observations AS n FROM tag_vocabulary ORDER BY slug
     `;
     expect([...vocabulary]).toEqual([
-      { slug: "cooking", status: "rejected", n: 0 },
-      { slug: "query-planners", status: "candidate", n: 1 },
+      { slug: "cooking", n: 1 },
+      { slug: "query-planners", n: 1 },
     ]);
   });
 
@@ -358,10 +358,10 @@ describeIfDb("createEnrichmentService", () => {
       SELECT count(*)::int AS count FROM item_tags
     `;
     expect([...attached]).toEqual([{ count: 0 }]);
-    const [candidate] = await handle.sql<Array<{ slug: string; status: string }>>`
-      SELECT slug, status FROM tag_vocabulary
+    const [candidate] = await handle.sql<Array<{ slug: string }>>`
+      SELECT slug FROM tag_vocabulary
     `;
-    expect(candidate).toEqual({ slug: "databases", status: "candidate" });
+    expect(candidate).toEqual({ slug: "databases" });
   });
 
   test("a starred item is enriched however far down the list it is", async () => {
@@ -1356,8 +1356,8 @@ describeIfDb("createEnrichmentService", () => {
       ["ubiquitous", 9],
     ] as const) {
       await handle.sql`
-        INSERT INTO tag_vocabulary (slug, label, status, observations)
-        VALUES (${slug}, ${slug}, 'candidate', ${observations})
+        INSERT INTO tag_vocabulary (slug, label, observations)
+        VALUES (${slug}, ${slug}, ${observations})
       `;
     }
     const { chat } = stubChat(answerEachPrompt());
@@ -1380,9 +1380,9 @@ describeIfDb("createEnrichmentService", () => {
       { name: "old name", byModel: true, deleted: { mergedInto: ids.Wanted as string } },
     ]);
     await handle.sql`
-      INSERT INTO tag_vocabulary (slug, label, status, observations)
-      VALUES ('unwanted', 'unwanted', 'rejected', 7)
+      INSERT INTO tag_vocabulary (slug, label, observations) VALUES ('unwanted', 'unwanted', 7)
     `;
+    await rejectWords(handle.sql, "unwanted");
 
     const { chat, asked } = stubChat(
       answerEachPrompt({
@@ -1397,13 +1397,10 @@ describeIfDb("createEnrichmentService", () => {
     // The one it may use, under the name that stands for it now.
     const attached = await handle.sql<Array<{ tag_id: string }>>`SELECT tag_id FROM item_tags`;
     expect([...attached]).toEqual([{ tag_id: ids.Wanted as string }]);
-    const vocabulary = await handle.sql<Array<{ slug: string; status: string }>>`
-      SELECT slug, status FROM tag_vocabulary ORDER BY slug
+    const vocabulary = await handle.sql<Array<{ slug: string }>>`
+      SELECT slug FROM tag_vocabulary ORDER BY slug
     `;
-    expect([...vocabulary]).toEqual([
-      { slug: "never-heard-of-it", status: "candidate" },
-      { slug: "unwanted", status: "rejected" },
-    ]);
+    expect([...vocabulary]).toEqual([{ slug: "never-heard-of-it" }, { slug: "unwanted" }]);
     // A tag kept to oneself may say something about its owner, and is not sent.
     const prompt = asked.map(({ system }) => system).join();
     expect(prompt).toContain("wanted");

@@ -18,8 +18,6 @@ import { readTags } from "./tags.ts";
 
 /** Older versions also wrote `translation`. Nothing reads those rows, and a prune removes them. */
 export type EnrichmentKind = "summary" | "tags";
-/** Where a word a model suggested stands. One that is taken up becomes a tag and is in `tags`. */
-export type SuggestionStatus = "candidate" | "rejected";
 
 export type EnrichmentRow = {
   itemId: string;
@@ -35,7 +33,6 @@ export type SuggestionRow = {
   id: string;
   slug: string;
   label: string;
-  status: SuggestionStatus;
   observations: number;
 };
 
@@ -218,10 +215,9 @@ export async function clearEnrichmentFailure(
  * model, or by yesterday's prompt, is an answer about a question this build is
  * not asking -- counting it would make a model switch look like evidence.
  *
- * A rejected row is left exactly as it is, observations included: its status is
- * a decision somebody made, and a later suggestion is not an argument that
- * overturns it. A word that is a tag, or was one, does not get here: see
- * readModelVocabulary.
+ * A word somebody rejected goes on being counted, which overturns nothing: the
+ * rejection is theirs and kept apart, in tag_rejections. A word that is a tag, or
+ * was one, does not get here: see readModelVocabulary.
  *
  * NOTE ponytail: this still scans every current `tags` row once per suggested
  * slug to find the one being counted. That is the ceiling until the proposals
@@ -247,11 +243,9 @@ export async function suggestTag(
       )`;
 
   await sql`
-    INSERT INTO tag_vocabulary (slug, label, status, observations)
-    VALUES (${slug}, ${label}, 'candidate', (${seen}))
-    ON CONFLICT (slug) DO UPDATE
-      SET observations = (${seen})
-      WHERE tag_vocabulary.status = 'candidate'
+    INSERT INTO tag_vocabulary (slug, label, observations)
+    VALUES (${slug}, ${label}, (${seen}))
+    ON CONFLICT (slug) DO UPDATE SET observations = EXCLUDED.observations
   `;
 }
 
@@ -339,29 +333,25 @@ export async function suggestionExists(sql: postgres.Sql, slug: string): Promise
   return (await sql`SELECT 1 FROM tag_vocabulary WHERE slug = ${slug}`).length > 0;
 }
 
-/** Answer a suggestion with no: it is not offered again. Reports whether there was one. */
-export async function rejectSuggestion(sql: postgres.Sql, slug: string): Promise<boolean> {
-  const rows = await sql`
-    UPDATE tag_vocabulary SET status = 'rejected' WHERE slug = ${slug} RETURNING slug
-  `;
-  return rows.length > 0;
-}
-
 /**
  * Candidates the model has proposed often enough to be worth a decision.
  *
- * Candidates only: a rejected one has been answered already, and so has a word
+ * Candidates only: one that was rejected has been answered already, and so has a word
  * that is a tag, or was one that a model could use. Ordered by how often it was proposed, which is the
  * only evidence there is about whether it deserves approving.
  */
 export async function suggestionsForReview(
   sql: postgres.Sql,
+  userId: string,
   threshold: number,
 ): Promise<SuggestionRow[]> {
   return sql<SuggestionRow[]>`
-    SELECT id, slug, label, status, observations
+    SELECT id, slug, label, observations
     FROM tag_vocabulary v
-    WHERE status = 'candidate' AND observations >= ${threshold}
+    WHERE observations >= ${threshold}
+      AND NOT EXISTS (
+        SELECT 1 FROM tag_rejections r WHERE r.user_id = ${userId} AND r.word = v.slug
+      )
       AND NOT EXISTS (
         SELECT 1 FROM tags t
         WHERE t.key = v.slug AND (NOT t.deleted OR t.by_model OR t.merged_into IS NOT NULL)

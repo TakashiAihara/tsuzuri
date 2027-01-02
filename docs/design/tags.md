@@ -17,6 +17,7 @@ Status: built. How the web UI does it is in [web-ui.md](web-ui.md).
 | Decision | A person's word on one tag and one article: on, or off | events, table `tag_decisions` |
 | Attachment | A model attached a tag it may use | table `item_tags` |
 | Suggestion | A word a model proposed and nobody has taken up | table `tag_vocabulary` |
+| Rejection | A person's word that a suggestion is not wanted as a tag | events, table `tag_rejections` |
 
 An article carries a tag when the person said so, or when a model attached it and the person has said nothing. So a tag taken off an article stays off, however often a model says it again.
 
@@ -24,12 +25,13 @@ A label is something else: a value a subscription carries, with no id (parquet-s
 
 ## Events
 
-`create_tag`, `update_tag`, `delete_tag`, `tag`, `untag` and `clear_tag`, in files whose names end in `-tags.parquet`. The columns and payloads are in `docs/parquet-schema.md`.
+`create_tag`, `update_tag`, `delete_tag`, `tag`, `untag`, `clear_tag` and `reject_tag`, in files whose names end in `-tags.parquet`. The columns and payloads are in `docs/parquet-schema.md`.
 
 - Every one carries `op`, the operation it was part of.
 - `create_tag` and `update_tag` carry the whole tag as it is afterwards, so the last one is all there is to know.
 - Merging A into B is a `tag` event for B on every article that carries A, and then `delete_tag` of A naming B. Where the person had taken A off, `untag` says the same of B, unless the article carries it. It is not a rule that A stands for B. With such a rule, taking B off an article later would bring back what had been decided about A.
 - `clear_tag` leaves an article without a decision. Only undoing writes it: taking a tag off is a decision too.
+- `reject_tag` is about a word and not about a tag, so it carries the word and no id. Nothing takes it back: a tag of that name can still be made, and goes before it.
 
 ## Undoing
 

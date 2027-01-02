@@ -8,6 +8,7 @@ import {
   type TagDecisionState,
   type TagEvent,
   type Tagging,
+  type TagRejection,
   type TagState,
   tagKey,
   undoneDecision,
@@ -18,6 +19,7 @@ import {
   lockTags,
   modelTagged,
   readTagDecisions,
+  readTagRejections,
   readTags,
   replaceTagging,
   taggedItemIds,
@@ -32,7 +34,8 @@ import { createJournal, type JournalDeps, type JournalKind } from "./journal.ts"
 
 /**
  * Tags on articles. The one place in the daemon that makes, changes and removes
- * a tag, and that puts one on an article or takes it off. How it is recorded is
+ * a tag, that puts one on an article or takes it off, and that says which words
+ * are not to become one. How it is recorded is
  * the journal's; what a model attaches is not a person's action and is not
  * recorded here (enrich/enrichment.ts).
  *
@@ -44,8 +47,8 @@ const common = {
   at: z.iso.datetime().transform((value) => new Date(value)),
   userId: z.guid(),
   op: z.string().min(1),
-  tagId: z.guid(),
 };
+const aboutTag = { ...common, tagId: z.guid() };
 const tagSchema: z.ZodType<Tag> = z.object({
   name: z.string().min(1),
   byModel: z.boolean(),
@@ -53,12 +56,13 @@ const tagSchema: z.ZodType<Tag> = z.object({
 });
 const tagEventLine: z.ZodType<TagEvent> = z.discriminatedUnion("kind", [
   z.object({
-    ...common,
+    ...aboutTag,
     kind: z.enum(["tag", "untag", "clear_tag"]),
     itemId: z.string().regex(/^[0-9a-f]{64}$/, "must be 64 lowercase hex characters"),
   }),
-  z.object({ ...common, kind: z.enum(["create_tag", "update_tag"]), tag: tagSchema }),
-  z.object({ ...common, kind: z.literal("delete_tag"), mergedInto: z.guid().nullable() }),
+  z.object({ ...aboutTag, kind: z.enum(["create_tag", "update_tag"]), tag: tagSchema }),
+  z.object({ ...aboutTag, kind: z.literal("delete_tag"), mergedInto: z.guid().nullable() }),
+  z.object({ ...common, kind: z.literal("reject_tag"), word: z.string().min(1) }),
 ]);
 
 const TAGGING: JournalKind<TagEvent> = {
@@ -75,23 +79,34 @@ const TAGGING: JournalKind<TagEvent> = {
       const known = {
         tags: await readTags(tx),
         decisions: await readTagDecisions(tx, { itemIds }),
+        rejections: await readTagRejections(tx),
       };
       await writeTagging(tx, foldTagging(events, known));
     },
     replace: (tx, events) => replaceTagging(tx, foldTagging(events)),
     asEvents: async (sql) =>
-      asEvents({ tags: await readTags(sql), decisions: await readTagDecisions(sql) }),
+      asEvents({
+        tags: await readTags(sql),
+        decisions: await readTagDecisions(sql),
+        rejections: await readTagRejections(sql),
+      }),
   },
-  aboutOf: (event) =>
-    `${event.userId} ${event.tagId}${"itemId" in event ? ` ${event.itemId}` : ""}`,
+  aboutOf: (event) => {
+    if (event.kind === "reject_tag") return `${event.userId} rejected ${event.word}`;
+    return `${event.userId} ${event.tagId}${"itemId" in event ? ` ${event.itemId}` : ""}`;
+  },
 };
 
 /** The operation of what was there before there were any, as in migration 0013. */
 const BEFORE_EVENTS = "before-events";
 
 /** The events that would have led to what was there before there were any. */
-function asEvents({ tags, decisions }: Tagging): TagEvent[] {
-  const event = (state: TagState | TagDecisionState, change: TagChange, at = state.at) =>
+function asEvents({ tags, decisions, rejections }: Tagging): TagEvent[] {
+  const event = (
+    state: TagState | TagDecisionState | TagRejection,
+    change: TagChange,
+    at = state.at,
+  ) =>
     ({
       ...change,
       eventId: crypto.randomUUID(),
@@ -131,6 +146,7 @@ function asEvents({ tags, decisions }: Tagging): TagEvent[] {
         decided.map((decision) => ({ kind: kindOf(decision), tagId, itemId })),
       );
     }),
+    ...rejections.map((state) => event(state, { kind: "reject_tag", word: state.word })),
   ];
 }
 
@@ -185,16 +201,21 @@ export function createTagging(deps: JournalDeps) {
     plan: (
       tx: Tx,
       tags: TagState[],
-    ) => Promise<{ changes: TagChange[]; decisions?: TagDecisionState[]; changed: number }>,
+    ) => Promise<{
+      changes: TagChange[];
+      decisions?: TagDecisionState[];
+      rejections?: TagRejection[];
+      changed: number;
+    }>,
   ): Promise<Operation> =>
     journal.record<Operation>(async (tx, stampAfter) => {
       await lockTags(tx);
       const tags = await tagsOf(tx);
-      const { changes, decisions = [], changed } = await plan(tx, tags);
+      const { changes, decisions = [], rejections = [], changed } = await plan(tx, tags);
       if (changes.length === 0) return { events: [], result: { op: null, changed: 0 } };
 
       const op = crypto.randomUUID();
-      const at = stampAfter([...tags, ...decisions].map((state) => state.at));
+      const at = stampAfter([...tags, ...decisions, ...rejections].map((state) => state.at));
       const events = changes.map(
         (change) =>
           ({
@@ -205,7 +226,7 @@ export function createTagging(deps: JournalDeps) {
             userId: DEFAULT_USER_ID,
           }) as TagEvent,
       );
-      const next = foldTagging(events, { tags, decisions });
+      const next = foldTagging(events, { tags, decisions, rejections });
       const after = new Map([...tags, ...next.tags].map((state) => [state.tagId, state]));
       for (const state of next.tags) {
         if (!live(state)) continue;
@@ -241,13 +262,41 @@ export function createTagging(deps: JournalDeps) {
     return { kind: "create_tag", tagId, tag } as const;
   };
 
-  const { start, open, flush, rebuild, stop } = journal;
+  /**
+   * Words that were rejected before that was an event. The journal records what
+   * is older than all events by itself, but there can be events about tags from
+   * before this kind.
+   */
+  let allRecorded = false;
+  const recordRejections = async (): Promise<void> => {
+    if (allRecorded) return;
+    if ((await readTagRejections(deps.sql, { recorded: false })).length > 0) {
+      const count = await journal.record(async (tx) => {
+        const rejections = await readTagRejections(tx, { recorded: false });
+        const events = asEvents({ tags: [], decisions: [], rejections });
+        await writeTagging(tx, { tags: [], decisions: [], rejections });
+        return { events, result: events.length };
+      });
+      deps.log(`recorded ${count} rejected suggestions from before they were events`);
+    }
+    allRecorded = true;
+  };
+
+  const { start, flush, stop } = journal;
   return {
     start,
-    open,
     flush,
-    rebuild,
     stop,
+
+    open: async (): Promise<void> => {
+      await journal.open();
+      await recordRejections();
+    },
+    rebuild: async (): Promise<void> => {
+      await journal.open();
+      await recordRejections();
+      await journal.rebuild();
+    },
 
     /** Make a tag that is on nothing yet. */
     create: async (name: string, byModel = false): Promise<Operation & { id: string }> => {
@@ -385,6 +434,21 @@ export function createTagging(deps: JournalDeps) {
           for (const id of await taggedItemIds(tx, DEFAULT_USER_ID, state.tagId)) items.add(id);
         }
         return { changes, decisions, changed: items.size };
+      }),
+
+    /** Do not suggest this word again. Making a tag of it is still possible. */
+    reject: (name: string) =>
+      operate(async (tx) => {
+        const word = tagKey(name) ?? name;
+        const rejections = (await readTagRejections(tx)).filter(
+          (state) => state.userId === DEFAULT_USER_ID,
+        );
+        const known = rejections.some((state) => state.word === word);
+        return {
+          changes: known ? [] : [{ kind: "reject_tag", word }],
+          rejections,
+          changed: 0,
+        };
       }),
 
     /** Take up a word a model suggested: a tag that a model may use from now on. */

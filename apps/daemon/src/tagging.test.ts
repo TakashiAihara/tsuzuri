@@ -11,6 +11,7 @@ import {
   lockTags,
   migrate,
   readTagDecisions,
+  readTagRejections,
   readTags,
   taggedItemIds,
 } from "@tsuzuri/db";
@@ -48,7 +49,7 @@ describeIfDb("tagging", () => {
     await migrate(handle.sql);
   });
   beforeEach(async () => {
-    await handle.sql`TRUNCATE items, item_tags, tags, tag_decisions CASCADE`;
+    await handle.sql`TRUNCATE items, item_tags, tags, tag_decisions, tag_rejections CASCADE`;
     // What a model attaches to has to be there; what a person tags need not.
     for (const id of [A, B, C, D]) {
       await handle.sql`
@@ -78,14 +79,19 @@ describeIfDb("tagging", () => {
       ...over,
     });
 
-  const sorted = ({ tags, decisions }: Tagging): Tagging => ({
+  const sorted = ({ tags, decisions, rejections }: Tagging): Tagging => ({
     tags: tags.toSorted((a, b) => (a.tagId < b.tagId ? -1 : 1)),
     decisions: decisions.toSorted((a, b) =>
       `${a.tagId}${a.itemId}` < `${b.tagId}${b.itemId}` ? -1 : 1,
     ),
+    rejections: rejections.toSorted((a, b) => (a.word < b.word ? -1 : 1)),
   });
   const known = async () =>
-    sorted({ tags: await readTags(handle.sql), decisions: await readTagDecisions(handle.sql) });
+    sorted({
+      tags: await readTags(handle.sql),
+      decisions: await readTagDecisions(handle.sql),
+      rejections: await readTagRejections(handle.sql),
+    });
   /** That storage adds up to what is shown, and that a rebuild therefore shows the same. */
   const expectRecorded = async () => {
     await tagging.flush();
@@ -350,6 +356,59 @@ describeIfDb("tagging", () => {
       expect(await shown()).toEqual({ rust: "ab", wasm: "a" });
       await expectRecorded();
     });
+  });
+
+  test("a rejected word is recorded once, and is still rejected after a rebuild", async () => {
+    expect((await tagging.reject("crypto")).op).not.toBeNull();
+    expect(await tagging.reject("crypto")).toEqual({ op: null, changed: 0 });
+    expect(await tagging.reject("Ｃrypto")).toEqual({ op: null, changed: 0 });
+    await tagging.approve("crypto");
+    await expectRecorded();
+    expect(await readTagEvents(storage)).toHaveLength(2);
+
+    await handle.sql`TRUNCATE tags, tag_decisions, tag_rejections`;
+    tagging = start();
+    await tagging.open();
+    expect((await readTagRejections(handle.sql)).map(({ word }) => word)).toEqual(["crypto"]);
+    expect(Object.keys(await shown())).toEqual(["crypto"]);
+  });
+
+  /** What migration 0014 makes of a suggestion that was rejected before it. */
+  const rejectedBefore = (word: string) => handle.sql`
+    INSERT INTO tag_rejections (user_id, word, changed_at, op, recorded)
+    VALUES (${DEFAULT_USER_ID}, ${word}, '2026-11-01', 'before-events', false)
+  `;
+
+  for (const spooled of [true, false]) {
+    test(`words rejected before that was an event are recorded, with other events there or not (${spooled ? "with" : "without"} a spool)`, async () => {
+      for (const others of [false, true]) {
+        await rejectedBefore(others ? "second" : "first");
+        tagging = start({ spooled });
+        await tagging.open();
+        await expectRecorded();
+        // Opening again, here and in the next process, has nothing left to do.
+        const events = (await readTagEvents(storage)).length;
+        await tagging.open();
+        tagging = start({ spooled });
+        await tagging.open();
+        await expectRecorded();
+        expect(await readTagEvents(storage)).toHaveLength(events);
+      }
+      expect((await known()).rejections.map(({ word, at }) => [word, at.toISOString()])).toEqual([
+        ["first", "2026-11-01T00:00:00.000Z"],
+        ["second", "2026-11-01T00:00:00.000Z"],
+      ]);
+    });
+  }
+
+  test("a rebuild before they are recorded does not lose them", async () => {
+    await put([A], "x");
+    await tagging.flush();
+    await rejectedBefore("crypto");
+    tagging = start();
+    await tagging.rebuild();
+    expect((await readTagRejections(handle.sql)).map(({ word }) => word)).toEqual(["crypto"]);
+    await expectRecorded();
   });
 
   test("tags from before there were events are recorded, and the same after a rebuild", async () => {

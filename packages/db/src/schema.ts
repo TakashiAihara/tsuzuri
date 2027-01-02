@@ -255,7 +255,6 @@ export const tagVocabulary = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     slug: text("slug").notNull(),
     label: text("label").notNull(),
-    status: text("status").$type<"candidate" | "rejected">().notNull().default("candidate"),
     observations: integer("observations").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -298,6 +297,22 @@ export const tagDecisions = pgTable(
     index("tag_decisions_by_item").on(table.itemId),
     index("tag_decisions_by_op").on(table.op),
   ],
+);
+
+/** Words a model suggested and a person does not want as a tag. Derived like `tags`. */
+export const tagRejections = pgTable(
+  "tag_rejections",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    word: text("word").notNull(),
+    changedAt: timestamp("changed_at", { withTimezone: true }).notNull(),
+    op: text("op").notNull(),
+    /** False for one from before rejecting was an event, until it is recorded as one. */
+    recorded: boolean("recorded").notNull().default(true),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.word] })],
 );
 
 /** The tags a model attached. What a person decided goes before it. */

@@ -3,6 +3,7 @@ import {
   type TagDecision,
   type TagDecisionState,
   type Tagging,
+  type TagRejection,
   type TagState,
   type TagValue,
   tagKey,
@@ -15,8 +16,8 @@ import { jsonb } from "./json.ts";
  * The SQL of tags: which there are, what a person decided about them on
  * articles, and which articles carry one.
  *
- * `tags` and `tag_decisions` are derived: what a person did is recorded as
- * events in storage, and these write what those events add up to. `item_tags`
+ * `tags`, `tag_decisions` and `tag_rejections` are derived: what a person did is
+ * recorded as events in storage, and these write what those events add up to. `item_tags`
  * is what a model attached. An article carries a tag when the person said so,
  * or when a model attached it and the person has said nothing.
  */
@@ -129,10 +130,28 @@ export async function readTagDecisions(
   return rows.map(({ changedAt, ...row }) => ({ ...row, at: new Date(changedAt) }));
 }
 
-/** Whether nobody has made a tag or used one, as far as PostgreSQL knows. */
+/**
+ * The words that are not to be suggested again. Those rejected before that was
+ * an event are in no event yet, and left out unless they are what is asked for.
+ */
+export async function readTagRejections(
+  sql: Sql,
+  { recorded = true }: { recorded?: boolean } = {},
+): Promise<TagRejection[]> {
+  const rows = await sql<{ userId: string; word: string; op: string; changedAt: string }[]>`
+    SELECT user_id AS "userId", word, op, changed_at AS "changedAt"
+    FROM tag_rejections
+    WHERE recorded = ${recorded}
+  `;
+  return rows.map(({ changedAt, ...row }) => ({ ...row, at: new Date(changedAt) }));
+}
+
+/** Whether nobody has made a tag, used one or refused one, as far as PostgreSQL knows. */
 export async function taggingIsEmpty(sql: Sql): Promise<boolean> {
   const [row] = await sql<{ empty: boolean }[]>`
-    SELECT NOT EXISTS (SELECT 1 FROM tags) AND NOT EXISTS (SELECT 1 FROM tag_decisions) AS empty
+    SELECT NOT EXISTS (SELECT 1 FROM tags)
+       AND NOT EXISTS (SELECT 1 FROM tag_decisions)
+       AND NOT EXISTS (SELECT 1 FROM tag_rejections WHERE recorded) AS empty
   `;
   return row?.empty ?? true;
 }
@@ -143,7 +162,7 @@ const ROWS_AT_ONCE = 50_000;
 /** Write these over whatever is there about the same tags and items. */
 export async function writeTagging(
   tx: postgres.TransactionSql,
-  { tags, decisions }: Tagging,
+  { tags, decisions, rejections }: Tagging,
 ): Promise<void> {
   if (tags.length > 0) {
     const records = tags.map(({ userId, tagId, value, before, op, at }) => ({
@@ -203,12 +222,29 @@ export async function writeTagging(
           before = excluded.before
     `;
   }
+  if (rejections.length > 0) {
+    const records = rejections.map(({ userId, word, op, at }) => ({
+      user_id: userId,
+      word,
+      op,
+      changed_at: at,
+    }));
+    await tx`
+      INSERT INTO tag_rejections (user_id, word, op, changed_at)
+      SELECT user_id, word, op, changed_at
+      FROM jsonb_to_recordset(${jsonb(tx, records)}::jsonb)
+        AS t(user_id uuid, word text, op text, changed_at timestamptz)
+      ON CONFLICT (user_id, word) DO UPDATE
+      SET op = excluded.op, changed_at = excluded.changed_at, recorded = true
+    `;
+  }
 }
 
-/** Make the two tables hold exactly this. */
+/** Make the tables hold exactly this, and what is still to be recorded. */
 export async function replaceTagging(tx: postgres.TransactionSql, tagging: Tagging): Promise<void> {
   await tx`DELETE FROM tags`;
   await tx`DELETE FROM tag_decisions`;
+  await tx`DELETE FROM tag_rejections WHERE recorded`;
   await writeTagging(tx, tagging);
 }
 

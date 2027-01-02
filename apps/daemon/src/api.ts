@@ -29,7 +29,6 @@ import {
   listTags,
   listTimeline,
   readTags,
-  rejectSuggestion,
   sources,
   suggestionExists,
   type TagOnItem,
@@ -1134,7 +1133,7 @@ export function createApi(deps: ApiDeps) {
 
   /** Take a suggestion up: a tag, and one that the model may attach from now on. */
   app.post("/tags/suggestions/:slug/approve", async (c) => {
-    const slug = c.req.param("slug");
+    const slug = suggestedWord(c.req.param("slug"));
     if (!(await suggestionExists(rawSql, slug)) && !(await tagNamed(slug))) {
       return c.json({ error: "not found" }, 404);
     }
@@ -1147,12 +1146,16 @@ export function createApi(deps: ApiDeps) {
    * may be on articles, and it is DELETE /tags/:id that takes one off them.
    */
   app.post("/tags/suggestions/:slug/reject", async (c) => {
-    const slug = c.req.param("slug");
+    const slug = suggestedWord(c.req.param("slug"));
     const tag = await tagNamed(slug);
     if (tag) throw new TagNameTakenError(tag);
-    if (!(await rejectSuggestion(rawSql, slug))) return c.json({ error: "not found" }, 404);
+    if (!(await suggestionExists(rawSql, slug))) return c.json({ error: "not found" }, 404);
+    await tagging.reject(slug);
     return c.json({ suggestion: { slug, status: "rejected" } });
   });
+
+  /** The form that suggestions are kept in. */
+  const suggestedWord = (name: string): string => tagKey(name) ?? name;
 
   async function tagNamed(name: string): Promise<{ id: string; name: string } | null> {
     const key = tagKey(name);

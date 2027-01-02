@@ -82,7 +82,11 @@ describe("foldTagging", () => {
     const later = foldTagging(events, known);
     expect(summary(later)).toEqual({ tags: { t: "生成 AI" }, decisions: { "b t": "off" } });
     expect(later.decisions[0]?.before).toBe("on");
-    expect(foldTagging(events, foldTagging(events))).toEqual({ tags: [], decisions: [] });
+    expect(foldTagging(events, foldTagging(events))).toEqual({
+      tags: [],
+      decisions: [],
+      rejections: [],
+    });
   });
 
   test("a deleted tag keeps its name and its articles, and comes back with them", () => {
@@ -102,6 +106,21 @@ describe("foldTagging", () => {
       tagId: "t",
       tag: tag("LLM"),
     });
+  });
+
+  test("a word is rejected once, by the last event that says so", () => {
+    const rejected = record(
+      [{ kind: "reject_tag", word: "crypto" }],
+      [{ kind: "reject_tag", word: "crypto" }],
+      [{ kind: "reject_tag", word: "web3" }],
+    );
+    const [crypto, web3] = [
+      { userId: USER, word: "crypto", op: "op1", at: new Date(1001) },
+      { userId: USER, word: "web3", op: "op2", at: new Date(1002) },
+    ];
+    expect(foldTagging(rejected)).toEqual({ tags: [], decisions: [], rejections: [crypto, web3] });
+    const known = { tags: [], decisions: [], rejections: [crypto] };
+    expect(foldTagging(rejected, known).rejections).toEqual([web3]);
   });
 
   test("a deletion without a beginning is nothing", () => {
@@ -176,6 +195,7 @@ test("random histories add up to what was shown, and undo is exact", () => {
       const next = foldTagging(events, {
         tags: [...tags.values()],
         decisions: [...decisions.values()],
+        rejections: [],
       });
       for (const one of next.tags) tags.set(one.tagId, one);
       for (const one of next.decisions) decisions.set(`${one.itemId} ${one.tagId}`, one);

@@ -4,13 +4,14 @@ import type { TagDecision } from "@tsuzuri/core";
 
 import { tagKey } from "@tsuzuri/core";
 import { createDatabase } from "./client.ts";
-import { attachModelTags } from "./enrichments.ts";
+import { attachModelTags, suggestionsForReview } from "./enrichments.ts";
 import { migrate } from "./migrate.ts";
 import { DEFAULT_USER_ID } from "./schema.ts";
 import { itemIdsWithTerms } from "./search.ts";
 import {
   listTags,
   readTagDecisions,
+  readTagRejections,
   readTags,
   replaceTagging,
   taggedItemIds,
@@ -18,7 +19,7 @@ import {
   tagsOfItems,
   writeTagging,
 } from "./tags.ts";
-import { writeTags } from "./testing.ts";
+import { rejectWords, writeTags } from "./testing.ts";
 import { type ListSelection, listedItemIds } from "./timeline.ts";
 
 const DATABASE_URL = process.env.TSUZURI_TEST_DATABASE_URL;
@@ -45,7 +46,7 @@ describeIfDb("tags", () => {
     }
   });
   beforeEach(async () => {
-    await handle.sql`TRUNCATE items, item_state, clusters, item_tags, tags, tag_decisions CASCADE`;
+    await handle.sql`TRUNCATE items, item_state, clusters, item_tags, tags, tag_decisions, tag_rejections, tag_vocabulary CASCADE`;
   });
   afterAll(async () => {
     await handle?.close();
@@ -74,6 +75,7 @@ describeIfDb("tags", () => {
           op: "test",
           at: AT,
         })),
+        rejections: [],
       }),
     );
   const carriers = async (tagId: string) =>
@@ -101,11 +103,39 @@ describeIfDb("tags", () => {
       at: AT,
     };
     await writeTags(handle.sql, [{ name: "other" }]);
-    await handle.sql.begin((tx) => replaceTagging(tx, { tags: [state], decisions: [decision] }));
+    await rejectWords(handle.sql, "other");
+    const rejection = { userId: DEFAULT_USER_ID, word: "no", op: "op", at: AT };
+    await handle.sql.begin((tx) =>
+      replaceTagging(tx, { tags: [state], decisions: [decision], rejections: [rejection] }),
+    );
     expect(await readTags(handle.sql)).toEqual([state]);
     expect(await readTagDecisions(handle.sql)).toEqual([decision]);
     expect(await readTagDecisions(handle.sql, { op: "another" })).toEqual([]);
+    expect(await readTagRejections(handle.sql)).toEqual([rejection]);
     expect(await taggingIsEmpty(handle.sql)).toBe(false);
+  });
+
+  test("words rejected before there was a table for them are compared like new ones", async () => {
+    // As it was before 0014. Two of these are one word.
+    await handle.sql.unsafe(`
+      DROP TABLE tag_rejections;
+      ALTER TABLE tag_vocabulary ADD COLUMN status text NOT NULL DEFAULT 'candidate';
+      DROP FUNCTION tag_key;
+      INSERT INTO tag_vocabulary (slug, label, status, observations) VALUES
+        ('Ａｉ', 'Ａｉ', 'rejected', 5), ('ai', 'AI', 'rejected', 9),
+        ('Ｗａｓｍ', 'Ｗａｓｍ', 'candidate', 7), ('wasm', 'wasm', 'candidate', 2), ('ｚｉｇ', 'ｚｉｇ', 'rejected', 8);
+      DELETE FROM schema_migrations WHERE name = '0014_tag_rejections.sql';
+    `);
+    expect((await migrate(handle.sql)).applied).toEqual(["0014_tag_rejections.sql"]);
+    const rejected = await readTagRejections(handle.sql, { recorded: false });
+    expect(rejected.map(({ word }) => word).sort()).toEqual(["ai", "zig"]);
+    const review = await suggestionsForReview(handle.sql, DEFAULT_USER_ID, 1);
+    expect(review.map(({ slug, observations }) => [slug, observations])).toEqual([["wasm", 9]]);
+    const words = ["Query  planners", "-Ａｉ-", "日本 語", "ÉCOLE", "--", "a--b"];
+    const keys = await handle.sql<{ key: string }[]>`
+      SELECT tag_key(word) AS key FROM unnest(${words}::text[]) WITH ORDINALITY AS t (word, n) ORDER BY n
+    `;
+    expect(keys.map(({ key }) => key)).toEqual(words.map((word) => tagKey(word) ?? word));
   });
 
   test("a person's word goes before what a model attached", async () => {
@@ -299,10 +329,12 @@ describeIfDb("the migration to tags of their own", () => {
       const keys = await handle.sql<{ name: string; key: string }[]>`SELECT name, key FROM tags`;
       expect(keys).toHaveLength(4);
       for (const { name, key } of keys) expect(key).toBe(tagKey(name) as string);
-      const left = await handle.sql`SELECT slug, status FROM tag_vocabulary ORDER BY slug`;
-      expect([...left] as unknown[]).toEqual([
-        { slug: "maybe", status: "candidate" },
-        { slug: "no", status: "rejected" },
+      const left = await handle.sql`SELECT slug FROM tag_vocabulary ORDER BY slug`;
+      expect([...left] as unknown[]).toEqual([{ slug: "maybe" }, { slug: "no" }]);
+      // No event says so yet, and the daemon has to tell.
+      expect(await readTagRejections(handle.sql)).toEqual([]);
+      expect(await readTagRejections(handle.sql, { recorded: false })).toMatchObject([
+        { word: "no", op: "before-events" },
       ]);
     } finally {
       await handle.close();

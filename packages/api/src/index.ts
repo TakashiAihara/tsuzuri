@@ -539,7 +539,6 @@ export const suggestedTagSchema = z.strictObject({
   id: z.string(),
   slug: z.string(),
   label: z.string(),
-  status: z.enum(["candidate", "rejected"]),
   observations: z.number(),
 });
 export type SuggestedTag = z.infer<typeof suggestedTagSchema>;

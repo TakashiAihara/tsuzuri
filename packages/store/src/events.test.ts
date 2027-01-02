@@ -309,6 +309,7 @@ describe("tag events in storage", () => {
     { ...common, eventId: "e5", kind: "update_tag", tag: { ...tag, byModel: true } },
     { ...common, eventId: "e6", kind: "delete_tag", mergedInto: null },
     { ...common, eventId: "e7", kind: "delete_tag", mergedInto: ID },
+    { eventId: "e8", at: AT, userId: USER, op: "op-1", kind: "reject_tag", word: "暗号 資産" },
   ];
 
   test("come back as they were written, from an object of their own", async () => {
@@ -333,6 +334,8 @@ describe("tag events in storage", () => {
     expect(rows[1]).toMatchObject({ kind: "tag", tag: TAG, item_id: "a".repeat(64) });
     expect(JSON.parse(rows[1]?.payload as string)).toEqual({ op: "op-1" });
     expect(JSON.parse(rows[6]?.payload as string)).toEqual({ op: "op-1", merged_into: ID });
+    expect(rows[7]).toMatchObject({ kind: "reject_tag", tag: null, item_id: null });
+    expect(JSON.parse(rows[7]?.payload as string)).toEqual({ op: "op-1", word: "暗号 資産" });
   });
 
   test("neither of the other readers opens the object", async () => {

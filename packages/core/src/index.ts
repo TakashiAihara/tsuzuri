@@ -120,6 +120,7 @@ export {
   type TagEvent,
   type Tagging,
   type TagItemEvent,
+  type TagRejection,
   type TagState,
   type TagValue,
   tagKey,
