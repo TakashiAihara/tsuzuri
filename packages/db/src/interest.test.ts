@@ -291,7 +291,11 @@ describeIfDb("interest profile and scoring", () => {
       expect(fresh?.affinitySimilarity).toBeCloseTo(0.8, 3);
     });
 
-    test("ignores a zero-length centroid that reached the table anyway", async () => {
+    test.each([
+      ["zero-length", "[0,0,0]"],
+      // Zero once it is a halfvec, which is what it is compared as.
+      ["next to zero-length", "[1e-8,0,0]"],
+    ])("ignores a %s centroid that reached the table anyway", async (_, centroid) => {
       // The writer refuses these, so this inserts one directly. The guard in
       // the query is the second of two, and it is the one that matters: a NaN
       // here sorts above every real score.
@@ -300,7 +304,7 @@ describeIfDb("interest profile and scoring", () => {
       await handle.sql`
         INSERT INTO interest_clusters
           (user_id, ordinal, centroid, positive_weight, skipped_weight, members)
-        VALUES (${DEFAULT_USER_ID}, 99, '[0,0,0]'::vector, 1, 0, 1)
+        VALUES (${DEFAULT_USER_ID}, 99, ${centroid}::text::vector, 1, 0, 1)
       `;
       const rows = await scoreItems(handle.sql, scoreDefaults, NOW);
       expect(rows.length).toBeGreaterThan(0);
