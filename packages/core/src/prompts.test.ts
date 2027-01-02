@@ -2,20 +2,14 @@ import { describe, expect, test } from "bun:test";
 
 import { ChatError, type ChatProvider, type ChatRequest } from "./chat.ts";
 import {
-  BODY_TRANSLATION_PROMPT_VERSION,
-  bodyTranslationPrompt,
-  bodyTranslationReplySchema,
   completeJson,
   PromptParseError,
   SUMMARY_PROMPT_VERSION,
   summaryPrompt,
   summaryReplySchema,
   TAGS_PROMPT_VERSION,
-  TRANSLATION_PROMPT_VERSION,
   tagsPrompt,
   tagsReplySchema,
-  translationPrompt,
-  translationReplySchema,
 } from "./prompts.ts";
 
 /**
@@ -55,13 +49,6 @@ describe("prompt text", () => {
     expect(summaryPrompt.system).toContain('"summary"');
   });
 
-  test("the translation prompt names the language it is translating into", () => {
-    const prompt = translationPrompt("Japanese");
-    expect(prompt.system).toContain("Japanese");
-    expect(prompt.system).toContain('"title"');
-    expect(prompt.system).toContain('"text"');
-  });
-
   test("the tags prompt carries the approved slugs and asks for a subset of them", () => {
     const prompt = tagsPrompt(["postgres", "machine learning"]);
     expect(prompt.system).toContain("postgres, machine learning");
@@ -75,24 +62,6 @@ describe("prompt text", () => {
     const prompt = tagsPrompt([]);
     expect(prompt.system).toContain("no tags are approved yet");
   });
-
-  test("the body prompt asks for the body alone and names the language", () => {
-    const prompt = bodyTranslationPrompt("English");
-    expect(prompt.system).toContain("English");
-    expect(prompt.system).toContain('"text"');
-    // It asks for a whole article rather than the two short fields the pass
-    // asks for, so it must not demand a title it would then throw away.
-    expect(prompt.system).not.toContain('"title"');
-  });
-
-  test("a body translation is a different answer from the pass's, so it is a different version", () => {
-    // Both write kind `translation` for one language and model, which is one
-    // row per (item, kind, lang, model, prompt version). A shared version would
-    // have `tsuzuri translate <id>` overwrite the title and summary the pass
-    // wrote, and the other way round.
-    expect(BODY_TRANSLATION_PROMPT_VERSION).not.toBe(TRANSLATION_PROMPT_VERSION);
-    expect(BODY_TRANSLATION_PROMPT_VERSION).toBe("translation-body.v1");
-  });
 });
 
 describe("reply schemas", () => {
@@ -102,24 +71,6 @@ describe("reply schemas", () => {
     });
     expect(summaryReplySchema.safeParse({ summary: 42 }).success).toBe(false);
     expect(summaryReplySchema.safeParse("something happened").success).toBe(false);
-  });
-
-  test("a translation reply carries both the title and the text", () => {
-    expect(translationReplySchema.safeParse({ title: "題" }).success).toBe(false);
-    expect(translationReplySchema.parse({ title: "題", text: "本文" })).toEqual({
-      title: "題",
-      text: "本文",
-    });
-  });
-
-  test("a body translation reply carries the text and nothing else", () => {
-    // A title in the reply is not part of the shape and does not survive: the
-    // caller asked for the body, and the pass's title-and-summary row already
-    // holds a title.
-    expect(bodyTranslationReplySchema.parse({ title: "題", text: "本文" })).toEqual({
-      text: "本文",
-    });
-    expect(bodyTranslationReplySchema.safeParse({ title: "題" }).success).toBe(false);
   });
 
   test("an article the vocabulary does not reach answers with no tags at all", () => {
@@ -357,31 +308,12 @@ describe("completeJson", () => {
 
     expect(result).toEqual({ tags: ["postgres"], candidates: ["query planners"] });
   });
-
-  test("answers a translation prompt with both halves of the item", async () => {
-    const { provider } = stubProvider([JSON.stringify({ title: "題", text: "本文" })]);
-    const result = await completeJson(provider, REQUEST, translationReplySchema);
-    expect(result).toEqual({ title: "題", text: "本文" });
-  });
-
-  test("answers a body prompt with the body", async () => {
-    const { provider } = stubProvider([JSON.stringify({ text: "本文" })]);
-    const result = await completeJson(provider, REQUEST, bodyTranslationReplySchema);
-    expect(result).toEqual({ text: "本文" });
-  });
 });
 
 describe("prompt versions", () => {
   test("each prompt has a version of its own, so one can change alone", () => {
     // The version is what goes in the primary key, so two prompts sharing one
     // would overwrite each other's answers for the same article.
-    const versions = [
-      SUMMARY_PROMPT_VERSION,
-      TRANSLATION_PROMPT_VERSION,
-      TAGS_PROMPT_VERSION,
-      BODY_TRANSLATION_PROMPT_VERSION,
-    ];
-    expect(versions).toEqual(["summary.v1", "translation.v1", "tags.v1", "translation-body.v1"]);
-    expect(new Set(versions).size).toBe(4);
+    expect([SUMMARY_PROMPT_VERSION, TAGS_PROMPT_VERSION]).toEqual(["summary.v1", "tags.v1"]);
   });
 });

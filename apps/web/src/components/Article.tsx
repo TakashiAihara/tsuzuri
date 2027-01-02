@@ -124,12 +124,6 @@ function Body({ item }: { item: ReaderItem }) {
   return (
     <>
       {enrichment.summary && <Aside title={t.modelSummary} text={enrichment.summary} />}
-      {enrichment.translation && (
-        <Aside
-          title={t.translation(enrichment.translation.lang)}
-          text={`${enrichment.translation.title}\n${enrichment.translation.text}`}
-        />
-      )}
       {html ? (
         <div
           className="article-body mt-6"

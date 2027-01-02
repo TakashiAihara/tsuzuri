@@ -98,7 +98,6 @@ describeIfDb("enrichments", () => {
     test("stores an enrichment and reads back the content it was given", async () => {
       type Stored = {
         kind: string;
-        lang: string;
         model: string;
         version: string;
         content: unknown;
@@ -114,13 +113,12 @@ describeIfDb("enrichments", () => {
       });
 
       const stored = await rows<Stored>(handle.sql`
-        SELECT kind, lang, model, prompt_version AS version, content
+        SELECT kind, model, prompt_version AS version, content
         FROM enrichments WHERE item_id = 'a'
       `);
       expect(stored).toEqual([
         {
           kind: "summary",
-          lang: "",
           model: MODEL,
           version: PROMPT_VERSION,
           content: { summary: "A thing happened, and it matters." },
@@ -180,29 +178,6 @@ describeIfDb("enrichments", () => {
       expect(current[0]?.content).toEqual({ summary: "written by the second prompt" });
     });
 
-    test("two languages of one kind are different rows rather than a collision", async () => {
-      await seedItems(["a"]);
-      for (const lang of ["ja", "fr"]) {
-        await writeEnrichment(handle.sql, {
-          itemId: "a",
-          kind: "translation",
-          lang,
-          model: MODEL,
-          promptVersion: "translation.v1",
-          content: { title: `title in ${lang}`, text: `body in ${lang}` },
-        });
-      }
-
-      const japanese = await currentEnrichments(handle.sql, ["a"], {
-        kind: "translation",
-        model: MODEL,
-        promptVersion: "translation.v1",
-        lang: "ja",
-      });
-      expect(japanese).toHaveLength(1);
-      expect(japanese[0]?.content).toEqual({ title: "title in ja", text: "body in ja" });
-    });
-
     test("the current enrichment is the configured model's, not the newest written", async () => {
       // A newer answer from another model is not an update to this
       // installation's configuration. Showing it would make a model switch look
@@ -254,15 +229,6 @@ describeIfDb("enrichments", () => {
         promptVersion: PROMPT_VERSION,
       });
       expect(tags.map((row) => row.content)).toEqual([{ tags: ["databases"], candidates: [] }]);
-
-      // Nothing else was asked for, so the item's summary is not an answer to
-      // a question about its tags.
-      const summaries = await currentEnrichments(handle.sql, ["a"], {
-        kind: "translation",
-        model: MODEL,
-        promptVersion: PROMPT_VERSION,
-      });
-      expect(summaries).toEqual([]);
     });
 
     test("asks about no items and queries nothing", async () => {
@@ -861,20 +827,6 @@ describeIfDb("enrichments", () => {
       expect(candidates).toEqual(["a"]);
     });
 
-    test("a failure in one translation language is not one in another", async () => {
-      await seed([{ id: "a", hoursAgo: 1 }]);
-      const into = (lang: string): EnrichmentTarget => ({
-        kind: "translation",
-        lang,
-        model: MODEL,
-        promptVersion: "translation.v1",
-      });
-      await recordEnrichmentFailure(handle.sql, "a", into("en"), "refused");
-
-      expect(await inBackoff(handle.sql, "a", into("en"))).toBe(true);
-      expect(await inBackoff(handle.sql, "a", into("de"))).toBe(false);
-    });
-
     test("a backoff that has expired no longer holds the item", async () => {
       await seed([{ id: "a", hoursAgo: 1 }]);
       await recordEnrichmentFailure(
@@ -1156,7 +1108,7 @@ describeIfDb("enrichments", () => {
       await seedItems(["a", "b"]);
     });
 
-    const PROMPT_VERSIONS = ["summary.v1", "tags.v1", "translation.v1"];
+    const PROMPT_VERSIONS = ["summary.v1", "tags.v1"];
 
     test("counts each kind once per item for the configured model", async () => {
       for (const itemId of ["a", "b"]) {
@@ -1168,23 +1120,19 @@ describeIfDb("enrichments", () => {
           content: { summary: "s" },
         });
       }
-      // Two languages of one kind are one item summarised, not two.
-      for (const lang of ["ja", "fr"]) {
-        await writeEnrichment(handle.sql, {
-          itemId: "a",
-          kind: "translation",
-          lang,
-          model: MODEL,
-          promptVersion: "translation.v1",
-          content: { title: "t", text: "x" },
-        });
-      }
+      await writeEnrichment(handle.sql, {
+        itemId: "a",
+        kind: "tags",
+        model: MODEL,
+        promptVersion: "tags.v1",
+        content: { tags: [], candidates: [] },
+      });
 
       const counts = await enrichmentCounts(handle.sql, {
         model: MODEL,
         promptVersions: PROMPT_VERSIONS,
       });
-      expect(counts).toEqual({ summarised: 2, tagged: 0, translated: 1, failed: 0 });
+      expect(counts).toEqual({ summarised: 2, tagged: 1, failed: 0 });
     });
 
     test("an answer from another model, or an old prompt, is not this model's work", async () => {
@@ -1205,7 +1153,7 @@ describeIfDb("enrichments", () => {
 
       expect(
         await enrichmentCounts(handle.sql, { model: MODEL, promptVersions: PROMPT_VERSIONS }),
-      ).toEqual({ summarised: 0, tagged: 0, translated: 0, failed: 0 });
+      ).toEqual({ summarised: 0, tagged: 0, failed: 0 });
     });
 
     test("failures are counted as a backlog whatever produced them", async () => {
@@ -1213,7 +1161,7 @@ describeIfDb("enrichments", () => {
 
       expect(
         await enrichmentCounts(handle.sql, { model: MODEL, promptVersions: PROMPT_VERSIONS }),
-      ).toEqual({ summarised: 0, tagged: 0, translated: 0, failed: 1 });
+      ).toEqual({ summarised: 0, tagged: 0, failed: 1 });
     });
 
     test("the seed counts calls, so a model that answers nothing still spends", async () => {

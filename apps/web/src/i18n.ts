@@ -107,7 +107,6 @@ const en = {
   otherReports: (count: number) =>
     count === 1 ? "1 other report of this story" : `${count} other reports of this story`,
   modelSummary: "Summary by the model",
-  translation: (lang: string) => `Translation (${lang})`,
   noBody: "The feed carries no text for this article.",
   embedded: (host: string) => `Embedded content from ${host}`,
   loading: "Loading…",
@@ -274,7 +273,6 @@ const ja: typeof en = {
   next: "次へ",
   otherReports: (count) => `同じ話題の記事がほかに ${count} 件`,
   modelSummary: "モデルによる要約",
-  translation: (lang) => `翻訳 (${lang})`,
   noBody: "この記事の本文は feed に入っていません。",
   embedded: (host) => `${host} の埋め込み`,
   loading: "読み込み中…",

@@ -67,7 +67,7 @@ function stubChat(answer: (request: ChatRequest) => Answer | Promise<Answer>) {
 
 /** Answers each prompt the pass uses, with recognisable content. */
 function answerEachPrompt(
-  overrides: Partial<Record<"summary" | "tags" | "translation" | "body", Answer>> = {},
+  overrides: Partial<Record<"summary" | "tags", Answer>> = {},
 ): (request: ChatRequest) => Answer {
   return (request) => {
     const system = request.system;
@@ -76,12 +76,6 @@ function answerEachPrompt(
     }
     if (system.includes("tag articles")) {
       return overrides.tags ?? '{"tags": [], "candidates": []}';
-    }
-    if (system.includes("article bodies")) {
-      return overrides.body ?? '{"text": "the translated body"}';
-    }
-    if (system.includes("titles and summaries")) {
-      return overrides.translation ?? '{"title": "題", "text": "要約"}';
     }
     return "no prompt matched";
   };
@@ -282,7 +276,6 @@ describeIfDb("createEnrichmentService", () => {
       items: 2,
       summarised: 2,
       tagged: 0,
-      translated: 0,
       failed: 0,
       bounded: false,
       error: null,
@@ -369,33 +362,6 @@ describeIfDb("createEnrichmentService", () => {
       SELECT slug, status FROM tag_vocabulary
     `;
     expect(candidate).toEqual({ slug: "databases", status: "candidate" });
-  });
-
-  test("translates the title and the summary, never the body", async () => {
-    await seedItem("a", { title: "The plan", summary: "A feed summary.", text: "THE BODY" });
-    const { chat, asked } = stubChat(answerEachPrompt());
-
-    const result = await service(chat, { ENRICH_TRANSLATE_TO: "Japanese" }).runPass();
-
-    expect(result.translated).toBe(1);
-    const rows = await handle.sql<Array<{ lang: string; version: string; title: string }>>`
-      SELECT lang, prompt_version AS version, content->>'title' AS title
-      FROM enrichments WHERE kind = 'translation'
-    `;
-    expect([...rows]).toEqual([{ lang: "Japanese", version: "translation.v1", title: "題" }]);
-
-    const translation = asked.find((request) => request.system.includes("titles and summaries"));
-    expect(translation?.user).toContain("The plan");
-    expect(translation?.user).toContain("The model said this.");
-    expect(translation?.user).not.toContain("THE BODY");
-  });
-
-  test("no translation without a target language, however the item looks", async () => {
-    await seedItem("a");
-    const { chat, asked } = stubChat(answerEachPrompt());
-
-    await service(chat).runPass();
-    expect(asked.every((request) => !request.system.includes("titles and summaries"))).toBe(true);
   });
 
   test("a starred item is enriched however far down the list it is", async () => {
@@ -1185,104 +1151,6 @@ describeIfDb("createEnrichmentService", () => {
     expect(asked).toHaveLength(0);
   });
 
-  test("a rerun for translations with no target language says so", async () => {
-    await expect(
-      service(stubChat(answerEachPrompt()).chat).runOver({
-        since: new Date(0),
-        kind: "translation",
-        force: true,
-      }),
-    ).rejects.toThrow(/ENRICH_TRANSLATE_TO/);
-  });
-
-  test("translate writes its own row and leaves the pass's translation alone", async () => {
-    await seedItem("a", { title: "The plan" });
-    const { chat } = stubChat(answerEachPrompt());
-    const enrichment = service(chat, { ENRICH_TRANSLATE_TO: "Japanese" });
-
-    await enrichment.runPass();
-    const translated = await enrichment.translateBody("a");
-
-    expect(translated).toEqual({
-      itemId: "a",
-      lang: "Japanese",
-      text: "the translated body",
-      cached: false,
-    });
-    const rows = await handle.sql<Array<{ version: string; title: string | null }>>`
-      SELECT prompt_version AS version, content->>'title' AS title
-      FROM enrichments WHERE kind = 'translation' ORDER BY prompt_version
-    `;
-    // Two prompts, two rows. Sharing a version would have one overwrite the other.
-    expect([...rows]).toEqual([
-      { version: "translation-body.v1", title: null },
-      { version: "translation.v1", title: "題" },
-    ]);
-  });
-
-  test("a second translate answers from the store without a call", async () => {
-    await seedItem("a");
-    const { chat, asked } = stubChat(answerEachPrompt());
-    const enrichment = service(chat, { ENRICH_TRANSLATE_TO: "Japanese" });
-
-    await enrichment.translateBody("a");
-    asked.length = 0;
-    const again = await enrichment.translateBody("a");
-
-    expect(again.cached).toBe(true);
-    expect(again.text).toBe("the translated body");
-    expect(asked).toHaveLength(0);
-  });
-
-  test("translate is refused once the hour is spent, like every other call", async () => {
-    await seedItem("a");
-    await seedItem("b");
-    const { chat, asked } = stubChat(answerEachPrompt());
-    const enrichment = service(chat, {
-      ENRICH_TRANSLATE_TO: "Japanese",
-      ENRICH_MAX_ITEMS_PER_HOUR: "1",
-    });
-
-    await enrichment.translateBody("a");
-    await expect(enrichment.translateBody("b")).rejects.toThrow(/ENRICH_MAX_ITEMS_PER_HOUR/);
-    expect(asked).toHaveLength(1);
-  });
-
-  test("translate refuses without a target language rather than guessing one", async () => {
-    await seedItem("a");
-    const { chat } = stubChat(answerEachPrompt());
-
-    await expect(service(chat).translateBody("a")).rejects.toThrow(/ENRICH_TRANSLATE_TO/);
-  });
-
-  test("translate refuses a body too long to send rather than cutting it", async () => {
-    // A translation that stops at 8,000 characters reads as a translation, and
-    // nobody finds out a third of the article is missing until they have read
-    // it in the wrong language.
-    await seedItem("long", { text: "x".repeat(8_001) });
-    const { chat, asked } = stubChat(answerEachPrompt());
-
-    await expect(
-      service(chat, { ENRICH_TRANSLATE_TO: "Japanese" }).translateBody("long"),
-    ).rejects.toThrow(/8001 characters, over the 8000 sent per call/);
-    expect(asked).toHaveLength(0);
-  });
-
-  test("translate answers a whole body under a larger output bound than a summary", async () => {
-    // A bound sized for two or three sentences stops a translated article
-    // mid-paragraph, which is not a shorter translation but a wrong one.
-    await seedItem("a", { text: "x".repeat(8_000) });
-    const { chat, asked } = stubChat(answerEachPrompt());
-
-    await service(chat, {
-      ENRICH_TRANSLATE_TO: "Japanese",
-      CHAT_MAX_OUTPUT_TOKENS: "512",
-    }).translateBody("a");
-
-    const body = asked.find((request) => request.system.includes("article bodies"));
-    expect(body?.maxOutputTokens).toBe(4096);
-  });
-
   test("stop interrupts a call in flight and records nothing for it", async () => {
     // A daemon shutting down would otherwise wait out the two-minute request
     // deadline, and every article it had started on would be charged a failure
@@ -1454,6 +1322,29 @@ describeIfDb("createEnrichmentService", () => {
     expect([...left]).toEqual([{ model: MODEL, summary: "current" }]);
   });
 
+  test("translations from before they were taken out are left alone until a prune", async () => {
+    await seedItem("a");
+    await handle.sql`
+      INSERT INTO enrichments (item_id, kind, lang, model, prompt_version, content)
+      VALUES ('a', 'translation', 'Japanese', ${MODEL}, 'translation.v1', '{"title":"題","text":"要約"}')
+    `;
+    const { chat } = stubChat(answerEachPrompt());
+    const enrichment = service(chat);
+    await enrichment.runPass();
+
+    expect(await enrichment.currentFor("a")).toEqual({
+      summary: "The model said this.",
+      summarySource: "model",
+    });
+    const kinds = async () =>
+      (await handle.sql<{ kind: string }[]>`SELECT kind FROM enrichments ORDER BY kind`).map(
+        (row) => row.kind,
+      );
+    expect(await kinds()).toEqual(["summary", "translation"]);
+    expect(await enrichment.prune()).toBe(1);
+    expect(await kinds()).toEqual(["summary"]);
+  });
+
   test("prune with no model configured has no current combination to keep", async () => {
     await expect(service(null).prune()).rejects.toThrow(EnrichmentPreconditionError);
   });
@@ -1534,14 +1425,13 @@ describeIfDb("createEnrichmentService", () => {
     expect([...summaries]).toEqual([["a", "The model said this."]]);
   });
 
-  test("what a response carries about an item is its summary and translation", async () => {
-    // Writing a translation nothing reads is not enrichment, it is cost.
+  test("what a response carries about an item is its summary", async () => {
     await seedItem("a", { title: "The plan", summary: "A feed summary." });
     // Outside the window, so the pass leaves it and it stands for an article no
     // model has been asked about.
     await seedItem("untouched", { summary: "A feed summary.", hoursAgo: 24 * 10 });
     const { chat } = stubChat(answerEachPrompt());
-    const enrichment = service(chat, { ENRICH_TRANSLATE_TO: "Japanese" });
+    const enrichment = service(chat);
 
     await enrichment.runPass();
 
@@ -1549,14 +1439,12 @@ describeIfDb("createEnrichmentService", () => {
     expect(carried.get("a")).toEqual({
       summary: "The model said this.",
       summarySource: "model",
-      translation: { lang: "Japanese", title: "題", text: "要約" },
     });
     // An item no model has touched still answers, saying which of the two
     // summaries is on offer rather than being absent from the map.
     expect(carried.get("untouched")).toEqual({
       summary: null,
       summarySource: "feed",
-      translation: null,
     });
   });
 
@@ -1567,14 +1455,13 @@ describeIfDb("createEnrichmentService", () => {
     expect(carried.get("a")).toEqual({
       summary: null,
       summarySource: "feed",
-      translation: null,
     });
   });
 
   test("status reports what this build would record", async () => {
     await seedItem("a");
     const { chat } = stubChat(answerEachPrompt());
-    const enrichment = service(chat, { ENRICH_TAGS: "true", ENRICH_TRANSLATE_TO: "Japanese" });
+    const enrichment = service(chat, { ENRICH_TAGS: "true" });
     await enrichment.runPass();
 
     const status = await enrichment.status();
@@ -1585,13 +1472,10 @@ describeIfDb("createEnrichmentService", () => {
     expect(status.promptVersions).toEqual({
       summary: "summary.v1",
       tags: "tags.v1",
-      translation: "translation.v1",
-      bodyTranslation: "translation-body.v1",
     });
     expect(status.counts).toEqual({
       summarised: 1,
       tagged: 1,
-      translated: 1,
       failed: 0,
     });
     // Nothing has gone wrong yet, so there is nothing to report.

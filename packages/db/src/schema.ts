@@ -202,9 +202,9 @@ export const enrichments = pgTable(
     itemId: text("item_id")
       .notNull()
       .references(() => items.id, { onDelete: "cascade" }),
-    kind: text("kind").$type<"summary" | "translation" | "tags">().notNull(),
+    kind: text("kind").$type<"summary" | "tags">().notNull(),
 
-    /** The language a translation targets; empty for every other kind. */
+    /** Always empty. Tells the translations apart that older versions wrote. */
     lang: text("lang").notNull().default(""),
 
     model: text("model").notNull(),
@@ -230,7 +230,7 @@ export const enrichmentFailures = pgTable(
     itemId: text("item_id")
       .notNull()
       .references(() => items.id, { onDelete: "cascade" }),
-    kind: text("kind").$type<"summary" | "translation" | "tags">().notNull(),
+    kind: text("kind").$type<"summary" | "tags">().notNull(),
     lang: text("lang").notNull().default(""),
     model: text("model").notNull(),
     promptVersion: text("prompt_version").notNull(),

@@ -181,8 +181,8 @@ export type Item = z.infer<typeof itemSchema>;
 /**
  * What a chat model has said about an article.
  *
- * Carried on GET /items/:id because a summary and a translation that nothing
- * reads is not enrichment, it is cost. The tags it attached are among the
+ * Carried on GET /items/:id because a summary that nothing reads is not
+ * enrichment, it is cost. The tags it attached are among the
  * item's `tags`, with the ones a person put there. `summarySource` is the same
  * field the listing carries, and the same reason: a reader cannot tell the
  * feed's summary from the model's without it.
@@ -194,8 +194,6 @@ export type Item = z.infer<typeof itemSchema>;
 export const itemEnrichmentSchema = z.strictObject({
   summary: z.string().nullable(),
   summarySource: z.enum(["feed", "model"]),
-  /** Title and summary translated, with the language they are in. */
-  translation: z.strictObject({ lang: z.string(), title: z.string(), text: z.string() }).nullable(),
 });
 export type ItemEnrichment = z.infer<typeof itemEnrichmentSchema>;
 
@@ -582,7 +580,6 @@ export const enrichRunSchema = z.strictObject({
   items: z.number(),
   summarised: z.number(),
   tagged: z.number(),
-  translated: z.number(),
   failed: z.number(),
   bounded: z.boolean(),
   error: z.string().nullable(),
@@ -591,16 +588,6 @@ export const enrichRunSchema = z.strictObject({
 export type EnrichRunResponse = z.infer<typeof enrichRunSchema>;
 
 export const enrichPruneResponseSchema = z.strictObject({ pruned: z.number() });
-
-/** One body translated on request. */
-export const translateResponseSchema = z.strictObject({
-  itemId: z.string(),
-  lang: z.string(),
-  text: z.string(),
-  /** True when the stored answer was returned without a call. */
-  cached: z.boolean(),
-});
-export type TranslateResponse = z.infer<typeof translateResponseSchema>;
 
 /**
  * What enrichment is configured with and what it has produced.
@@ -621,13 +608,10 @@ export const llmStatusSchema = z.strictObject({
   promptVersions: z.strictObject({
     summary: z.string(),
     tags: z.string(),
-    translation: z.string(),
-    bodyTranslation: z.string(),
   }),
   counts: z.strictObject({
     summarised: z.number(),
     tagged: z.number(),
-    translated: z.number(),
     failed: z.number(),
   }),
   lastError: z.strictObject({ message: z.string(), at: z.string() }).nullable(),
@@ -637,7 +621,7 @@ export type LlmStatus = z.infer<typeof llmStatusSchema>;
 export type EnrichRunRequest = {
   /** A duration back from now, or an absolute instant. */
   since: string;
-  kind?: "summary" | "translation" | "tags";
+  kind?: "summary" | "tags";
   /**
    * Re-run items the store already holds something for, ignoring any retry
    * backoff.

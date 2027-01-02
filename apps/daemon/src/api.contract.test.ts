@@ -29,7 +29,6 @@ import {
   tagOperationSchema,
   tagsOfItemsSchema,
   tagsResponseSchema,
-  translateResponseSchema,
   unreadResponseSchema,
 } from "@tsuzuri/api";
 import { createCollector } from "@tsuzuri/collector";
@@ -82,13 +81,7 @@ const chat: ChatProvider = {
     if (request.system.includes("summarise articles")) {
       return '{"summary": "The model said this."}';
     }
-    if (request.system.includes("tag articles")) {
-      return '{"tags": ["databases"], "candidates": ["query planners"]}';
-    }
-    if (request.system.includes("article bodies")) {
-      return '{"text": "the body, translated"}';
-    }
-    return '{"title": "題", "text": "要約"}';
+    return '{"tags": ["databases"], "candidates": ["query planners"]}';
   },
 };
 
@@ -139,7 +132,6 @@ describeIfDb("api contract", () => {
 
     const config = loadConfig({
       DATABASE_URL: DATABASE_URL as string,
-      ENRICH_TRANSLATE_TO: "Japanese",
     });
     const embeddings = createEmbeddingService({ sql: handle.sql, config });
     await embeddings.start();
@@ -401,18 +393,11 @@ describeIfDb("api contract", () => {
   });
 
   test("GET /items/:id carries what the model said about the article", async () => {
-    // A summary and a translation that nothing reads is not enrichment, it is
-    // cost, so they come back with the article.
     const body = await parsed(itemResponseSchema, `/items/${ITEM_ID}`);
 
     expect(body.item.id).toBe(ITEM_ID);
     expect(body.enrichment?.summary).toBe("The model said this.");
     expect(body.enrichment?.summarySource).toBe("model");
-    expect(body.enrichment?.translation).toEqual({
-      lang: "Japanese",
-      title: "題",
-      text: "要約",
-    });
   });
 
   test("a listing carries the model's summary, and says where it came from", async () => {
@@ -500,23 +485,6 @@ describeIfDb("api contract", () => {
     );
     await parsed(tagOperationSchema, `/tag-ops/${merged.op}/undo`, send("POST"));
     await parsed(tagOperationSchema, `/tags/${id}`, send("DELETE"));
-  });
-
-  test("POST /items/:id/translate", async () => {
-    const body = await parsed(translateResponseSchema, `/items/${ITEM_ID}/translate`, {
-      method: "POST",
-    });
-    expect(body).toEqual({
-      itemId: ITEM_ID,
-      lang: "Japanese",
-      text: "the body, translated",
-      cached: false,
-    });
-
-    const again = await parsed(translateResponseSchema, `/items/${ITEM_ID}/translate`, {
-      method: "POST",
-    });
-    expect(again.cached).toBe(true);
   });
 
   test("POST /enrich/prune", async () => {

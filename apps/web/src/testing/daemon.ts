@@ -209,7 +209,7 @@ export function createFakeDaemon(options: { sources: Source[]; items: ItemSummar
       const { readAt, starredAt, sourceIds, imageUrl, tags } = item;
       return {
         item: { ...item, contentHtml: `<p>Body of ${item.title}</p>` },
-        enrichment: { summary: null, summarySource: "feed", translation: null },
+        enrichment: { summary: null, summarySource: "feed" },
         readAt,
         starredAt,
         sourceIds,

@@ -405,6 +405,8 @@ The pass also checks `stopping` before each article and passes one `AbortSignal`
 
 ### Translation
 
+Removed on 2027-01-02, together with its settings, endpoint and command: tsuzuri is for reading, and it was not needed for that. What follows is how it was. Translations written before stay in `enrichments`, where nothing reads them, until `tsuzuri enrich prune --keep-current`.
+
 Off unless `ENRICH_TRANSLATE_TO` names a language. It translates the title and the summary, not the body. A body translation is a large call on text you may not read, and the point of a translated summary is deciding whether to read the body at all. `tsuzuri translate <id>` translates one body on request, which is the deliberate act the cost deserves. See D30.
 
 Corrected while implementing (2026-10-10, review of PR #41): that one body used to be silently cut at 8,000 characters and answered under the summary's output bound, which is two or three sentences wide. A translation that stops mid-article reads like a translation, so a body over the input bound is refused with the bound named, and the output bound for one is `CHAT_MAX_OUTPUT_TOKENS` times eight. No new configuration key: the multiple is a property of the two prompts, not an operator's choice.
@@ -583,7 +585,7 @@ Settled 2026-08-12, including D14, D20 and D33, which were the three left open i
 | D27 | What makes a prompt change replayable | `model` and `prompt_version` in the primary key of `enrichments`, so a change writes beside rather than over. The issue's completion criterion is a property of the key. Growth is bounded by an explicit `enrich prune`, never automatically |
 | D28 | Whether a starting tag vocabulary ships | No. It would put one person's interests in every installation. An empty vocabulary runs tagging in suggest-only mode, and that is documented so it does not read as a bug |
 | D29 | Which items are enriched | Top `ENRICH_TOP_N` of the ranked list within the window, plus every starred item, and only the representative of a cluster. The last is where clustering pays for enrichment: one syndicated story is one call rather than eight |
-| D30 | What translation covers | Title and summary. A body translation is a large call on text you may not read; `tsuzuri translate <id>` does one body on request |
+| D30 | What translation covers | Nothing since 2027-01-02: translation was removed. Before, title and summary. A body translation is a large call on text you may not read; `tsuzuri translate <id>` does one body on request |
 | D31 | What a cluster-level summary is | The representative's summary. Synthesising across members is an extra call per cluster for approximately the same text; recorded because the issue's wording admits both readings |
 | D32 | The notifier set | `webhook`, `smtp`, `ntfy`, `slack`, `discord`, `file`. Slack and Discord are webhook body shapes rather than separate clients. `smtp` adds `nodemailer`, the one dependency in this phase, because the runtime has no SMTP client |
 | D33 | Karakeep and Readwise adapters | Neither is integrated and neither is planned. Issue #7 names them to illustrate what an adapter over the interface is, not as deliverables; its own next sentence says personal destinations are adapters rather than core code. Core ships the `Exporter` interface plus `webhook` and `markdown-file`. No request-templating syntax is introduced, because templating would exist only to reach named services from inside core. Confirmed with the author 2026-08-12 |
