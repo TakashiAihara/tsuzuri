@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { checkSourceConfig, RuleError } from "@tsuzuri/collector";
 import {
   changeLabels,
   foldSubscriptions,
@@ -37,13 +39,22 @@ export type SubscriptionsDeps = {
 export type NewSubscription = {
   url: string;
   kind: SourceKind;
+  config: Record<string, unknown>;
   title: string | null;
   siteUrl: string | null;
   fetchIntervalSeconds: number;
   labels: string[];
 };
 
-export type SubscriptionChange = { disabled?: boolean | undefined; labels?: LabelChange };
+export type SubscriptionChange = {
+  disabled?: boolean | undefined;
+  labels?: LabelChange | undefined;
+  /** Replaces the whole configuration. */
+  config?: Record<string, unknown> | undefined;
+};
+
+/** The change does not fit the subscription it is about. */
+export class SubscriptionChangeError extends Error {}
 
 export type ImportResult = {
   imported: Subscription[];
@@ -278,10 +289,10 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
   const create = (draft: NewSubscription): Subscription => ({
     id: crypto.randomUUID(),
     userId: DEFAULT_USER_ID,
-    config: {},
     disabled: false,
     createdAt: now(),
     ...draft,
+    config: checkConfig(draft.kind, draft.config),
     labels: normalizeLabels(draft.labels),
   });
 
@@ -289,7 +300,11 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
     /** Every subscription, disabled ones included, oldest first. */
     list: async (): Promise<Subscription[]> => (await open()).live,
 
-    /** The new subscription, or null when the URL is already subscribed to. */
+    /**
+     * The new subscription, or null when the URL is already subscribed to.
+     * Configurations are checked here and in `update` rather than by the caller,
+     * because what one may say depends on the kind of the subscription.
+     */
     subscribe: (draft: NewSubscription): Promise<Subscription | null> =>
       enqueue(async () => {
         const ledger = await open();
@@ -313,12 +328,14 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
         }
         const subscription: Subscription = {
           ...current,
+          config: change.config ? checkConfig(current.kind, change.config) : current.config,
           disabled: change.disabled ?? current.disabled,
           labels: changeLabels(current.labels, change.labels ?? {}),
         };
         // Asking for what is already so is not a change to record.
         const same =
           subscription.disabled === current.disabled &&
+          isDeepStrictEqual(subscription.config, current.config) &&
           sameLabels(subscription.labels, current.labels);
         await commit(ledger, same ? [] : [{ kind: "update_subscription", subscription }]);
         return true;
@@ -394,6 +411,15 @@ export function createSubscriptions(deps: SubscriptionsDeps) {
         await open();
       }),
   };
+}
+
+function checkConfig(kind: SourceKind, config: Record<string, unknown>): Record<string, unknown> {
+  try {
+    return checkSourceConfig(kind, config);
+  } catch (error) {
+    if (error instanceof RuleError) throw new SubscriptionChangeError(error.message);
+    throw error;
+  }
 }
 
 function sameLabels(a: string[], b: string[]): boolean {
