@@ -15,8 +15,11 @@ type NothingFetched = Exclude<FetchResult, { status: "fetched" }>;
 /** An object as a listing has it. */
 type ListedObject = { key: string; changedAt: string; etag: string; size: number };
 
-/** A listing has a thousand objects to a page. Beyond this the address is too wide. */
+/** Beyond this the address is too wide. */
 const MAX_PAGES = 20;
+/** The protocol's own limits. */
+const MAX_PAGE_OBJECTS = 1000;
+const MAX_KEY_LENGTH = 1024;
 const MAX_LISTING_BYTES = 10_000_000;
 
 const NOTHING_KNOWN = { etag: null, lastModified: null, contentHash: null };
@@ -48,8 +51,14 @@ export async function fetchObjects(
       : {}),
     explain: readErrorCode,
   };
-  const get = (url: string, limit: number, state = NOTHING_KNOWN as SourceContext["state"]) =>
-    fetchDocument({ ...ctx, url, state }, { ...init, maxBytes: limit });
+  // Only the first waits for its turn. A bucket is made for many requests, and a
+  // hundred of them a second apart would hold up every other subscription.
+  let inTurn = true;
+  const get = (url: string, limit: number, state = NOTHING_KNOWN as SourceContext["state"]) => {
+    const answer = fetchDocument({ ...ctx, url, state }, { ...init, inTurn, maxBytes: limit });
+    inTurn = false;
+    return answer;
+  };
   const urlOf = (key: string) => `${bucketUrl}/${key.split("/").map(encodeStrictly).join("/")}`;
 
   const [only, ...more] = pieces;
@@ -81,14 +90,17 @@ export async function fetchObjects(
     );
   }
   const documents: FetchedDocument[] = [];
+  // Not by the sizes in the listing, which may be wrong.
+  let left = maxBytes;
   for (const { key } of chosen) {
-    const document = await get(urlOf(key), maxBytes);
+    const document = await get(urlOf(key), left);
     if (document.status !== "fetched") {
       // Also one that is gone since it was listed, which the next listing knows.
       const why = document.status === "failed" ? document.error : document.reason;
       return failed(`${key}: ${why}`, true);
     }
     documents.push(document);
+    left -= document.body.length;
   }
   return { status: "fetched", documents, validators: { contentHash: hash } };
 }
@@ -106,7 +118,8 @@ function lastChangedFirst(a: ListedObject, b: ListedObject): number {
 function parseAddress(
   address: string,
 ): { bucketUrl: string; pieces: string[] } | { error: string } {
-  const { origin, pathname } = new URL(address);
+  const { origin, pathname, search } = new URL(address);
+  if (search) return { error: "an address in a bucket has no ?; write %3F for the character" };
   const [, bucket = "", ...rest] = pathname.split("/");
   const key = rest.join("/");
   if (bucket === "" || key === "" || key.endsWith("/")) {
@@ -116,14 +129,23 @@ function parseAddress(
     };
   }
   try {
-    return {
-      bucketUrl: `${origin}/${encodeStrictly(decodeURIComponent(bucket))}`,
-      // A `*` that is part of a name is written %2A.
-      pieces: key.split("*").map(decodeURIComponent),
-    };
+    // A `*` that is part of a name is written %2A.
+    const pieces = key.split("*").map(decodeURIComponent);
+    if (pieces.length === 1 && !isAddressable(pieces[0] as string)) {
+      return { error: "a name with . or .. between slashes has no address" };
+    }
+    return { bucketUrl: `${origin}/${encodeStrictly(decodeURIComponent(bucket))}`, pieces };
   } catch {
     return { error: "the address has a % that stands for nothing; write %25 for the character" };
   }
+}
+
+/**
+ * Whether the address of a key leads to it. In one, `..` is the folder above,
+ * however it is written: `posts/../../private/x` would be in another bucket.
+ */
+function isAddressable(key: string): boolean {
+  return !key.split("/").some((segment) => segment === "." || segment === "..");
 }
 
 /**
@@ -170,7 +192,11 @@ async function list(
     if (!/<ListBucketResult[\s>]/.test(xml)) {
       return failed("the bucket could not be listed: the answer is no listing", true);
     }
-    for (const entry of xml.split("<Contents>").slice(1)) {
+    const entries = xml.split("<Contents>").slice(1);
+    if (entries.length > MAX_PAGE_OBJECTS) {
+      return failed(`the bucket could not be listed: more than ${MAX_PAGE_OBJECTS} at once`, true);
+    }
+    for (const entry of entries) {
       const object = {
         key: valueIn(entry, "Key") ?? "",
         changedAt: valueIn(entry, "LastModified") ?? "",
@@ -178,13 +204,14 @@ async function list(
         size: Number(valueIn(entry, "Size") ?? 0),
       };
       // One without content is how folders are marked, and that a write is through.
-      if (object.size > 0 && fits(object.key, pieces)) found.push(object);
+      if (object.size === 0 || object.key.length > MAX_KEY_LENGTH) continue;
+      if (fits(object.key, pieces) && isAddressable(object.key)) found.push(object);
     }
     token = valueIn(xml, "NextContinuationToken");
     if (valueIn(xml, "IsTruncated") !== "true" || token === null) return found;
   }
   return failed(
-    `more than ${MAX_PAGES * 1000} objects start with "${pieces[0]}"; write more of the name before the first *`,
+    `more than ${MAX_PAGES * MAX_PAGE_OBJECTS} objects start with "${pieces[0]}"; write more of the name before the first *`,
     false,
   );
 }

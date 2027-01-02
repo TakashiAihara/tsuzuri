@@ -69,6 +69,8 @@ const MAX_CRAWL_DELAY_MS = 30_000;
 export type FetcherInit = RequestInit & {
   /** Ask the robots.txt of every site on the way first, and keep to it. */
   robots?: boolean;
+  /** Wait for the host's turn, which is how it is unless this is `false`. */
+  inTurn?: boolean;
   /** What the subscription's rule adds. Only in here `${NAME}` is a secret. */
   additions?: RequestAdditions;
   /** The caller's own time limit, held while the request waits for its turn. */
@@ -156,7 +158,7 @@ export function createFetcher(options: FetcherOptions): Fetcher {
   async function send(
     { url, shownUrl, secretHeaders, sign, redactor }: Omit<FilledRequest, "plainHeaders">,
     init: RequestInit & { headers: Headers },
-    robots: boolean,
+    { robots, inTurn }: { robots: boolean; inTurn: boolean },
     signal: AbortSignal,
     deadlines: Deadline[],
   ): Promise<{ response: Response; shownUrl: string }> {
@@ -168,7 +170,9 @@ export function createFetcher(options: FetcherOptions): Fetcher {
       if (!allowed.ok) throw new BlockedTargetError(shown, allowed.reason ?? "not permitted");
       if (robots) await askRobots(target, shown, signal, deadlines);
 
-      await held(deadlines, () => waitForTurn(new URL(target).host, signal));
+      const { host } = new URL(target);
+      if (inTurn) await held(deadlines, () => waitForTurn(host, signal));
+      else hostOf(host).lastAt = performance.now();
       // A credential is for the site the rule names. Where that site sends us
       // on to somebody else's, it stays behind.
       const headers = new Headers(init.headers);
@@ -268,7 +272,7 @@ export function createFetcher(options: FetcherOptions): Fetcher {
             accept: "text/plain, */*;q=0.8",
           }),
         },
-        false,
+        { robots: false, inTurn: true },
         signal,
         deadlines,
       );
@@ -306,7 +310,7 @@ export function createFetcher(options: FetcherOptions): Fetcher {
 
   return async function fetcher(
     url,
-    { deadline: outer, robots = false, additions = {}, ...init } = {},
+    { deadline: outer, robots = false, inTurn = true, additions = {}, ...init } = {},
   ) {
     const request = fillRequest(url, additions, options.secrets ?? NO_SECRETS);
     const headers = new Headers(init.headers);
@@ -326,7 +330,7 @@ export function createFetcher(options: FetcherOptions): Fetcher {
     const signal = init.signal ? AbortSignal.any([init.signal, own.signal]) : own.signal;
     const deadlines = outer ? [own, outer] : [own];
     try {
-      const sent = await send(request, { ...init, headers }, robots, signal, deadlines);
+      const sent = await send(request, { ...init, headers }, { robots, inTurn }, signal, deadlines);
       return request.redactor.response(sent.response, sent.shownUrl);
     } catch (error) {
       throw request.redactor.error(error);

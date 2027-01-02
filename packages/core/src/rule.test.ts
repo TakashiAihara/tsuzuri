@@ -89,6 +89,7 @@ describe("a rule for a bucket", () => {
     [{ accessKeyId: "abc" }, /go together/],
     [{ secretAccessKey: key }, /go together/],
     [{ accessKeyId: "a\nb", secretAccessKey: key }, /not an access key id/],
+    [{ accessKeyId: key, secretAccessKey: key }, /is written out/],
     [{ region: "a/b" }, /not a region/],
     [{ newest: 0 }, /1/],
     [{ newest: 101 }, /100/],

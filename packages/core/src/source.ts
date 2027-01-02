@@ -21,6 +21,11 @@ export type SourceRequestInit = RequestInit & {
    */
   robots?: boolean;
   /**
+   * Whether the request waits until the host has had its rest, as every one
+   * does unless this is `false`. For what follows a request that did wait.
+   */
+  inTurn?: boolean;
+  /**
    * What the subscription's rule adds to the request. Apart from `headers`,
    * because only here `${NAME}` stands for a secret.
    */

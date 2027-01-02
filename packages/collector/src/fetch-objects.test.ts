@@ -10,7 +10,7 @@ import { checkSourceConfig, registry, sourceFetch } from "./registry.ts";
  * signed right: that is for s3-signature.test.ts.
  */
 
-type Stored = { body: string; changedAt: string; etag?: string };
+type Stored = { body: string; changedAt: string; etag?: string; listedSize?: number };
 let objects: Record<string, Stored> = {};
 let asked: { path: string; signed: boolean }[] = [];
 /** How many objects a page of the listing has. */
@@ -43,10 +43,10 @@ const server = Bun.serve({
       .sort();
     const from = Number(searchParams.get("continuation-token") ?? 0);
     const contents = keys.slice(from, from + pageSize).map((name) => {
-      const { body, changedAt, etag } = objects[name] as Stored;
+      const { body, changedAt, etag, listedSize = body.length } = objects[name] as Stored;
       return (
         `<Contents><Key>${escapeXml(name)}</Key><LastModified>${changedAt}</LastModified>` +
-        `<ETag>&quot;${etag ?? Bun.hash(body)}&quot;</ETag><Size>${body.length}</Size></Contents>`
+        `<ETag>&quot;${etag ?? Bun.hash(body)}&quot;</ETag><Size>${listedSize}</Size></Contents>`
       );
     });
     const more = from + pageSize < keys.length;
@@ -88,12 +88,18 @@ function run(
     rule = RULE,
     state = NEW,
     secretFor = origin,
-  }: { rule?: Record<string, unknown>; state?: FetchState; secretFor?: string } = {},
+    hostMinIntervalMs = 0,
+  }: {
+    rule?: Record<string, unknown>;
+    state?: FetchState;
+    secretFor?: string;
+    hostMinIntervalMs?: number;
+  } = {},
 ) {
   const fetcher = createFetcher({
     userAgent: "tsuzuri-test/0",
     timeoutMs: 5_000,
-    hostMinIntervalMs: 0,
+    hostMinIntervalMs,
     checkTarget: async () => ({ ok: true }),
     secrets: new Map([["BUCKET", { value: "opensesame", origin: secretFor }]]),
   });
@@ -237,6 +243,44 @@ describe("an address with a *", () => {
       "the 2 newest objects are larger than 10000000 bytes",
     );
     expect(asked).toHaveLength(1);
+
+    for (const object of Object.values(objects)) object.listedSize = 5;
+    expect((await failure("/bucket/*.json")).error).toBe(
+      "a.json: the document is larger than 4000000 bytes, which is not read",
+    );
+  });
+
+  test("only the first request waits for the host to have rested", async () => {
+    for (const key of ["a", "b", "c", "d"]) objects[`${key}.json`] = post(key);
+    const startedAt = performance.now();
+    expect(await titles("/bucket/*.json", { hostMinIntervalMs: 1000 })).toHaveLength(4);
+    expect(performance.now() - startedAt).toBeLessThan(1000);
+  });
+
+  test("a name that leads out of its folder is not followed", async () => {
+    objects = {
+      "a/../../private/x.json": post("x"),
+      "a/./y.json": post("y"),
+      "a/z.json": post("z"),
+    };
+    expect(await titles("/bucket/a/*")).toEqual(["Post z"]);
+    expect(asked.map(({ path }) => path)).toEqual([
+      "/bucket?list-type=2&prefix=a/",
+      "/bucket/a/z.json",
+    ]);
+    asked = [];
+    expect((await failure("/bucket/a%2F..%2F..%2Fprivate%2Fx.json")).error).toContain("no address");
+    expect(asked).toEqual([]);
+  });
+
+  test("a listing is as long as the protocol lets it be", async () => {
+    for (let n = 0; n < 1001; n += 1) objects[`${n}.json`] = post(`${n}`);
+    pageSize = 1001;
+    expect((await failure("/bucket/*")).error).toBe(
+      "the bucket could not be listed: more than 1000 at once",
+    );
+    objects = { [`${"k".repeat(1025)}.json`]: post("long"), "a.json": post("a") };
+    expect(await titles("/bucket/*")).toEqual(["Post a"]);
   });
 
   test("a listing that is refused, or none, is said to be that", async () => {
@@ -249,6 +293,10 @@ describe("an address with a *", () => {
       "the bucket could not be listed: the answer is no listing",
     );
   });
+});
+
+test("an address with a question is refused", async () => {
+  expect((await failure("/bucket/a.json?versionId=7")).error).toContain("has no ?");
 });
 
 test.each(["/", "/bucket", "/bucket/", "/bucket/news/"])(

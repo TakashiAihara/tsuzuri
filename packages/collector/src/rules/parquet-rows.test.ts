@@ -22,6 +22,14 @@ import { RuleError } from "./fields.ts";
  */
 const FIXTURE = new URL("../fixtures/articles.parquet", import.meta.url);
 
+/**
+ * Written by pyarrow 27 from one row: `id` decimal128(38, 0), `price`
+ * decimal128(10, 2), `prices` a list of such, `hash` and `text` binary, `times`
+ * a struct of a timestamp without a zone and one in UTC, `by_name` a map to
+ * timestamps without a zone.
+ */
+const VALUES = new URL("../fixtures/values.parquet", import.meta.url);
+
 const FIELDS = {
   url: { template: "https://example.com/{id}" },
   title: "title",
@@ -87,19 +95,44 @@ describe("a table in Parquet", () => {
       imageUrl: null,
       summary: "二つ目",
     });
-    // What is kept of a row can be written as JSON.
-    expect(first?.delivered).toMatchObject({
+  });
+
+  test("what is kept of a row is the columns the rule asks, as JSON would have them", async () => {
+    const all = [..."day moment author images extra price uid meta".split(" ")];
+    const [first, second] = await items([await readFile(FIXTURE)], {
+      ...SHORT,
+      content: { template: all.map((column) => `{${column}}`).join("") },
+    });
+    expect(first?.delivered).toEqual({
       id: "1234567890123456789",
+      title: "First one",
       day: "2026-12-30",
-      local_time: "2026-12-30T10:00:00",
       moment: "2026-12-30T01:00:00.000Z",
       author: { name: "Ada", tags: ["x", "y"] },
+      images: [{ url: "https://example.com/1.png" }],
       extra: { lead: "O&#39;Neil", n: "12345678901234567890" },
-      price: 12.34,
+      price: "12.34",
       uid: "00000000-0000-0000-0000-000000000001",
       meta: { lang: "ja" },
     });
     expect(second?.delivered).toMatchObject({ id: 2, moment: null, author: null, images: [] });
+  });
+
+  test("numbers keep their digits, bytes and times say what they are, nested as well", async () => {
+    const [item] = await items([await readFile(VALUES)], {
+      url: { template: "https://example.com/{id}" },
+      summary: { template: "{price}{prices}{hash}{text}{times}{by_name}" },
+    });
+    expect(item?.url).toBe("https://example.com/1234567890123456789");
+    expect(item?.delivered).toEqual({
+      id: "1234567890123456789",
+      price: "-0.05",
+      prices: ["1.50", null],
+      hash: "deadbeef",
+      text: "日本",
+      times: { here: "2026-12-30T09:00:00", moment: "2026-12-30T09:00:00.000Z" },
+      by_name: { a: "2026-12-30T09:00:00" },
+    });
   });
 
   test("a day starts when it does in the zone the rule names, a moment is one everywhere", async () => {
@@ -148,6 +181,7 @@ describe("a table that does not fit", () => {
   test("no rows is a failure, unless the rule allows it", async () => {
     expect(await failure([table()], SHORT)).toBe("the table has no rows");
     expect(await items([table()], SHORT, { allowEmpty: true })).toEqual([]);
+    expect(await items([], SHORT, { allowEmpty: true })).toEqual([]);
   });
 
   test("a file that is something else, or broken, is said to be that", async () => {
@@ -162,5 +196,17 @@ describe("a table that does not fit", () => {
     const large = table(...Array.from({ length: 6000 }, (_, n) => `t${n}`));
     expect(await items([large], SHORT)).toHaveLength(6000);
     expect(await failure([large, large], SHORT)).toStartWith("there are more than 10000 rows");
+
+    // Held once in the file, and once in every article.
+    const long = "x".repeat(20_000);
+    const repeated = writeParquet(
+      Array.from({ length: 3000 }, (_, id) => ({ id: `${id}`, title: "t", body: long })),
+      { id: "STRING", title: "STRING", body: "STRING" },
+    );
+    expect(repeated.length).toBeLessThan(5_000_000);
+    expect(await items([repeated], SHORT)).toHaveLength(3000);
+    expect(await failure([repeated], { ...SHORT, content: "body" })).toBe(
+      "the articles have more than 50000000 characters in all",
+    );
   });
 });

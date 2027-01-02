@@ -23,6 +23,9 @@ const MAX_UNPACKED_BYTES = 200_000_000;
  */
 export function compileParquetRows(rule: ParquetRows, fields: FieldRules): RowReader {
   const needed = Object.entries(fields).flatMap(([field, one]) => (one ? [{ field, one }] : []));
+  const names = needed.flatMap(({ one }) => selectorsOf(one).map(firstName));
+  // Of a selector that does not start with a name nobody can tell what it takes.
+  const wanted = names.includes(null) ? null : new Set(names as string[]);
   return compileRowReader<unknown>({
     accept: "application/vnd.apache.parquet, */*;q=0.8",
     allowEmpty: rule.allowEmpty ?? false,
@@ -32,14 +35,14 @@ export function compileParquetRows(rule: ParquetRows, fields: FieldRules): RowRe
       const rows: Row[] = [];
       const columns = new Set<string>();
       for (const document of documents) {
-        const table = await readTable(document, MAX_ROWS - rows.length);
+        const table = await readTable(document, wanted, MAX_ROWS - rows.length);
         for (const row of table.rows) rows.push(row);
         for (const column of table.columns) columns.add(column);
       }
       // A table says which columns it has. One that lost its pictures is not
       // one in which no article has a picture. An older file may lack a column
       // that was added since, so it is enough when any of them has it.
-      for (const { field, one } of needed) {
+      for (const { field, one } of documents.length > 0 ? needed : []) {
         const missing = missingColumns(one, columns);
         if (missing.length > 0) {
           throw new RuleError(
@@ -58,25 +61,31 @@ export function compileParquetRows(rule: ParquetRows, fields: FieldRules): RowRe
   });
 }
 
+function selectorsOf({ from, template }: FieldRule): string[] {
+  if (from !== undefined) return [from].flat();
+  return parseTemplate(template ?? "").flatMap((part) =>
+    typeof part === "string" ? [] : [part.selector],
+  );
+}
+
 /** The columns a field cannot do without and that are not there. */
 function missingColumns(rule: FieldRule, columns: ReadonlySet<string>): string[] {
   const isGone = (selector: string) => {
     const name = firstName(selector);
     return name !== null && !columns.has(name);
   };
-  // Of several selectors one will do. A template takes all of its own.
-  const alternatives = [rule.from ?? []].flat();
-  if (alternatives.length > 0) return alternatives.every(isGone) ? alternatives : [];
-  return parseTemplate(rule.template ?? "")
-    .flatMap((part) => (typeof part === "string" ? [] : [part.selector]))
-    .filter(isGone)
-    .slice(0, 1);
+  const gone = selectorsOf(rule).filter(isGone);
+  // A template takes all of its selectors. Of several in `from` one will do.
+  if (rule.from === undefined) return gone.slice(0, 1);
+  return gone.length === [rule.from].flat().length ? gone : [];
 }
 
 const MAGIC = "PAR1";
 
+/** The rows of a table, with those of the `wanted` columns that it has, or all. */
 async function readTable(
   { body, url }: ReadableDocument,
+  wanted: ReadonlySet<string> | null,
   maxRows: number,
 ): Promise<{ rows: Row[]; columns: string[] }> {
   const starts = new TextDecoder().decode(body.subarray(0, 40));
@@ -96,18 +105,25 @@ async function readTable(
         `there are more than ${MAX_ROWS} rows, which is not read; subscribe to smaller files, or fewer of them`,
       );
     }
+    const scales = takeDecimals(metadata.schema);
     const top = parquetSchema(metadata).children;
-    const local = new Set(top.filter(isLocalTime).map(({ element }) => element.name));
+    const read = top.filter(({ element }) => wanted?.has(element.name) ?? true);
     const rows = await parquetReadObjects({
       file,
       metadata,
       parsers,
+      // What is text in a column that does not say so is found out below.
+      utf8: false,
       compressors: withinLimit(MAX_UNPACKED_BYTES),
+      columns: read.map(({ element }) => element.name),
     });
     return {
       rows: rows.map((row) =>
         Object.fromEntries(
-          Object.entries(row).map(([name, value]) => [name, asJson(value, local.has(name))]),
+          read.map((column) => {
+            const { name } = column.element;
+            return [name, asJson(row[name], column, scales)];
+          }),
         ),
       ),
       columns: top.map(({ element }) => element.name),
@@ -150,40 +166,97 @@ const parsers: Parsers = {
 };
 
 type SchemaTree = ReturnType<typeof parquetSchema>;
+type SchemaElement = SchemaTree["element"];
+/** How many digits after the point the numbers of a column have. */
+type Scales = ReadonlyMap<SchemaElement, number>;
 
-/** Whether a column holds times as a clock on some wall showed them, in no zone. */
-function isLocalTime(column: SchemaTree): boolean {
-  const leaves = (at: SchemaTree): SchemaTree[] =>
-    at.children.length > 0 ? at.children.flatMap(leaves) : [at];
-  const times = leaves(column).flatMap(({ element: { logical_type: type } }) =>
-    type?.type === "TIMESTAMP" ? [type] : [],
-  );
-  return times.length > 0 && times.every((type) => !type.isAdjustedToUTC);
+/**
+ * Makes plain numbers of the decimals in a schema and says what they were. As
+ * what they are they would be read into JavaScript numbers, which hold 15
+ * digits, and databases that have no other large integer export ids as such.
+ */
+function takeDecimals(schema: SchemaElement[]): Scales {
+  const scales = new Map<SchemaElement, number>();
+  for (const element of schema) {
+    const logical = element.logical_type?.type === "DECIMAL" ? element.logical_type : null;
+    if (element.converted_type !== "DECIMAL" && !logical) continue;
+    scales.set(element, element.scale ?? logical?.scale ?? 0);
+    delete element.converted_type;
+    delete element.logical_type;
+  }
+  return scales;
+}
+
+/** What the values in a list or a map are, by the schema; the column itself for any other. */
+function inside(column: SchemaTree): SchemaTree {
+  const [repeated, ...more] = column.children;
+  if (repeated?.element.repetition_type !== "REPEATED" || more.length > 0) return column;
+  const { converted_type: type } = column.element;
+  if (type === "LIST") {
+    const [only, ...others] = repeated.children;
+    return only && others.length === 0 ? only : repeated;
+  }
+  return type === "MAP" ? (repeated.children[1] ?? column) : column;
 }
 
 /** A value of a table as JSON would have it. */
-function asJson(value: unknown, localTime: boolean): unknown {
+function asJson(value: unknown, column: SchemaTree | undefined, scales: Scales): unknown {
   if (value === undefined || value === null) return null;
+  const { element } = column ?? {};
+  const scale = element && scales.get(element);
+  if (Array.isArray(value)) {
+    const each = column && inside(column);
+    return value.map((one) => asJson(one, each, scales));
+  }
+  if (scale !== undefined) return writeDecimal(value, scale);
   // Ids keep all their digits.
-  if (typeof value === "bigint")
+  if (typeof value === "bigint") {
     return Number.isSafeInteger(Number(value)) ? Number(value) : String(value);
+  }
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) return null;
     const written = value.toISOString();
-    return localTime ? written.slice(0, 19) : written;
+    const type = element?.logical_type;
+    // As a clock on some wall showed it. Which zone that was is for the rule to say.
+    return type?.type === "TIMESTAMP" && !type.isAdjustedToUTC ? written.slice(0, 19) : written;
   }
-  // Bytes that are not text are hashes and the like.
-  if (value instanceof Uint8Array) return Buffer.from(value).toString("hex");
-  if (ArrayBuffer.isView(value))
-    return asJson(Array.from(value as unknown as ArrayLike<unknown>), localTime);
-  if (Array.isArray(value)) return value.map((one) => asJson(one, localTime));
+  if (value instanceof Uint8Array) {
+    return element?.type === "BYTE_ARRAY" ? textOrHex(value) : Buffer.from(value).toString("hex");
+  }
+  if (ArrayBuffer.isView(value)) {
+    return asJson(Array.from(value as unknown as ArrayLike<unknown>), column, scales);
+  }
   if (typeof value === "object") {
+    const values = column && inside(column);
+    const typeOf = (name: string) =>
+      values === column ? column?.children.find((child) => child.element.name === name) : values;
     return Object.fromEntries(
-      Object.entries(value).map(([name, one]) => [name, asJson(one, localTime)]),
+      Object.entries(value).map(([name, one]) => [name, asJson(one, typeOf(name), scales)]),
     );
   }
   return value;
+}
+
+/** Many writers do not say of a text that it is one. What is none is a hash or the like. */
+function textOrHex(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return Buffer.from(bytes).toString("hex");
+  }
+}
+
+/** `1234` with two digits after the point as `12.34`. */
+function writeDecimal(value: unknown, scale: number): string {
+  const unscaled =
+    value instanceof Uint8Array
+      ? BigInt.asIntN(value.length * 8, BigInt(`0x0${Buffer.from(value).toString("hex")}`))
+      : BigInt(value as number | bigint);
+  const digits = String(unscaled < 0n ? -unscaled : unscaled).padStart(scale + 1, "0");
+  const point = digits.length - scale;
+  const fraction = scale > 0 ? `.${digits.slice(point)}` : "";
+  return `${unscaled < 0n ? "-" : ""}${digits.slice(0, point)}${fraction}`;
 }
 
 /** The decompressors, which stop once there is more than `limit` in all. */

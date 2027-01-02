@@ -89,8 +89,7 @@ export function fillRequest(
   // Not among the used ones: what signs a request is not sent, so no answer can
   // repeat it, and a file that is not text could not be searched for it.
   const credentials = signature && {
-    region: signature.region,
-    accessKeyId: fillSecrets(signature.accessKeyId, secretOf),
+    ...signature,
     secretAccessKey: fillSecrets(signature.secretAccessKey, secretOf),
   };
 

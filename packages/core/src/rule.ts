@@ -169,11 +169,13 @@ const DEFAULT_OBJECTS = 10;
 const s3Schema = z
   .strictObject({
     type: z.literal("s3"),
-    /** Not a secret: it is in every address that is signed for somebody else. */
+    /**
+     * Written out: it is no secret, and is sent as it is. A secret named here
+     * would be as well.
+     */
     accessKeyId: z
       .string()
-      .regex(/^[\x21-\x7e]+$/, "not an access key id")
-      .refine(secretsWellWritten, BADLY_WRITTEN_SECRET)
+      .regex(/^[\w+/=.-]+$/, "not an access key id, which is written out")
       .optional(),
     secretAccessKey: z
       .string()

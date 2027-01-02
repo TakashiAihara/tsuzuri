@@ -1,7 +1,7 @@
 import { type FetchedItem, type FieldRules, type RawItem, rawItemSchema } from "@tsuzuri/core";
 
 import type { ReadableDocument } from "../read-apart.ts";
-import { compileFields, type SelectorLanguage } from "./fields.ts";
+import { compileFields, RuleError, type SelectorLanguage } from "./fields.ts";
 
 /** What was fetched, split into rows, with the fields of each row filled in. */
 export type RowItems = {
@@ -49,6 +49,12 @@ const EMPTY_ITEM: RawItem = rawItemSchema.parse({ url: "" });
  * that would be stored with every article made of it.
  */
 const MAX_DELIVERED_LENGTH = 100_000;
+/**
+ * Longest all items may be together. What was fetched is smaller by far, but a
+ * table can have one long text in every row and hold it once, and so can a
+ * template.
+ */
+const MAX_TOTAL_LENGTH = 50_000_000;
 
 export function compileRowReader<Row>(options: {
   accept: string;
@@ -64,10 +70,17 @@ export function compileRowReader<Row>(options: {
     accept: options.accept,
     async read(documents, fetchedAt) {
       const { rows, baseUrl, emptiness } = await options.split(documents);
-      const items = rows.map((row) => ({
-        ...fields.fill(row, EMPTY_ITEM, fetchedAt),
-        delivered: shortEnough(options.deliver(row)),
-      }));
+      let total = 0;
+      const items = rows.map((row) => {
+        const item = fields.fill(row, EMPTY_ITEM, fetchedAt);
+        const delivered = shortEnough(options.deliver(row));
+        for (const value of Object.values(item)) total += value?.length ?? 0;
+        total += delivered.length;
+        if (total > MAX_TOTAL_LENGTH) {
+          throw new RuleError(`the articles have more than ${MAX_TOTAL_LENGTH} characters in all`);
+        }
+        return { ...item, delivered: delivered.value };
+      });
       const misfit =
         rows.length === 0 && !options.allowEmpty
           ? emptiness()
@@ -77,7 +90,9 @@ export function compileRowReader<Row>(options: {
   };
 }
 
-function shortEnough(delivered: unknown): unknown {
+function shortEnough(delivered: unknown): { value: unknown; length: number } {
   const length = JSON.stringify(delivered)?.length ?? 0;
-  return length <= MAX_DELIVERED_LENGTH ? delivered : { omitted: `${length} characters` };
+  return length <= MAX_DELIVERED_LENGTH
+    ? { value: delivered, length }
+    : { value: { omitted: `${length} characters` }, length: 0 };
 }
