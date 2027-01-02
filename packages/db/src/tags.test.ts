@@ -123,14 +123,14 @@ describeIfDb("tags", () => {
       DROP FUNCTION tag_key;
       INSERT INTO tag_vocabulary (slug, label, status, observations) VALUES
         ('Ａｉ', 'Ａｉ', 'rejected', 5), ('ai', 'AI', 'rejected', 9),
-        ('Ｗａｓｍ', 'Ｗａｓｍ', 'candidate', 7), ('ｚｉｇ', 'ｚｉｇ', 'rejected', 8);
+        ('Ｗａｓｍ', 'Ｗａｓｍ', 'candidate', 7), ('wasm', 'wasm', 'candidate', 2), ('ｚｉｇ', 'ｚｉｇ', 'rejected', 8);
       DELETE FROM schema_migrations WHERE name = '0014_tag_rejections.sql';
     `);
     expect((await migrate(handle.sql)).applied).toEqual(["0014_tag_rejections.sql"]);
     const rejected = await readTagRejections(handle.sql, { recorded: false });
     expect(rejected.map(({ word }) => word).sort()).toEqual(["ai", "zig"]);
     const review = await suggestionsForReview(handle.sql, DEFAULT_USER_ID, 1);
-    expect(review.map(({ slug, observations }) => [slug, observations])).toEqual([["wasm", 7]]);
+    expect(review.map(({ slug, observations }) => [slug, observations])).toEqual([["wasm", 9]]);
     const words = ["Query  planners", "-Ａｉ-", "日本 語", "ÉCOLE", "--", "a--b"];
     const keys = await handle.sql<{ key: string }[]>`
       SELECT tag_key(word) AS key FROM unnest(${words}::text[]) WITH ORDINALITY AS t (word, n) ORDER BY n
