@@ -291,6 +291,41 @@ describeIfDb("the daemon process", () => {
       expect(code).toBe(0);
     }, 60_000);
 
+    test("stopping does not wait for a request that waits for a round", async () => {
+      const chat = {
+        CHAT_PROVIDER: "openai-compatible",
+        CHAT_BASE_URL: "http://127.0.0.1:1",
+        CHAT_MODEL: "none",
+      };
+      let release = () => {};
+      const held = whenFree(
+        handle.sql,
+        "enrichment",
+        () => new Promise<void>((r) => (release = r)),
+      );
+      try {
+        let answer: Promise<Response> | undefined;
+        const { code } = await withDaemon({ ...onDemand, ...chat }, async (base) => {
+          answer = fetch(`${base}/enrich`, {
+            method: "POST",
+            body: JSON.stringify({ since: "1h" }),
+          });
+          await until(async () => {
+            const rows = await handle.sql`
+              SELECT 1 FROM pg_locks JOIN pg_database ON pg_database.oid = database
+              WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted
+            `;
+            return rows.length > 0;
+          });
+        });
+        expect(code).toBe(0);
+        expect((await answer)?.status).toBe(500);
+      } finally {
+        release();
+        await held;
+      }
+    }, 20_000);
+
     test("a feed added while the daemon runs is fetched by the next round", async () => {
       await withDaemon(onDemand, async (base) => {
         const added = await fetch(`${base}/sources`, {
