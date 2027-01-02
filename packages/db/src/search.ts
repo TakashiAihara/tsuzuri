@@ -100,61 +100,68 @@ function candidateDepthFor(options: SearchOptions): number {
 }
 
 type TextQuery = {
-  /** Each term in the form that is counted in an article's key. */
+  /** Each term, in order, in the form that is counted in an article's key. */
+  termKeys: string[];
+  /** The same without those that have nothing to look for, each once. */
   keys: string[];
   /** The candidates for any of them, as a tsquery. */
   candidates: string;
 };
 
+/** What ends a word in a key. */
+const MARK = "\x1f";
+
 /**
- * What to look for, folded by the database the same way the articles are.
- *
- * With `prefix` the mark that ends the last word of each term is left off, so
- * `rus` also finds Rust.
+ * What to look for, folded by the database the same way the articles are. The
+ * last word of an unfinished term may go on, so `rus` also finds Rust.
  */
 async function buildQuery(
   sql: postgres.Sql,
   terms: string[],
-  prefix: boolean,
+  unfinished: string[] = [],
 ): Promise<TextQuery | null> {
-  if (terms.length === 0) return null;
-  const rows = await sql<{ keys: string[] | null; candidates: string | null }[]>`
-    WITH folded AS (
-      SELECT array_agg(DISTINCT key) AS keys
-      FROM (
-        SELECT CASE WHEN ${prefix}::boolean
-          THEN rtrim(search_key(t), E'\\x1f')
-          ELSE search_key(t)
-        END AS key
-        FROM unnest(${terms}::text[]) AS t
-      ) k
-      WHERE btrim(key, E' \\x1f') <> ''
-    )
-    SELECT keys, search_query(keys)::text AS candidates FROM folded
+  const rows = await sql<{ termKeys: string[] | null; candidates: string | null }[]>`
+    SELECT keys AS "termKeys", search_query(keys)::text AS candidates
+    FROM (
+      -- Without the mark that ends its last word, a term is also found in a
+      -- longer one.
+      SELECT array_agg(
+        CASE WHEN term = ANY(${unfinished}::text[])
+          THEN rtrim(search_key(term), ${MARK})
+          ELSE search_key(term)
+        END
+        ORDER BY ordinal
+      ) AS keys
+      FROM unnest(${terms}::text[]) WITH ORDINALITY AS wanted (term, ordinal)
+    ) folded
   `;
-  const { keys, candidates } = rows[0] ?? {};
-  return keys && candidates ? { keys, candidates } : null;
+  const { termKeys, candidates } = rows[0] ?? {};
+  if (!termKeys || !candidates) return null;
+  const keys = [...new Set(termKeys)].filter((key) => key.replaceAll(MARK, "").trim() !== "");
+  return { termKeys, keys, candidates };
 }
 
 /**
- * Items containing any of the terms, with how often they contain them.
+ * Items containing any of the terms, with how often they contain each and all.
  *
  * OFFSET 0 keeps the key from being computed once per term.
  */
 function matchingItems(sql: postgres.Sql, query: TextQuery, where: postgres.Fragment) {
   return sql`
-    SELECT id, published_at, text_length, occurrences
-    FROM (
-      SELECT i.id, i.published_at, length(i.search_text) AS text_length, (
-        SELECT sum((length(k.key) - length(replace(k.key, t.key, ''))) / length(t.key))::int
-        FROM unnest(${query.keys}::text[]) AS t (key)
-      ) AS occurrences
-      FROM items i
-      CROSS JOIN LATERAL (SELECT search_key(i.search_text) AS key OFFSET 0) k
-      WHERE search_vector(search_key(i.search_text)) @@ ${query.candidates}::tsquery
-        AND ${where}
+    SELECT i.id, i.published_at, length(i.search_text) AS text_length, counted.counts,
+           counted.occurrences
+    FROM items i
+    CROSS JOIN LATERAL (SELECT search_key(i.search_text) AS key OFFSET 0) k
+    CROSS JOIN LATERAL (
+      SELECT array_agg(n ORDER BY t.ordinal) AS counts, sum(n)::int AS occurrences
+      FROM unnest(${query.keys}::text[]) WITH ORDINALITY AS t (key, ordinal)
+      CROSS JOIN LATERAL (
+        SELECT (length(k.key) - length(replace(k.key, t.key, ''))) / length(t.key) AS n
+      ) c
     ) counted
-    WHERE occurrences > 0
+    WHERE search_vector(search_key(i.search_text)) @@ ${query.candidates}::tsquery
+      AND ${where}
+      AND counted.occurrences > 0
   `;
 }
 
@@ -173,18 +180,21 @@ export async function hybridSearch(
   // Once for both attempts below: it compares with every embedding.
   const nearest = useVector ? await nearestItems(sql, options, queryVector) : [];
 
-  // Whole words first. Only when no article has them is the last word of each
-  // term allowed to go on: `ai` should not bring up `aid` as long as there are
-  // articles about AI, but an unfinished word should not come back empty.
-  for (const prefix of [false, true]) {
-    const query = await buildQuery(sql, options.terms, prefix);
-    if (!query) break;
-    const { hits, textMatched } = await runSearch(sql, options, query, nearest, prefix);
-    // Terms that do not end in a word would be looked for the same way again.
-    const last = prefix || !query.keys.some((key) => key.endsWith("\x1f"));
-    if (textMatched || last) return { mode, hits };
-  }
-  return { mode, hits: [] };
+  const query = await buildQuery(sql, options.terms);
+  if (!query) return { mode, hits: [] };
+  const { hits, matched } = await runSearch(sql, options, query, nearest);
+
+  // Whole words first. Only when no article has a term is its last word allowed
+  // to go on: `ai` should not bring up `aid` as long as there are articles about
+  // AI, but an unfinished word should not come back empty.
+  const unfinished = options.terms.filter((_, n) => {
+    const key = query.termKeys[n] ?? "";
+    return key.endsWith(MARK) && !matched.has(key);
+  });
+  if (unfinished.length === 0) return { mode, hits };
+  const longer = await buildQuery(sql, options.terms, unfinished);
+  if (!longer) return { mode, hits };
+  return { mode, hits: (await runSearch(sql, options, longer, nearest, unfinished)).hits };
 }
 
 /** The filters of a search, on an item `i`. */
@@ -233,23 +243,24 @@ async function runSearch(
   options: SearchOptions,
   query: TextQuery,
   nearest: string[],
-  prefix: boolean,
-): Promise<{ hits: SearchHit[]; textMatched: boolean }> {
+  unfinished: string[] = [],
+): Promise<{ hits: SearchHit[]; matched: Set<string> }> {
   const depth = candidateDepthFor(options);
   // Applied inside each arm. Filtering after fusion would leave fewer than
   // `depth` candidates, and none at all for a filter that few items pass.
   const where = filters(sql, options);
 
   const rows = await sql<
-    (Omit<SearchHit, "snippet"> & { searchText: string; textMatched: boolean })[]
+    (Omit<SearchHit, "snippet"> & { searchText: string; matched: string[] })[]
   >`
-    WITH text_arm AS (
+    WITH matching AS MATERIALIZED (${matchingItems(sql, query, where)}),
+    text_arm AS (
       SELECT id, row_number() OVER (ORDER BY score DESC, published_at DESC) AS rank
       FROM (
         SELECT id, published_at,
                -- Length-normalised term frequency; see the note at the top.
                occurrences / sqrt(GREATEST(text_length, 1)) AS score
-        FROM (${matchingItems(sql, query, where)}) m
+        FROM matching
         ORDER BY score DESC, published_at DESC
         LIMIT ${depth}
       ) t
@@ -278,8 +289,12 @@ async function runSearch(
       f.rrf::float8 AS rrf,
       f.text_rank::int AS "textRank",
       f.vector_rank::int AS "vectorRank",
-      -- Not from the hits: the limit may leave only ones found by vector.
-      EXISTS (SELECT 1 FROM text_arm) AS "textMatched"
+      -- The terms that any article has. Not from the hits, which are limited.
+      ARRAY(
+        SELECT DISTINCT t.key
+        FROM matching m, unnest(${query.keys}::text[], m.counts) AS t (key, n)
+        WHERE t.n > 0
+      ) AS matched
     FROM fused f
     JOIN items i ON i.id = f.id
     ORDER BY f.rrf DESC, i.published_at DESC
@@ -287,11 +302,11 @@ async function runSearch(
   `;
 
   return {
-    hits: rows.map(({ searchText, textMatched: _, ...hit }) => ({
+    hits: rows.map(({ searchText, matched: _, ...hit }) => ({
       ...hit,
-      snippet: searchSnippet(searchText, options.terms, { prefix }),
+      snippet: searchSnippet(searchText, options.terms, { unfinished }),
     })),
-    textMatched: rows[0]?.textMatched ?? false,
+    matched: new Set(rows[0]?.matched),
   };
 }
 
@@ -301,7 +316,7 @@ export async function textScores(
   terms: string[],
   limit = 20,
 ): Promise<{ id: string; score: number }[]> {
-  const query = await buildQuery(sql, terms, false);
+  const query = await buildQuery(sql, terms);
   if (!query) return [];
   return sql<{ id: string; score: number }[]>`
     SELECT id, occurrences::float8 AS score

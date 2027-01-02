@@ -54,7 +54,9 @@ describe("searchSnippet", () => {
 
   test("an unfinished word matches only on the second attempt", () => {
     expect(searchSnippet("Rust is out", ["rus"])).toBeNull();
-    expect(searchSnippet("Rust is out", ["rus"], { prefix: true })).toBe(`${mark("Rus")}t is out`);
+    expect(searchSnippet("Rust is out", ["rus"], { unfinished: ["rus"] })).toBe(
+      `${mark("Rus")}t is out`,
+    );
   });
 
   test("terms are text, not a pattern", () => {
@@ -87,6 +89,22 @@ describe("searchSnippet", () => {
   test("does not cut an emoji in half", () => {
     const shown = searchSnippet(`${"😀".repeat(40)}x本題${"😀".repeat(80)}`, ["本題"]);
     expect(shown?.isWellFormed()).toBe(true);
+  });
+
+  test.each([
+    ["e\u0301", "an accent of its own"],
+    ["👩‍💻", "an emoji of several"],
+    ["ｶﾞ", "a voicing mark"],
+  ])("does not cut %s, %s, in half at either end", (character) => {
+    const plain = (html: string | null) => html?.replaceAll(/<[^>]+>/g, "");
+    for (let n = 0; n < 8; n++) {
+      const before = character.repeat(20) + "。".repeat(n);
+      const after = "。".repeat(n) + character.repeat(40);
+      const shown = plain(searchSnippet(`${before}本題${after}`, ["本題"])) ?? "";
+      const [left, right] = shown.split("本題") as [string, string];
+      expect(left.replaceAll(character, "")).toBe("。".repeat(n));
+      expect(right.replaceAll(character, "")).toBe("。".repeat(n));
+    }
   });
 
   test("a dotted capital I is an i, as in the search", () => {

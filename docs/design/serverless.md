@@ -86,7 +86,7 @@ Two things feel different: the first page after a while waits for Cloud Run and 
 Neon does not offer PGroonga, and most managed PostgreSQL does not either.
 
 - Full-text search moves to a GIN index of grams, built by SQL functions in a migration: words whole, everything else in pairs of neighbouring characters. The index names candidates; whether an article matches, and its score, comes from counting the term in its text.
-- The rules follow what PGroonga did: NFKC and lower case, words match whole, a word may go on only when nothing has the whole one, terms joined with OR, score divided by the square root of the length.
+- The rules follow what PGroonga did: NFKC and lower case, words match whole, the last word of a term may go on only when nothing has the whole one, terms joined with OR, score divided by the square root of the length.
 - It takes about a third of the room, and ranking no longer depends on the plan. `pgroonga_score()` was 0 for rows that came by any other way than its index.
 - What it costs is time on broad queries, because every candidate's text is read: 0.03 ms for a summary and 0.3 ms for a full article.
 - Embeddings become `halfvec` and lose the HNSW index.
