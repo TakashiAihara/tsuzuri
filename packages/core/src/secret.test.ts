@@ -17,6 +17,12 @@ test("a text can name several secrets around its own words", () => {
   expect(fillSecrets(text, (name) => name.toLowerCase())).toBe("Bearer a.b_2");
 });
 
+test("a long text of references that never close is gone through at once", () => {
+  const startedAt = performance.now();
+  expect(secretsWellWritten(("$" + "{{|").repeat(200_000))).toBe(false);
+  expect(performance.now() - startedAt).toBeLessThan(1000);
+});
+
 test("a value with a dollar sign in it goes in as it is", () => {
   expect(fillSecrets(ref("A"), () => "$&$1")).toBe("$&$1");
 });
@@ -29,6 +35,7 @@ test.each([
   [ref(""), false],
   [ref("SITE_ORIGIN"), false],
   ["$" + "{OPEN", false],
+  ["$" + "{A$" + "{B}", false],
 ])("%s is well written: %p", (text, well) => {
   expect(secretsWellWritten(text)).toBe(well);
 });

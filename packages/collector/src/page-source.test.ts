@@ -486,6 +486,18 @@ describe("an API with a JSON rule", () => {
   test("a field is asked of the row, not of the document", () => {
     const rule = { ...JSON_RULE, fields: { url: "$.posts[*].link" } };
     expect(() => pageSource.checkConfig?.(rule)).toThrow('write "posts[*].link"');
+    // Nothing that could be written instead is the same with the "$" left out.
+    const anywhere = { ...JSON_RULE, fields: { url: "$..link" } };
+    expect(() => pageSource.checkConfig?.(anywhere)).toThrow('".." is not supported');
+  });
+
+  test("what is empty once it is text is passed over for what is not", async () => {
+    const rows = [{ u: "/1", s: ["&nbsp;", "<p></p>", "<p>Said</p>"] }];
+    const [item] = await items(json(rows), {
+      rows: { type: "json", each: "[*]" },
+      fields: { url: "u", title: "s[*]", summary: "s[*]" },
+    });
+    expect(item?.summary).toBe("Said");
   });
 
   test("asks for JSON, and passes on what the rule adds", async () => {

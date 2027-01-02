@@ -7,7 +7,8 @@
  * are is the collector's business.
  */
 
-const REFERENCE = /\$\{([^}]*)\}/g;
+/** Without a "{" inside, so that many open ones are not each looked through to the end. */
+const REFERENCE = /\$\{([^{}]*)\}/g;
 /** `FETCH_SECRET_X_ORIGIN` is about the secret X, so none is called X_ORIGIN. */
 const NAME = /^(?!.*_ORIGIN$)[A-Z][A-Z0-9_]*$/;
 

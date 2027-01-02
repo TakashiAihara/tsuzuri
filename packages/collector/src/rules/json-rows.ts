@@ -9,7 +9,8 @@ import { compileRowReader, type RowReader } from "./rows.ts";
 type JsonRows = Extract<PageRule["rows"], { type: "json" }>;
 
 const selectors: SelectorLanguage<unknown> = (selector) => {
-  if (/^\$(?=[.[]|$)/.test(selector)) {
+  // `$..a` goes on to be refused for its "..".
+  if (/^\$(?=\.(?!\.)|\[|$)/.test(selector)) {
     const own = selector.slice(1).replace(/^\./, "") || "@";
     throw new RuleError(
       `"${selector}" starts from the top of the document, not from the row; write "${own}"`,
@@ -18,8 +19,9 @@ const selectors: SelectorLanguage<unknown> = (selector) => {
   const find = compileJsonPath(selector);
   return (row, field) => {
     for (const found of find(row)) {
-      const value = asText(found);
-      if (value?.trim()) return textFromMarkup(value, field);
+      const value = textFromMarkup(asText(found) ?? "", field);
+      // `&nbsp;` is no more of an answer than nothing.
+      if (value.trim()) return value;
     }
     return null;
   };
