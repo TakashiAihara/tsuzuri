@@ -145,7 +145,8 @@ function parseAddress(
  * however it is written: `posts/../../private/x` would be in another bucket.
  */
 function isAddressable(key: string): boolean {
-  return !key.split("/").some((segment) => segment === "." || segment === "..");
+  // Half an emoji cannot be written in one at all.
+  return key.isWellFormed() && !key.split("/").some((part) => part === "." || part === "..");
 }
 
 /**

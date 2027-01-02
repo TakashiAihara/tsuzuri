@@ -17,7 +17,7 @@ let asked: { path: string; signed: boolean }[] = [];
 let pageSize = 1000;
 let broken: Response | null = null;
 
-const escapeXml = (text: string) => text.replaceAll("&", "&amp;").replaceAll("'", "&#39;");
+const escapeXml = (text: string) => text.replace(/&(?!#)/g, "&amp;").replaceAll("'", "&#39;");
 
 const server = Bun.serve({
   port: 0,
@@ -261,6 +261,7 @@ describe("an address with a *", () => {
     objects = {
       "a/../../private/x.json": post("x"),
       "a/./y.json": post("y"),
+      "a/&#xD800;.json": post("half"),
       "a/z.json": post("z"),
     };
     expect(await titles("/bucket/a/*")).toEqual(["Post z"]);
