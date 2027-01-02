@@ -46,7 +46,7 @@ describeIfDb("tags", () => {
     }
   });
   beforeEach(async () => {
-    await handle.sql`TRUNCATE items, item_state, clusters, item_tags, tags, tag_decisions CASCADE`;
+    await handle.sql`TRUNCATE items, item_state, clusters, item_tags, tags, tag_decisions, tag_rejections, tag_vocabulary CASCADE`;
   });
   afterAll(async () => {
     await handle?.close();
@@ -113,6 +113,20 @@ describeIfDb("tags", () => {
     expect(await readTagDecisions(handle.sql, { op: "another" })).toEqual([]);
     expect(await readTagRejections(handle.sql)).toEqual([rejection]);
     expect(await taggingIsEmpty(handle.sql)).toBe(false);
+  });
+
+  test("words rejected before there was a table for them are compared like new ones", async () => {
+    // As it was before 0014. Two of these are one word.
+    await handle.sql.unsafe(`
+      DROP TABLE tag_rejections;
+      ALTER TABLE tag_vocabulary ADD COLUMN status text NOT NULL DEFAULT 'candidate';
+      INSERT INTO tag_vocabulary (slug, label, status) VALUES
+        ('Ａｉ', 'Ａｉ', 'rejected'), ('ai', 'AI', 'rejected'), ('wasm', 'wasm', 'candidate');
+      DELETE FROM schema_migrations WHERE name = '0014_tag_rejections.sql';
+    `);
+    expect((await migrate(handle.sql)).applied).toEqual(["0014_tag_rejections.sql"]);
+    const rejected = await readTagRejections(handle.sql, { recorded: false });
+    expect(rejected.map(({ word }) => word)).toEqual([tagKey("Ａｉ") as string]);
   });
 
   test("a person's word goes before what a model attached", async () => {

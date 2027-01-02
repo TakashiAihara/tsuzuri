@@ -16,9 +16,16 @@ CREATE TABLE tag_rejections (
 );
 
 INSERT INTO tag_rejections (user_id, word, changed_at, op, recorded)
-SELECT u.id, v.slug, date_trunc('milliseconds', v.created_at), 'before-events', false
+SELECT u.id, w.word, max(date_trunc('milliseconds', v.created_at)), 'before-events', false
 FROM tag_vocabulary v
+-- What tagKey() makes of the word. The slug was made without NFKC, so two of
+-- them can be the same word.
+CROSS JOIN LATERAL (
+  SELECT COALESCE(NULLIF(trim('-' FROM regexp_replace(
+    lower(normalize(v.slug, NFKC) COLLATE pg_c_utf8), '[\s-]+', '-', 'g')), ''), v.slug) AS word
+) w
 CROSS JOIN (SELECT id FROM users WHERE id = '00000000-0000-0000-0000-000000000001') u
-WHERE v.status = 'rejected';
+WHERE v.status = 'rejected'
+GROUP BY u.id, w.word;
 
 ALTER TABLE tag_vocabulary DROP COLUMN status;
