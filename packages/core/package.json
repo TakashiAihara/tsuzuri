@@ -6,6 +6,7 @@
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
+    "./search-query": "./src/search-query.ts",
     "./tag": "./src/tag.ts"
   },
   "dependencies": {

@@ -3,7 +3,7 @@ import type { Tag } from "@tsuzuri/api";
 import { Merge, Pencil, Trash2 } from "lucide-react";
 import { type FormEvent, useState } from "react";
 
-import { useCurrentScope, useGo } from "../address.ts";
+import { useChangeSearch, useCurrentScope, useGo, useReaderSearch } from "../address.ts";
 import { tagsQuery } from "../data/queries.ts";
 import { deleteTag, mergeTag, nameTaken, renameTag } from "../data/tags.ts";
 import { t } from "../i18n.ts";
@@ -37,11 +37,14 @@ export function TagsDialog(props: { open: boolean; onOpenChange: (open: boolean)
 
 const LINE = "flex min-h-10 flex-wrap items-center gap-1 px-2 py-1";
 
-/** When the list of a tag that is gone is on the page, go on where its articles are. */
+/** When a list or a search of a tag that is gone is on the page, go on where its articles are. */
 function useLeave() {
   const here = useCurrentScope();
   const go = useGo();
+  const { tag: searched } = useReaderSearch();
+  const changeSearch = useChangeSearch();
   return (gone: string, to: string | null) => {
+    if (searched === gone) changeSearch({ tag: to ?? undefined, item: undefined });
     if (here?.kind === "tag" && here.id === gone) go(to ? { kind: "tag", id: to } : ALL);
   };
 }

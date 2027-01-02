@@ -1,5 +1,6 @@
 import type { ItemsTarget } from "@tsuzuri/api";
 import { MAX_TAGGED_AT_ONCE } from "@tsuzuri/api/limits";
+import { MAX_SEARCH_TERMS } from "@tsuzuri/core/search-query";
 
 import { t } from "../i18n.ts";
 import { api } from "./client.ts";
@@ -55,6 +56,11 @@ export function selectRange(id: string, list: readonly string[]): void {
 export async function selectAll(target: ItemsTarget): Promise<void> {
   const before = selection.get();
   if (before?.isFinding) return;
+  // The search looks for the first of them only, and what has those is not
+  // everything with all of the words.
+  if ("search" in target && target.search.q.trim().split(/\s+/).length > MAX_SEARCH_TERMS) {
+    return say(t.tooManyWords(MAX_SEARCH_TERMS));
+  }
   const finding: Selection = { ids: before?.ids ?? new Set(), isFinding: true };
   selection.set(finding);
   const settle = (next: Selection | null) =>

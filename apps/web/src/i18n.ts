@@ -28,6 +28,8 @@ const en = {
   noSuchTag: "No such tag.",
   tagOnAll: "on all of them",
   tagOnSome: "on some of them, or attached by the model",
+  tooManyWords: (limit: number) =>
+    `Only a search of up to ${limit} words can be picked as a whole.`,
   tooManyToTag: (count: number, limit: number) =>
     `${count} articles are more than can be picked at once, which is ${limit}. Narrow the list down first.`,
   tagged: (name: string, count: number) =>
@@ -200,6 +202,7 @@ const ja: typeof en = {
   noSuchTag: "その名前のタグはありません。",
   tagOnAll: "すべてに付いている",
   tagOnSome: "一部に付いている、またはモデルが付けた",
+  tooManyWords: (limit) => `まとめて選べるのは ${limit} 語までの検索です。`,
   tooManyToTag: (count, limit) =>
     `${count} 件は一度に選べる ${limit} 件を超えています。先に一覧を絞ってください。`,
   tagged: (name, count) =>

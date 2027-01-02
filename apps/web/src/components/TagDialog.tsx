@@ -5,8 +5,10 @@ import { Command } from "cmdk";
 import { Check, Minus, Plus } from "lucide-react";
 import { type KeyboardEvent, type MouseEvent, useRef, useState } from "react";
 
+import { marks, withMarks } from "../data/marks.ts";
 import { overlay, type TagSubject } from "../data/overlay.ts";
-import { type ReaderItem, tagsQuery } from "../data/queries.ts";
+import { now, type ReaderItem, tagsQuery } from "../data/queries.ts";
+import { useStore } from "../data/store.ts";
 import { type Choice, putTag, takeTag } from "../data/tags.ts";
 import { t } from "../i18n.ts";
 import { Dialog } from "../ui/dialog.tsx";
@@ -31,31 +33,32 @@ type Carried = "all" | "some" | "none";
 function Choices({ on }: { on: TagSubject }) {
   const { data: tags = [] } = useQuery(tagsQuery);
   const [text, setText] = useState("");
-  /** What was done in this box so far. The articles it was given are from before. */
-  const [done, setDone] = useState<ReadonlyMap<string, Carried>>(new Map());
   const withShift = useRef(false);
+  // With what was done in this box, and taken back, since it was opened.
+  const [opened] = useState(now);
+  const marked = useStore(marks);
+  const items = on.items && withMarks(on.items, opened, marked);
 
-  const carried = (id: string): Carried => done.get(id) ?? carriedBy(on.items, id);
-  const pick = async (tag: Choice) => {
+  const carried = (id: string): Carried => carriedBy(items, id);
+  const pick = (tag: Choice) => {
     const isOff = on.what === "untag" || (tag.id !== undefined && carried(tag.id) === "all");
     const target = { ids: on.ids };
-    const work = isOff ? takeTag(target, tag) : putTag(target, tag);
+    void (isOff ? takeTag(target, tag) : putTag(target, tag));
     if (!withShift.current) return overlay.set(null);
     setText("");
-    const { id } = tag;
-    if ((await work) && id) setDone((before) => new Map(before).set(id, isOff ? "none" : "all"));
   };
   const noteShift = (event: KeyboardEvent | MouseEvent) => {
     withShift.current = event.shiftKey;
   };
 
   const name = text.trim();
+  /** Null when nothing is left of the name, as of "--". */
+  const key = tagKey(name);
   const offered = matching(tags, name).filter(
     // Of articles that are not all on the page, nobody knows here what they carry.
-    ({ id }) => on.what === "tag" || !on.items || carried(id) !== "none",
+    ({ id }) => on.what === "tag" || !items || carried(id) !== "none",
   );
-  const isNew =
-    on.what === "tag" && name !== "" && !tags.some((tag) => tagKey(tag.name) === tagKey(name));
+  const isNew = on.what === "tag" && key !== null && !tags.some((tag) => tagKey(tag.name) === key);
   return (
     <div onKeyDownCapture={noteShift} onClickCapture={noteShift}>
       <Command loop shouldFilter={false} className="flex flex-col">

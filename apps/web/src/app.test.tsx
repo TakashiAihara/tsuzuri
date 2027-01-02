@@ -960,6 +960,48 @@ describe("tags", () => {
     await eventually(() => expect(namesOn(0)).toEqual(["Rust"]));
   });
 
+  test("a tag taken back in the box can be put on again there", async () => {
+    visit("/ui/");
+    await shows("Article 0");
+    await press("n");
+    await press("t");
+    await choose("Rust", { shiftKey: true });
+    await shows("Tagged “Rust”");
+    await screen.findByLabelText("on all of them");
+    await click(await screen.findByRole("button", { name: /^Undo/ }));
+    await shows("Taken back.");
+    expect(namesOn(0)).toEqual([]);
+    await choose("Rust");
+    await eventually(() => expect(namesOn(0)).toEqual(["Rust"]));
+  });
+
+  test("a search of too many words is not picked as a whole, and says so", async () => {
+    visit(`/ui/search?q=${encodeURIComponent(Array(33).fill("a").join(" "))}`);
+    daemon.items[0] = { ...(daemon.items[0] as ItemSummary), title: Array(33).fill("a").join(" ") };
+    await shows(/^a a a/);
+    await press("S", { shiftKey: true });
+    await shows("Only a search of up to 32 words can be picked as a whole.");
+  });
+
+  test("a name of which nothing is left is not offered", async () => {
+    visit("/ui/");
+    await shows("Article 0");
+    await press("n");
+    await press("t");
+    await type(await screen.findByRole("combobox"), "--");
+    expect(screen.queryByRole("option")).toBeNull();
+  });
+
+  test("a search of a tag goes on without it when the tag is deleted", async () => {
+    await tag("Old", 5, 50);
+    visit("/ui/search?q=Article%205&tag=tag-1");
+    await shows("Article 50");
+    await click(await screen.findByRole("button", { name: "Manage tags" }));
+    await click(await screen.findByRole("button", { name: "Delete: Old" }));
+    await eventually(() => expect(location.search).toBe("?q=Article+5"));
+    await shows("Article 51");
+  });
+
   test("picks of one search are not those of another", async () => {
     visit("/ui/search?q=Article%205&label=Tech");
     await shows("Article 50");
