@@ -606,6 +606,20 @@ describeIfDb("item states", () => {
         expect(await recorded()).toEqual(await shown());
       },
     );
+
+    test.each([true, false])(
+      "nor does it wait for a next one to be shown, with a spool: %p",
+      async (spooled) => {
+        await seed(C, "read_at", minutes(-60));
+        states = start({ sql: failingCommit(false), spooled, flushIntervalMs: 5 });
+        await states.open();
+        armed = true;
+        await expect(states.mark(A, { read: true })).rejects.toThrow("connection lost");
+        while ((await shown()).length < 2) await Bun.sleep(5);
+        await states.flush();
+        expect(await recorded()).toEqual(await shown());
+      },
+    );
   });
 
   describe("the first start", () => {

@@ -68,8 +68,9 @@ try {
   console.error("subscriptions could not be read from storage:", error);
 }
 
-// Not tolerated like the storage: without a directory to write to, or with
-// marks in it that cannot be read, reads and stars would be lost one by one.
+// Not tolerated like the storage: with a spool, but no directory to write it
+// to, or with marks in it that cannot be read, reads and stars would be lost
+// one by one.
 await itemStates.start();
 try {
   await itemStates.open();
@@ -235,12 +236,19 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       shutdown.abort();
       await stopped;
       // First, because what follows can take long and a supervisor may cut it
-      // short. Nothing is lost when this fails: the marks stay in SPOOL_DIR and
-      // go with the first flush after the next start.
+      // short. Nothing is lost when this fails. With a spool the marks stay in
+      // SPOOL_DIR and go with the first flush after the next start. Without one
+      // they are in storage, and a change that PostgreSQL did not take is shown
+      // by a rebuild.
       try {
         await itemStates.stop();
       } catch (error) {
-        console.error("reads and stars not written to storage yet:", error);
+        console.error(
+          config.SPOOL_ENABLED
+            ? "reads and stars not written to storage yet:"
+            : "the last change to reads and stars may not show until tsuzuri rebuild has run:",
+          error,
+        );
         code = 1;
       }
       await inFlight;

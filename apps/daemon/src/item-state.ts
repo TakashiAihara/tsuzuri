@@ -213,7 +213,7 @@ export function createItemStates(deps: ItemStatesDeps) {
   let stopped = false;
 
   const schedule = (): void => {
-    if (timer || stopped || spool.pending().length === 0) return;
+    if (timer || stopped || spool.pending().length + unshown.length === 0) return;
     timer = setTimeout(() => {
       timer = null;
       flush().catch((error: unknown) => {
@@ -306,9 +306,10 @@ export function createItemStates(deps: ItemStatesDeps) {
         });
         unshown = [];
       } catch (error) {
-        // It may be recorded all the same, when the commit is what failed.
-        // The next one then shows it.
+        // It may be recorded all the same, when the commit is what failed. The
+        // next mark or flush then shows it.
         shown = false;
+        schedule();
         throw error;
       }
       schedule();
