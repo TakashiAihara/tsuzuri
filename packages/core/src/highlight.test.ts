@@ -81,9 +81,11 @@ describe("searchSnippet", () => {
     expect(shown.length).toBeLessThan(400);
     // A term that fits is shown to its end.
     const sentence = "文。".repeat(100);
-    expect(searchSnippet(`前置き。${sentence}`, [sentence])).toBe(
-      `前置き。<span class="keyword">${sentence}</span>`,
-    );
+    for (const terms of [[sentence], ["文。", sentence], [sentence, "文。"]]) {
+      expect(searchSnippet(`前置き。${sentence}`, terms)).toBe(
+        `前置き。<span class="keyword">${sentence}</span>`,
+      );
+    }
   });
 
   test("does not cut an emoji in half", () => {

@@ -58,11 +58,12 @@ export function searchSnippet(
     })
     .filter((key) => key.replaceAll(MARK, "").trim() !== "");
 
-  let first: Range | null = null;
-  for (const key of wanted) {
-    const [match] = occurrences(searched, key);
-    if (match && (!first || match.start < first.start)) first = match;
-  }
+  // Of two that begin at the same place the longer one, whichever was asked for
+  // first.
+  const inOrder = (a: Range, b: Range) => a.start - b.start || b.end - a.end;
+  const [first] = wanted
+    .flatMap((key) => occurrences(searched, key).next().value ?? [])
+    .sort(inOrder);
   if (!first) return null;
   const from = wholeCharacter(text, Math.max(0, first.start - LEAD)).start;
   const to = wholeCharacter(
@@ -77,7 +78,7 @@ export function searchSnippet(
       matches.push(match);
     }
   }
-  matches.sort((a, b) => a.start - b.start || b.end - a.end);
+  matches.sort(inOrder);
 
   let html = "";
   let at = from;
