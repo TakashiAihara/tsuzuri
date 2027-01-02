@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { decodeBody } from "./decode.ts";
+import { decodeBody, decodePage } from "./decode.ts";
 
 function bytes(...parts: (number[] | Uint8Array | string)[]): Uint8Array {
   const chunks = parts.map((part) =>
@@ -61,5 +61,44 @@ describe("decodeBody", () => {
     const result = decodeBody(bytes('<?xml version="1.0" encoding="X-MADE-UP"?><rss/>'));
     expect(result.encoding).toBe("utf-8");
     expect(result.text).toContain("<rss/>");
+  });
+});
+
+describe("decodePage", () => {
+  const encodingOf = (head: string) =>
+    decodePage(bytes(`<!doctype html><head>${head}<title>日本語</title>`)).encoding;
+
+  test.each([
+    `<meta charset=Shift_JIS>`,
+    `<meta charset=Shift_JIS/>`,
+    `<META content="text/html; charset=Shift_JIS" http-equiv="Content-Type">`,
+    `<meta http-equiv="Content-Type" content="text/html; charset='Shift_JIS'">`,
+    `<meta name="description" content="a > b"><meta charset="Shift_JIS">`,
+  ])("%s declares an encoding", (head) => {
+    expect(encodingOf(head)).toBe("shift_jis");
+  });
+
+  test("an XHTML page declares it as XML", () => {
+    const page = bytes('<?xml version="1.0" encoding="Shift_JIS"?><!DOCTYPE html><html></html>');
+    expect(decodePage(page).encoding).toBe("shift_jis");
+
+    const silent = '<?xml version="1.0"?><!-- <?xml version="1.0" encoding="Shift_JIS"?> --><p>';
+    expect(decodePage(bytes(silent)).encoding).toBe("utf-8");
+  });
+
+  test("the first that there is counts", () => {
+    expect(encodingOf(`<meta charset="X-MADE-UP"><meta charset="Shift_JIS">`)).toBe("shift_jis");
+    expect(encodingOf(`<meta charset="EUC-JP"><meta charset="Shift_JIS">`)).toBe("euc-jp");
+  });
+
+  test.each([
+    `<meta name="description" content="how to write charset=Shift_JIS">`,
+    `<meta property="og:title" content='<meta charset="Shift_JIS">'>`,
+    `<!-- <meta charset="Shift_JIS"> -->`,
+    `<!-- <?xml version="1.0" encoding="Shift_JIS"?> -->`,
+    `<script>const x = '<meta charset="Shift_JIS">';</script>`,
+  ])("%s only talks about one", (head) => {
+    expect(encodingOf(head)).toBe("utf-8");
+    expect(encodingOf(`${head}<meta charset="EUC-JP">`)).toBe("euc-jp");
   });
 });

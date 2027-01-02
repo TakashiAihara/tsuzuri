@@ -1,3 +1,5 @@
+import { type DefaultTreeAdapterTypes, parse } from "parse5";
+
 /**
  * Decode a fetched feed body to text.
  *
@@ -26,7 +28,7 @@ const SNIFF_BYTES = 1024;
 
 const XML_DECLARATION_ENCODING = /<\?xml[^>]*encoding\s*=\s*["']([\w-]+)["']/i;
 const HTML_META_CHARSET = /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i;
-const CONTENT_TYPE_CHARSET = /charset\s*=\s*"?([\w-]+)"?/i;
+const CONTENT_TYPE_CHARSET = /charset\s*=\s*["']?([\w-]+)/i;
 
 function startsWith(bytes: Uint8Array, prefix: number[]): boolean {
   return prefix.every((byte, index) => bytes[index] === byte);
@@ -79,19 +81,41 @@ export function decodeBody(input: Uint8Array, contentType?: string | null): Deco
 
 /** Whoever leaves the declaration further down than this has scripts before it. */
 const PAGE_SNIFF_BYTES = 32 * 1024;
-const NOT_MARKUP = /<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?(?:<\/\1|$)/gi;
 
 /**
  * The same for a page, where the header comes first: that is how browsers do
  * it, and a page that looks right in one was made with that in mind.
  */
 export function decodePage(input: Uint8Array, contentType?: string | null): DecodeResult {
-  const head = headOf(input, PAGE_SNIFF_BYTES).replace(NOT_MARKUP, " ");
+  const head = headOf(input, PAGE_SNIFF_BYTES);
   return decodeAs(input, [
     charsetOf(contentType),
-    HTML_META_CHARSET.exec(head)?.[1],
-    XML_DECLARATION_ENCODING.exec(head)?.[1],
+    ...metaCharsets(head),
+    XML_DECLARATION_ENCODING.exec(/^\s*<\?xml\s[^>]*>/i.exec(head)?.[0] ?? "")?.[1],
   ]);
+}
+
+/**
+ * What the `<meta>`s of the page declare, in order. Parsed rather than searched for: a
+ * description, a script or a comment may well talk about a charset.
+ */
+function metaCharsets(head: string): string[] {
+  const found: string[] = [];
+  const inside: DefaultTreeAdapterTypes.Node[] = [parse(head)];
+  for (let node = inside.pop(); node; node = inside.pop()) {
+    if ("tagName" in node && node.tagName === "meta") {
+      const attributes = new Map(node.attrs.map(({ name, value }) => [name, value.trim()]));
+      const declared =
+        // `charset=Shift_JIS/>` has the slash in the value.
+        /[\w:.-]+/.exec(attributes.get("charset") ?? "")?.[0] ||
+        (attributes.get("http-equiv")?.toLowerCase() === "content-type"
+          ? charsetOf(attributes.get("content"))
+          : undefined);
+      if (declared) found.push(declared);
+    }
+    if ("childNodes" in node) inside.push(...node.childNodes.toReversed());
+  }
+  return found;
 }
 
 /**
