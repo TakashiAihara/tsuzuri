@@ -45,7 +45,11 @@ CREATE INDEX tag_decisions_by_op ON tag_decisions (op);
 -- The vocabulary keeps what a model suggested and nobody has taken up. A tag
 -- that was approved is a tag like any other, and one a model may attach.
 INSERT INTO tags (id, user_id, name, key, by_model, created_at, changed_at, op)
-SELECT v.id, u.id, v.label, v.slug, true, v.created_at,
+SELECT v.id, u.id, v.label,
+       -- What tagKey() makes of the name. The slug was made without NFKC.
+       COALESCE(NULLIF(trim('-' FROM regexp_replace(
+         lower(normalize(v.label, NFKC) COLLATE pg_c_utf8), '[\s-]+', '-', 'g')), ''), v.slug),
+       true, v.created_at,
        date_trunc('milliseconds', COALESCE(v.approved_at, v.created_at)), 'before-events'
 FROM tag_vocabulary v
 CROSS JOIN (SELECT id FROM users WHERE id = '00000000-0000-0000-0000-000000000001') u

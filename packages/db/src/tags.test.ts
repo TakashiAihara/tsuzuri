@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { readdir, readFile } from "node:fs/promises";
 import type { TagDecision } from "@tsuzuri/core";
 
+import { tagKey } from "@tsuzuri/core";
 import { createDatabase } from "./client.ts";
 import { attachModelTags } from "./enrichments.ts";
 import { migrate } from "./migrate.ts";
@@ -278,12 +279,13 @@ describeIfDb("the migration to tags of their own", () => {
       await handle.sql`
         INSERT INTO tag_vocabulary (slug, label, status, approved_at)
         VALUES ('rust', 'rust', 'approved', now()), ('go', 'go', 'approved', now()),
+               ('ｓｑｌ-の話', 'ＳＱＬ の話', 'approved', now()), ('ｃ＋＋', 'Ｃ＋＋', 'approved', now()),
                ('maybe', 'maybe', 'candidate', NULL), ('no', 'no', 'rejected', NULL)
       `;
       await handle.sql`
         INSERT INTO item_tags (item_id, tag_id, source)
         SELECT 'a', id, CASE slug WHEN 'rust' THEN 'model' ELSE 'manual' END
-        FROM tag_vocabulary WHERE status = 'approved'
+        FROM tag_vocabulary WHERE slug IN ('rust', 'go')
       `;
 
       await migrate(handle.sql);
@@ -294,6 +296,9 @@ describeIfDb("the migration to tags of their own", () => {
         { name: "rust", by: "model" },
       ]);
       expect((await readTags(handle.sql)).every((state) => state.value.tag.byModel)).toBe(true);
+      const keys = await handle.sql<{ name: string; key: string }[]>`SELECT name, key FROM tags`;
+      expect(keys).toHaveLength(4);
+      for (const { name, key } of keys) expect(key).toBe(tagKey(name) as string);
       const left = await handle.sql`SELECT slug, status FROM tag_vocabulary ORDER BY slug`;
       expect([...left] as unknown[]).toEqual([
         { slug: "maybe", status: "candidate" },
