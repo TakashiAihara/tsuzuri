@@ -24,7 +24,7 @@ export const EVENT_SCHEMA_VERSION = 1;
  * One table for every kind of event (docs/parquet-schema.md), so that what a
  * person did is one ordered record. Which columns are filled depends on
  * `kind`: subscription events use `source_id` and `payload`, item-state events
- * `item_id`, and tag events `tag` and `payload`, with `item_id` when they are
+ * `item_id`, with a `payload` only for a glance, and tag events `tag` and `payload`, with `item_id` when they are
  * about the tag on one item, and without `tag` when they are about a word.
  */
 export const EVENT_SCHEMA: Schema = {
@@ -91,7 +91,9 @@ const itemIdSchema = z.string().regex(/^[0-9a-f]{64}$/, "must be 64 lowercase he
 const itemStateRowSchema = commonSchema.extend({
   kind: z.enum(ITEM_STATE_KINDS),
   item_id: itemIdSchema,
+  payload: z.string().nullish(),
 });
+const itemStatePayloadSchema = z.object({ glanced: z.boolean().default(false) });
 
 const tagCommonSchema = commonSchema.extend({ payload: z.string() });
 const tagRowSchema = tagCommonSchema.extend({ tag: z.guid() });
@@ -170,18 +172,21 @@ function toItemStateRow(event: ItemStateEvent): Record<string, unknown> {
     user_id: event.userId,
     at: event.at,
     item_id: event.itemId,
+    ...(event.glanced ? { payload: JSON.stringify({ glanced: true }) } : {}),
     schema_version: EVENT_SCHEMA_VERSION,
   };
 }
 
 function fromItemStateRow(raw: Record<string, unknown>): ItemStateEvent {
   const row = itemStateRowSchema.parse(raw);
+  const { glanced } = itemStatePayloadSchema.parse(JSON.parse(row.payload ?? "{}"));
   return {
     eventId: row.event_id,
     at: row.at,
     kind: row.kind,
     userId: row.user_id,
     itemId: row.item_id,
+    ...(glanced ? { glanced } : {}),
   };
 }
 

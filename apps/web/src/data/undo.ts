@@ -42,9 +42,28 @@ export function undoable(back: () => Promise<void>) {
   };
 }
 
+/**
+ * What undoing is about while there is nothing else to take back: something
+ * that goes on by itself, which must not get in the way of what was done on
+ * purpose.
+ */
+let standing: (() => Promise<void>) | null = null;
+
+/** Returns how to end it. */
+export function standBy(back: () => Promise<void>): () => void {
+  standing = back;
+  return () => {
+    if (standing === back) standing = null;
+  };
+}
+
 export async function undo(): Promise<void> {
   const step = last;
-  if (!step) return say(t.nothingToUndo);
+  if (!step) {
+    if (!standing) return say(t.nothingToUndo);
+    dismissToast();
+    return standing();
+  }
   last = null;
   dismissToast();
   try {

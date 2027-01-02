@@ -36,6 +36,13 @@ describe("how a list looks", () => {
     expect(viewOf(views, { kind: "feed", id: "x" }).mode).toBe(DEFAULT_VIEW.mode);
   });
 
+  test("whether pictures have titles is a setting like the others", () => {
+    const views = changeView({}, NEWS, { mode: "pictures", titles: "hidden" });
+    expect(parseViews(JSON.parse(JSON.stringify(views)))).toEqual(views);
+    expect(viewOf(views, NEWS)).toMatchObject({ mode: "pictures", titles: "hidden" });
+    expect(viewOf(views, ALL).titles).toBe("shown");
+  });
+
   test("what cannot be read from storage is left out, and the rest is kept", () => {
     expect(
       parseViews({ all: { mode: "hologram", sort: "oldest" }, "label:a": 1, "label:b": {} }),

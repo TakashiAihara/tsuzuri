@@ -5,7 +5,15 @@
  */
 
 export type Feed = { path: string; title: string; labels: string[]; items: Entry[] };
-type Entry = { slug: string; title: string; minutesAgo: number; html: string; summary?: string };
+type Entry = {
+  slug: string;
+  title: string;
+  minutesAgo: number;
+  html: string;
+  summary?: string;
+  /** The picture that the feed names, as the path of it here. */
+  image?: string;
+};
 
 const picture = (seed: number) =>
   `<p><img src="/pictures/${seed}.svg" width="960" height="540" alt=""></p>`;
@@ -75,6 +83,17 @@ const WIRE_TITLES = [
   "山側の道路、点検のため週末は片側通行",
 ];
 
+const SCENES = [
+  "夕凪の入り江",
+  "霧の段々畑",
+  "岬の灯台",
+  "雪の残る稜線",
+  "川沿いの並木",
+  "砂丘の朝",
+];
+/** In the order they come, so that no two beside each other are alike. */
+const SHAPES = ["600x800", "900x600", "600x1100", "800x800", "1200x500", "640x900", "500x1500"];
+
 export const FEEDS: Feed[] = [
   {
     path: "/town.xml",
@@ -143,6 +162,24 @@ export const FEEDS: Feed[] = [
     ),
   },
   {
+    path: "/gallery.xml",
+    title: "画像検索: 架空の風景",
+    labels: ["画像"],
+    // As a picture search has them: a picture, its title, and nothing to read.
+    items: series(
+      90,
+      (n) => ({
+        title: `${SCENES[n % SCENES.length]} ${n + 1}`,
+        // Older than every article, so that they are at the end of other lists.
+        minutesAgo: 9 * 24 * 60 + n * 11,
+        html: "",
+        image:
+          n === 7 ? "/pictures/gone.svg" : `/pictures/${n + 200}-${SHAPES[n % SHAPES.length]}.svg`,
+      }),
+      "gallery",
+    ),
+  },
+  {
     path: "/links.xml",
     title: "題名だけのリンク集",
     labels: [],
@@ -166,24 +203,34 @@ export function rss(feed: Feed, origin: string, now: number): string {
   <guid>${item.slug}</guid>
   <pubDate>${new Date(now - item.minutesAgo * 60_000).toUTCString()}</pubDate>
   ${item.summary ? `<description>${escapeXml(item.summary)}</description>` : ""}
+  ${item.image ? `<media:content url="${origin}${item.image}" medium="image"/>` : ""}
   ${item.html ? `<content:encoded><![CDATA[${item.html}]]></content:encoded>` : ""}
 </item>`,
   );
   return `<?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:media="http://search.yahoo.com/mrss/">
 <channel><title>${escapeXml(feed.title)}</title><link>${origin}</link>
 ${items.join("\n")}
 </channel></rss>`;
 }
 
 /** A landscape of sorts, a different one per number. */
-export function svg(seed: number): string {
+export function svg(seed: number, width = 960, height = 540): string {
   const hue = (seed * 47) % 360;
-  const hill = 300 + ((seed * 31) % 90);
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540">
-<rect width="960" height="540" fill="hsl(${hue} 55% 78%)"/>
-<circle cx="${160 + ((seed * 113) % 640)}" cy="130" r="54" fill="hsl(${(hue + 40) % 360} 85% 88%)"/>
-<path d="M0 ${hill} Q240 ${hill - 130} 480 ${hill} T960 ${hill} V540 H0Z" fill="hsl(${(hue + 170) % 360} 30% 48%)"/>
-<path d="M0 ${hill + 90} Q300 ${hill} 620 ${hill + 100} T960 ${hill + 70} V540 H0Z" fill="hsl(${(hue + 190) % 360} 38% 32%)"/>
+  const far = height * (0.5 + ((seed * 31) % 17) / 100);
+  const near = height * (0.68 + ((seed * 13) % 11) / 100);
+  const swell = height * 0.16;
+  const sun = Math.min(width, height) * 0.1;
+  const hill = (y: number, rise: number, color: string) =>
+    `<path d="M0 ${y} Q${width / 4} ${y - rise} ${width / 2} ${y} T${width} ${y} V${height} H0Z" fill="${color}"/>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+<stop offset="0" stop-color="hsl(${hue} 55% 72%)"/><stop offset="1" stop-color="hsl(${(hue + 40) % 360} 75% 90%)"/>
+</linearGradient></defs>
+<rect width="${width}" height="${height}" fill="url(#sky)"/>
+<circle cx="${width * (0.2 + ((seed * 113) % 60) / 100)}" cy="${height * 0.24}" r="${sun}" fill="hsl(${(hue + 40) % 360} 85% 94%)"/>
+${hill(far, swell, `hsl(${(hue + 170) % 360} 26% 58%)`)}
+${hill(near, -swell * 0.7, `hsl(${(hue + 180) % 360} 32% 42%)`)}
+${hill(near + swell, swell * 0.5, `hsl(${(hue + 190) % 360} 38% 27%)`)}
 </svg>`;
 }

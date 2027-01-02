@@ -37,9 +37,14 @@ Bun.serve({
         headers: { "content-type": "application/rss+xml" },
       });
     }
-    const picture = pathname.match(/^\/pictures\/(\d+)\.svg$/)?.[1];
+    const picture = pathname.match(/^\/pictures\/(\d+)(?:-(\d+)x(\d+))?\.svg$/);
     if (picture) {
-      return new Response(svg(Number(picture)), { headers: { "content-type": "image/svg+xml" } });
+      const [seed = 0, width = 960, height = 540] = picture
+        .slice(1)
+        .map((part) => (part === undefined ? undefined : Number(part)));
+      return new Response(svg(seed, width, height), {
+        headers: { "content-type": "image/svg+xml" },
+      });
     }
     if (pathname.startsWith("/articles/")) return new Response(`the original of ${pathname}`);
     return new Response("not found", { status: 404 });

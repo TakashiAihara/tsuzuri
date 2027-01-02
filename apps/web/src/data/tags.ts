@@ -3,8 +3,9 @@ import { MAX_TAGGED_AT_ONCE } from "@tsuzuri/api/limits";
 
 import { t } from "../i18n.ts";
 import { api, Refusal } from "./client.ts";
-import { marks, send, showTags } from "./marks.ts";
+import { marks, showTags } from "./marks.ts";
 import { loadedItems, now, queryClient, tagsQuery } from "./queries.ts";
+import { send } from "./sending.ts";
 import { say } from "./toast.ts";
 import { undoable } from "./undo.ts";
 

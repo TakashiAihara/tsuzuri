@@ -1,6 +1,6 @@
 import type { CommandName, Section } from "./reading/keys.ts";
 import type { Show } from "./reading/scope.ts";
-import type { Group, Mode, Sort } from "./reading/view.ts";
+import type { Group, Mode, Sort, Titles } from "./reading/view.ts";
 
 /**
  * Every word the UI says, in the languages it speaks. The type is the English
@@ -82,6 +82,7 @@ const en = {
     column: "Column",
     card: "Cards",
     magazine: "Magazine",
+    pictures: "Pictures",
   } satisfies Record<Mode, string>,
   sort: {
     newest: "Newest first",
@@ -89,6 +90,14 @@ const en = {
     score: "By interest",
   } satisfies Record<Sort, string>,
   group: { none: "No headings", date: "A heading per day" } satisfies Record<Group, string>,
+  pictureTitles: "Titles",
+  titles: { shown: "Under the picture", hidden: "Only the picture" } satisfies Record<
+    Titles,
+    string
+  >,
+  glancesBack: (count: number) =>
+    count === 1 ? "Make 1 unread again" : `Make ${count} unread again`,
+  glancesBackHint: "They count as read because they were on the screen",
   followDefault: "Same as all articles",
   textSize: "Text size",
   notRanked: (reason: string) => `Shown by date: ${reason}`,
@@ -253,9 +262,14 @@ const ja: typeof en = {
     column: "カラム",
     card: "カード",
     magazine: "マガジン",
+    pictures: "画像",
   },
   sort: { newest: "新しい順", oldest: "古い順", score: "関心の高い順" },
   group: { none: "見出しなし", date: "日付ごとに見出し" },
+  pictureTitles: "題名",
+  titles: { shown: "画像の下に出す", hidden: "画像だけ" },
+  glancesBack: (count) => `${count} 件を未読に戻す`,
+  glancesBackHint: "画面に出たので既読になった分です",
   followDefault: "「すべての記事」に合わせる",
   textSize: "文字の大きさ",
   notRanked: (reason) => `日付順で表示しています: ${reason}`,

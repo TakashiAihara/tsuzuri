@@ -119,6 +119,8 @@ export type TagOnItem = z.infer<typeof tagOnItemSchema>;
  */
 const listedFields = {
   readAt: z.string().nullable(),
+  /** Read only because its picture was on the screen: nobody has opened it. */
+  glanced: z.boolean(),
   starredAt: z.string().nullable(),
   /** The subscriptions that carry it, the one it came from first. */
   sourceIds: z.array(z.string()),
@@ -201,6 +203,8 @@ export const itemStateSchema = z.strictObject({
   userId: z.string(),
   itemId: z.string(),
   readAt: z.string().nullable(),
+  /** As in a listing. */
+  glanced: z.boolean(),
   starredAt: z.string().nullable(),
   skippedAt: z.string().nullable(),
   savedAt: z.string().nullable(),
@@ -657,6 +661,11 @@ export type ItemsStatePatch =
       ids: string[];
       /** As on ItemStatePatch. */
       scope?: "item" | "cluster";
+      /**
+       * With `read: true`: their pictures were on the screen and nobody opened
+       * them. They are read, but interest scoring does not learn from it.
+       */
+      glanced?: boolean;
     }
   | {
       read: true;

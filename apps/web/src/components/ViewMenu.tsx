@@ -13,6 +13,7 @@ import {
   hasOwnView,
   MODES,
   sortsOf,
+  TITLES,
   type View,
   viewOf,
 } from "../reading/view.ts";
@@ -43,6 +44,17 @@ export function ViewMenu(props: { scope: Scope; show?: Show; modeOnly?: boolean 
         }))}
         onChange={(mode) => change({ mode })}
       />
+      {view.mode === "pictures" && (
+        <>
+          <MenuLine />
+          <MenuChoice
+            title={t.pictureTitles}
+            value={view.titles}
+            options={TITLES.map((titles) => ({ value: titles, label: t.titles[titles] }))}
+            onChange={(titles) => change({ titles })}
+          />
+        </>
+      )}
       {!modeOnly && (
         <>
           <MenuLine />

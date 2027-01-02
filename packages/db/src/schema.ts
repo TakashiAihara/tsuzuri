@@ -117,6 +117,8 @@ export const itemState = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     itemId: text("item_id").notNull(),
     readAt: timestamp("read_at", { withTimezone: true }),
+    /** Read only because its picture was on the screen. */
+    glanced: boolean("glanced").notNull().default(false),
     starredAt: timestamp("starred_at", { withTimezone: true }),
     skippedAt: timestamp("skipped_at", { withTimezone: true }),
     savedAt: timestamp("saved_at", { withTimezone: true }),

@@ -121,3 +121,22 @@ export function sanitize(): ReturnType<typeof createSanitizer> {
   sanitizer ??= createSanitizer(window as unknown as WindowLike);
   return sanitizer;
 }
+
+/**
+ * A cleaned body without the first image from this address, nor the paragraph
+ * that held nothing else. To be cleaned again: markup that was put together
+ * anew is not what was cleaned.
+ */
+export function withoutImage(html: string, address: string): string {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  let gone: Element | null | undefined = [...template.content.querySelectorAll("img")].find(
+    (image) => webAddress(image.getAttribute("src") ?? "") === webAddress(address),
+  );
+  while (gone) {
+    const parent: Element | null = gone.parentElement;
+    gone.remove();
+    gone = parent && !parent.textContent?.trim() && !parent.firstElementChild ? parent : null;
+  }
+  return template.innerHTML.trim();
+}

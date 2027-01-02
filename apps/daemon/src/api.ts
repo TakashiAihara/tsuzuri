@@ -240,11 +240,14 @@ const instantSchema = z.iso
   .refine((value) => new Date(value).getTime() >= 0, "before 1970");
 
 const itemsStateSchema = z.union([
-  z.strictObject({
-    read: z.boolean(),
-    ids: z.array(z.string().regex(/^[0-9a-f]{64}$/, "not a full item id")),
-    scope: z.enum(["item", "cluster"]).default("cluster"),
-  }),
+  z
+    .strictObject({
+      read: z.boolean(),
+      ids: z.array(z.string().regex(/^[0-9a-f]{64}$/, "not a full item id")),
+      scope: z.enum(["item", "cluster"]).default("cluster"),
+      glanced: z.boolean().default(false),
+    })
+    .refine(({ read, glanced }) => read || !glanced, "a glance makes an item read, not unread"),
   z
     .strictObject({
       read: z.literal(true),
@@ -308,6 +311,7 @@ function isoInstant(value: string): string {
 function listedFields(details: ItemDetails | undefined, tags: TagOnItem[] | undefined) {
   return {
     readAt: details?.readAt ? isoInstant(details.readAt) : null,
+    glanced: details?.glanced ?? false,
     starredAt: details?.starredAt ? isoInstant(details.starredAt) : null,
     sourceIds: details?.sourceIds ?? [],
     imageUrl: details?.imageUrl ?? leadImage(details?.imageTags ?? []),
@@ -758,10 +762,10 @@ export function createApi(deps: ApiDeps) {
     if (!body.success) return c.json({ error: z.treeifyError(body.error) }, 400);
 
     if ("ids" in body.data) {
-      const { ids, read, scope } = body.data;
+      const { ids, read, scope, glanced } = body.data;
       const known =
         scope === "cluster" ? await withStoryMembers(rawSql, ids) : await existingItems(ids);
-      return c.json({ changed: await itemStates.markRead(known, read) });
+      return c.json({ changed: await itemStates.markRead(known, read, { glanced }) });
     }
 
     const { until, sourceId, tag } = body.data;

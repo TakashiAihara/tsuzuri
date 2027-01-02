@@ -2,10 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { Source, TagOnItem } from "@tsuzuri/api";
 import { Circle, CircleDot, ExternalLink, Star, Tag, X } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { arrive, scopeLink } from "../address.ts";
-import { sanitize } from "../article/sanitize.ts";
+import { sanitize, withoutImage } from "../article/sanitize.ts";
 import { cn } from "../cn.ts";
 import { mark } from "../data/marks.ts";
 import { overlay } from "../data/overlay.ts";
@@ -21,11 +21,23 @@ export function Article(props: {
   item: ReaderItem;
   feeds: ReadonlyMap<string, Source>;
   onClose?: (() => void) | undefined;
+  /** Begin with the picture that stands for it in the list. */
+  withPicture?: boolean;
 }) {
   const { item, feeds } = props;
+  const [hasFailed, setFailed] = useState(false);
+  const picture = props.withPicture && !hasFailed ? item.imageUrl : null;
   const others = (item.clusterSize ?? 1) - 1;
   return (
     <article data-article tabIndex={-1} className="px-4 py-5 outline-none md:px-8">
+      {picture && (
+        <img
+          src={picture}
+          alt=""
+          onError={() => setFailed(true)}
+          className="mx-auto mb-5 max-h-[75dvh] max-w-full rounded-lg"
+        />
+      )}
       <div className="mx-auto max-w-[44rem]">
         <h2 className="font-bold text-xl leading-normal md:text-2xl">
           <a href={item.url} target="_blank" rel="noopener noreferrer" className="hover:underline">
@@ -100,16 +112,21 @@ export function Article(props: {
             ))}
           </ul>
         )}
-        <Body item={item} />
+        <Body item={item} shown={picture} />
       </div>
     </article>
   );
 }
 
-function Body({ item }: { item: ReaderItem }) {
+/** `shown` is a picture that stands above it already. */
+function Body({ item, shown }: { item: ReaderItem; shown: string | null }) {
   const { data, error, refetch } = useQuery(itemQuery(item.id));
   const contentHtml = data?.item.contentHtml ?? null;
-  const html = useMemo(() => (contentHtml ? sanitize().article(contentHtml) : ""), [contentHtml]);
+  const html = useMemo(() => {
+    const { article } = sanitize();
+    const clean = contentHtml ? article(contentHtml) : "";
+    return shown ? article(withoutImage(clean, shown)) : clean;
+  }, [contentHtml, shown]);
 
   if (error) return <LoadError error={error} retry={refetch} />;
   if (!data) {
@@ -132,7 +149,9 @@ function Body({ item }: { item: ReaderItem }) {
         />
       ) : (
         <div className="article-body mt-6">
-          <p>{summary ?? <span className="text-muted-foreground">{t.noBody}</span>}</p>
+          {(summary || !shown) && (
+            <p>{summary ?? <span className="text-muted-foreground">{t.noBody}</span>}</p>
+          )}
           <p>
             <a href={item.url} target="_blank" rel="noopener noreferrer">
               {t.readOriginal}

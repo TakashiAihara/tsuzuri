@@ -1,8 +1,9 @@
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ItemSummary, Source } from "@tsuzuri/api";
 
 import { createFakeDaemon } from "./testing/daemon.ts";
 import { installDom } from "./testing/dom.ts";
+import { installPictures } from "./testing/pictures.ts";
 
 /** Reading from the keyboard, through the whole UI and against a daemon in memory. */
 
@@ -19,6 +20,7 @@ const item = (n: number, feed: string): ItemSummary => ({
   summary: null,
   summarySource: "feed",
   readAt: null,
+  glanced: false,
   starredAt: null,
   sourceIds: [feed],
   imageUrl: null,
@@ -1143,5 +1145,243 @@ describe("tags", () => {
     await choose("Rust");
     await shows("Not done: the disk is full");
     expect(screen.queryByText("Rust")).toBeNull();
+  });
+});
+
+describe("a wall of pictures", () => {
+  let screen: ReturnType<typeof installPictures>;
+  /** Shapes are kept for as long as the page lives, so each test has its own pictures. */
+  let round = 0;
+  const address = (n: number) => `https://pictures.example/${round}/${n}.jpg`;
+
+  beforeEach(async () => {
+    round++;
+    screen = installPictures();
+    daemon.items.splice(6);
+    for (const [n, entry] of daemon.items.entries()) {
+      // The last one has only words.
+      Object.assign(entry, { id: id(round * 1000 + n), imageUrl: n === 5 ? null : address(n) });
+    }
+    const { views } = await import("./data/settings.ts");
+    views.set({ all: { mode: "pictures" } });
+  });
+  afterEach(async () => {
+    testing.cleanup();
+    screen.uninstall();
+    const { views } = await import("./data/settings.ts");
+    views.set({});
+  });
+
+  const tile = (n: number) =>
+    document.querySelector<HTMLElement>(`li[data-item="${id(round * 1000 + n)}"]`);
+  const image = (n: number) => tile(n)?.querySelector("img") as HTMLImageElement;
+  const isUnread = (n: number) => tile(n)?.textContent?.includes("Unread");
+  const arriveAll = async () => {
+    await eventually(() => expect(screen.pictures.size).toBe(5));
+    for (const picture of screen.pictures.values()) picture.arrive();
+    await eventually(() => expect(Boolean(tile(5))).toBe(true));
+  };
+  const load = (n: number) => testing.act(async () => void testing.fireEvent.load(image(n)));
+  const see = (n: number, ratio = 1) => testing.act(async () => screen.see(image(n), ratio));
+  const sent = () =>
+    testing.act(async () => void (await (await import("./data/sending.ts")).gatheredSent()));
+  const readOnes = () => daemon.items.flatMap((entry, n) => (entry.readAt ? [n] : []));
+
+  test("pictures get their places in the order of the list, whichever arrives first", async () => {
+    visit("/ui/");
+    await eventually(() => expect(screen.pictures.size).toBe(5));
+    screen.pictures.get(address(0))?.arrive();
+    screen.pictures.get(address(2))?.arrive();
+    await eventually(() => expect(Boolean(tile(0))).toBe(true));
+    expect(Boolean(tile(1))).toBe(false);
+    expect(Boolean(tile(2))).toBe(false);
+    // One that fails is shown by its words, and holds nobody up.
+    screen.pictures.get(address(1))?.fail();
+    await eventually(() => expect(Boolean(tile(2))).toBe(true));
+    expect(Boolean(image(1))).toBe(false);
+    expect(tile(1)?.textContent).toContain("Article 1");
+  });
+
+  test("what was seen is read, together and as a glance", async () => {
+    visit("/ui/");
+    await arriveAll();
+    for (const n of [0, 1, 2]) await load(n);
+    await see(0);
+    await see(1, 0.4);
+    await see(2, 0.5);
+    // Shown at once, and sent with the rest.
+    expect([0, 1, 2, 3, 5].map(isUnread)).toEqual([false, true, false, true, true]);
+    expect(daemon.changes).toEqual([]);
+    await sent();
+    expect(daemon.changes).toEqual([
+      {
+        path: "/items/state",
+        body: { read: true, glanced: true, ids: [0, 2].map((n) => daemon.items[n]?.id as string) },
+      },
+    ]);
+    // Nothing it was told about twice is sent twice.
+    await see(0);
+    await sent();
+    expect(daemon.changes).toHaveLength(1);
+  });
+
+  test("one that had not loaded was not seen", async () => {
+    visit("/ui/");
+    await arriveAll();
+    await see(0);
+    expect(isUnread(0)).toBe(true);
+  });
+
+  test("Z makes them unread again, without what was opened, and they stay so", async () => {
+    visit("/ui/");
+    await arriveAll();
+    for (const n of [0, 1, 2]) await load(n);
+    for (const n of [0, 1]) await see(n);
+    await testing.screen.findByRole("button", { name: "Make 2 unread again" });
+
+    // Opened, it is read like any other: the daemon is told so although it was read.
+    await press("j");
+    await shows("Body of Article 0");
+    expect(daemon.changes.at(-1)).toEqual({
+      path: `/items/${daemon.items[0]?.id}/state`,
+      body: { read: true },
+    });
+    // What lies under an open article is not being looked at.
+    await see(2);
+    expect(isUnread(2)).toBe(true);
+    await press("Escape");
+    await eventually(() => expect(Boolean(document.querySelector("[data-over]"))).toBe(false));
+
+    await press("z");
+    await shows("Unread again.");
+    expect(readOnes()).toEqual([0]);
+    expect(daemon.items[0]?.glanced).toBe(false);
+    expect(Boolean(testing.screen.queryByRole("button", { name: /unread again/ }))).toBe(false);
+    await see(1);
+    expect(isUnread(1)).toBe(true);
+    await see(2);
+    expect(isUnread(2)).toBe(false);
+  });
+
+  test("one that loads under an open article was not seen, and is once that is closed", async () => {
+    visit("/ui/");
+    await arriveAll();
+    await press("j");
+    await shows("Body of Article 0");
+    await load(2);
+    await see(2);
+    expect(isUnread(2)).toBe(true);
+    await press("Escape");
+    await eventually(() => expect(Boolean(document.querySelector("[data-over]"))).toBe(false));
+    await see(2);
+    expect(isUnread(2)).toBe(false);
+  });
+
+  test("an open article has the focus, and what is under it cannot get it", async () => {
+    visit("/ui/");
+    await arriveAll();
+    await press("j");
+    await shows("Body of Article 0");
+    expect(document.activeElement?.hasAttribute("data-article")).toBe(true);
+    expect(Boolean(tile(1)?.closest("[inert]"))).toBe(true);
+    await press("Escape");
+    await eventually(() => expect(Boolean(tile(1)?.closest("[inert]"))).toBe(false));
+    expect(document.activeElement?.closest("li")?.dataset.item).toBe(daemon.items[0]?.id);
+  });
+
+  test("what can be taken back is what passed by since the wall was opened", async () => {
+    visit("/ui/");
+    await arriveAll();
+    for (const n of [0, 1]) await load(n);
+    await see(0);
+    await testing.screen.findByRole("button", { name: "Make 1 unread again" });
+    await press("1");
+    await press("6");
+    await eventually(() => expect(Boolean(tile(1))).toBe(true));
+    for (const n of [0, 1]) await load(n);
+    await see(0);
+    expect(Boolean(testing.screen.queryByRole("button", { name: /unread again/ }))).toBe(false);
+    await see(1);
+    const button = await testing.screen.findByRole("button", { name: "Make 1 unread again" });
+    await testing.act(async () => button.click());
+    await shows("Unread again.");
+    expect(readOnes()).toEqual([0]);
+  });
+
+  test("the other reports of a story are read and taken back along with the one seen", async () => {
+    (daemon.items[3] as ItemSummary).title = "Article 1";
+    visit("/ui/");
+    await arriveAll();
+    await load(1);
+    await see(1);
+    await sent();
+    expect(readOnes()).toEqual([1, 3]);
+    await eventually(() => expect(isUnread(3)).toBe(false));
+    // It counts what passed by, and not what went along with it.
+    await testing.screen.findByRole("button", { name: "Make 1 unread again" });
+    await press("z");
+    await shows("Unread again.");
+    expect(readOnes()).toEqual([]);
+    expect([1, 3].map(isUnread)).toEqual([true, true]);
+  });
+
+  test("pictures that never come are given up together", async () => {
+    visit("/ui/");
+    await eventually(() => expect(screen.pictures.size).toBe(5));
+    screen.pictures.get(address(0))?.arrive();
+    await eventually(() => expect(Boolean(tile(0))).toBe(true));
+    expect(Boolean(tile(1))).toBe(false);
+    // The first after three seconds, and those behind it have had theirs by then.
+    await testing.act(() => Bun.sleep(3_200));
+    expect([1, 2, 3, 4, 5].map((n) => Boolean(tile(n)))).toEqual([true, true, true, true, true]);
+  });
+
+  test("a refresh has only what was not seen", async () => {
+    visit("/ui/");
+    await arriveAll();
+    await load(0);
+    await see(0);
+    await press("r");
+    await eventually(() => expect(Boolean(tile(1))).toBe(true));
+    expect(Boolean(tile(0))).toBe(false);
+    expect(readOnes()).toEqual([0]);
+  });
+
+  test("one made unread by hand right after it was seen is unread", async () => {
+    visit("/ui/");
+    await arriveAll();
+    await load(0);
+    await see(0);
+    await press("n");
+    await press("m");
+    await sent();
+    expect(daemon.changes.map(({ body }) => (body as { read: boolean }).read)).toEqual([
+      true,
+      false,
+    ]);
+    expect(isUnread(0)).toBe(true);
+    expect(readOnes()).toEqual([]);
+  });
+
+  test("glances that cannot be saved are unread again", async () => {
+    visit("/ui/");
+    await arriveAll();
+    await load(0);
+    await see(0);
+    daemon.fail(true);
+    await sent();
+    await shows(/Not saved/);
+    expect(isUnread(0)).toBe(true);
+  });
+
+  test("an article opens with its picture, which its body does not repeat", async () => {
+    visit("/ui/");
+    await arriveAll();
+    await press("j");
+    await shows("Body of Article 0");
+    const over = document.querySelector("[data-over]");
+    expect([...(over?.querySelectorAll("img") ?? [])].map((one) => one.src)).toEqual([address(0)]);
+    // The wall is still there.
+    expect(Boolean(tile(3))).toBe(true);
   });
 });

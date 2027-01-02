@@ -418,12 +418,31 @@ describeIfDb("reading", () => {
       expect(await mark({ read: true, ids: [id("nothing")] })).toEqual([]);
     });
 
+    test("a glance reads the story, and every listing says that it was one", async () => {
+      await add("wire-copy", "wire", "2026-12-01T01:00:00Z");
+      await add("outlet-copy", "outlet", "2026-12-01T02:00:00Z");
+      await story("wire-copy", "outlet-copy");
+      await add("opened", "blog", "2026-12-01T00:00:00Z");
+      expect(await mark({ read: true, glanced: true, ids: [id("wire-copy")] })).toEqual([
+        "outlet-copy",
+        "wire-copy",
+      ]);
+      await mark({ read: true, ids: [id("opened")] });
+      const glances = async () =>
+        Object.fromEntries(
+          (await list("unread=false")).items.map((item) => [name(item.id), item.glanced]),
+        );
+      expect(await shown("")).toEqual([]);
+      expect(await glances()).toEqual({ "wire-copy": true, opened: false });
+    });
+
     test("refuses a request that names neither items nor a moment", async () => {
       for (const patch of [
         { read: true },
         // Everything would come back unread at once, and nobody means that.
         { read: false, until: "2026-12-01T00:00:00Z" },
         { read: true, ids: [id("a").slice(0, 8)] },
+        { read: false, ids: [id("a")], glanced: true },
         { read: true, until: "yesterday" },
         { read: true, until: "0000-01-01T00:00:00Z" },
         { read: true, until: "2026-12-01T00:00:00Z", label: "Tech", sourceId: feeds.blog },

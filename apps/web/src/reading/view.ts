@@ -9,8 +9,8 @@ import { type Scope, type Show, scopeKey } from "./scope.ts";
  * was given an order still follows when the display mode changes.
  */
 
-/** In the order of their number keys, which is Inoreader's. */
-export const MODES = ["list", "expanded", "column", "card", "magazine"] as const;
+/** In the order of their number keys. Inoreader has the first five. */
+export const MODES = ["list", "expanded", "column", "card", "magazine", "pictures"] as const;
 export type Mode = (typeof MODES)[number];
 
 export const SORTS = ["newest", "oldest", "score"] as const;
@@ -19,10 +19,19 @@ export type Sort = (typeof SORTS)[number];
 export const GROUPS = ["none", "date"] as const;
 export type Group = (typeof GROUPS)[number];
 
-export type View = { mode: Mode; sort: Sort; group: Group };
+/** Whether a picture has its title under it, where the picture is all there is. */
+export const TITLES = ["shown", "hidden"] as const;
+export type Titles = (typeof TITLES)[number];
+
+export type View = { mode: Mode; sort: Sort; group: Group; titles: Titles };
 export type Views = Readonly<Record<string, Partial<View>>>;
 
-export const DEFAULT_VIEW: View = { mode: "magazine", sort: "newest", group: "date" };
+export const DEFAULT_VIEW: View = {
+  mode: "magazine",
+  sort: "newest",
+  group: "date",
+  titles: "shown",
+};
 
 /** Starred and tagged items are listed by date only: the daemon does not rank them. */
 export const sortsOf = (scope: Scope, show: Show): readonly Sort[] =>
@@ -54,11 +63,12 @@ export function parseViews(stored: unknown): Views {
   const views: Record<string, Partial<View>> = {};
   for (const [key, value] of Object.entries(stored)) {
     if (typeof value !== "object" || value === null) continue;
-    const { mode, sort, group } = value as Record<string, unknown>;
+    const { mode, sort, group, titles } = value as Record<string, unknown>;
     const view: Partial<View> = {
       ...(isOneOf(MODES, mode) ? { mode } : {}),
       ...(isOneOf(SORTS, sort) ? { sort } : {}),
       ...(isOneOf(GROUPS, group) ? { group } : {}),
+      ...(isOneOf(TITLES, titles) ? { titles } : {}),
     };
     if (Object.keys(view).length > 0) views[key] = view;
   }
